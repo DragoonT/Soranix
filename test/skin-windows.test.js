@@ -73,3 +73,10 @@ test('skin cursors: an animated one stops when the mouse leaves its part', () =>
   over({ type: 'mouseover', target: el }); over({ type: 'mouseover', target: el }); assert.equal(timers.size, 1); assert.equal(n, 1, 'not started again on the same part');
   over({ type: 'mouseout', target: el }); assert.equal(timers.size, 0); assert.equal(SKIN_CUR.el, null);
 });
+// the rules of SKIN_WIN_CSS whose selector has this in it
+const rules = part => [...K.SKIN_WIN_CSS.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(m => m[1].includes(part)).map(m => [m[1].trim(), m[2]]);
+test('skin windows: no other colour goes over a selected song', () => {
+  for (const part of ['.grid tbody tr[data-i]', '.grid tbody tr.cur']) {
+    assert.ok(rules(part).length); for (const [sel] of rules(part)) assert.match(sel, /:not\(\.sel\)/, sel);
+  }
+});

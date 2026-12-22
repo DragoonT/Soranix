@@ -334,8 +334,8 @@ ${C} .upn-row:first-child{color:${v('lcdOn')}} ${C} .upn-row.sel{background:var(
 ${C} .upn-count{color:${v('winText')}} ${C} .upn-count .pxs{fill:currentColor}
 ${W} .grid{color:${v('itemFg')}}
 ${W} .grid tbody tr:nth-child(even) td{background:${mix('itemFg', 5, 'transparent')}}
-${W} .grid tbody tr[data-i]:hover td{background:${mix('selBg', 35, 'transparent')}}
-${W} .grid tbody tr.cur:not([class*="svc-"]) td{color:${v('curText')};font-weight:bold}
+${W} .grid tbody tr[data-i]:not(.sel):hover td{background:${mix('selBg', 35, 'transparent')}}
+${W} .grid tbody tr.cur:not([class*="svc-"]):not(.sel) td{color:${v('curText')};font-weight:bold}
 ${W} .grid tbody tr.sel td{background:${v('selBg')};color:${v('selText')}}
 ${W} .grid .msg td{color:${v('itemDim')};background:none}
 ${W} .grid th{background:${v('headBg')};color:${v('headText')};border-color:${v('headDark')};box-shadow:inset 1px 1px 0 ${v('headLight')},inset -1px -1px 0 ${v('headDark')}}
