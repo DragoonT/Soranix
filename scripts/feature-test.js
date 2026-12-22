@@ -48,7 +48,8 @@ module.exports = async call => {
     o.stop(); return res;`)));
   await js('window.desktop.setBalance(0)');
 
-  await check("the visualizers hear the computer's sound", 'const ok = await startAudioCapture(); await new Promise(r => setTimeout(r, 2000)); return ok && audioLive();', g => g === true);
+  // (they rest while no song plays, and this tone isn't one: woken as a song does)
+  await check("the visualizers hear the computer's sound", 'const ok = await startAudioCapture(); audWake(); await new Promise(r => setTimeout(r, 3000)); return ok && !AUD.rest && audioLive();', g => g === true);
   await js('window.__tone.pause()');
 
   if (LINUX) {
