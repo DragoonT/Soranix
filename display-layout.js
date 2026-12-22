@@ -80,7 +80,23 @@ const SxDisplayLayout = (() => {
     return displays.some(d => y >= d.y && y + H <= d.y + d.h &&
       parts.some(([a, b]) => Math.min(x + b, d.x + d.w) - Math.max(x + a, d.x) >= grab));
   };
+  /* Dropped too far out to grab again: how far to move it back, just enough. null: it's fine there. */
+  function pullBackDelta(rect, parts, displays, grab) {
+    if (isTitleOnScreen(rect, parts, displays, grab)) return null;
+    const { x, y } = rect, H = Math.min(rect.h, 14);
+    let best = null;
+    for (const d of displays) for (const [a, b] of parts) {
+      const nx = Math.min(Math.max(x, Math.ceil(d.x + grab - b)), Math.floor(d.x + d.w - grab - a)), ny = Math.min(Math.max(y, Math.ceil(d.y)), Math.floor(d.y + d.h - H));
+      // (whole numbers, inward: a window's place is read back rounded, and must still count as on screen)
+      const far = Math.hypot(nx - x, ny - y);
+      if (!best || far < best.far) best = { far, dx: nx - x, dy: ny - y };
+    }
+    return best && { dx: best.dx, dy: best.dy };
+  }
+  // how high a window can be dragged: the page's top edge, or a monitor's that reaches above it
+  // (the layer didn't get all the way up there)
+  const minDisplayY = displays => Math.min(0, ...displays.map(d => d.y));
 
-  return { computeSpan, screenPointToPage, pageRectToScreen, layerStart, measureLayer, needsLayerRefit, adjustLayerBounds, readLayer, placeLayer, isTitleOnScreen };
+  return { computeSpan, screenPointToPage, pageRectToScreen, layerStart, measureLayer, needsLayerRefit, adjustLayerBounds, readLayer, placeLayer, isTitleOnScreen, pullBackDelta, minDisplayY };
 })();
 if (typeof module !== 'undefined') module.exports = SxDisplayLayout;

@@ -4,6 +4,8 @@
 // has just one, that of the monitor it covers most.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
 const L = require('../display-layout.js');
 
 const area = (a, b) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
@@ -122,4 +124,62 @@ test('macOS and Linux (no layer to measure): the same numbers as before', () => 
       { id: 7, primary: true, scaleFactor: 2, x: 1920, y: 205, w: 1440, h: 875, fx: 1920, fy: 180, fw: 1440, fh: 900 },
       { id: 9, primary: false, scaleFactor: 1, x: 0, y: 0, w: 1920, h: 1080, fx: 0, fy: 0, fw: 1920, fh: 1080 }],
   });
+});
+
+test('a window dropped off every monitor comes back just far enough, and then counts as on screen', () => {
+  const layouts = [...Object.values(SETUPS).map(mons => { const D = desktop(mons); return L.placeLayer(D.screen, D.make()).displays; }),
+    // places that aren't whole numbers, and monitors left of and above the page's corner
+    [{ x: 0, y: 0.4, w: 1536.8, h: 823.6 }, { x: -1097.14, y: -617.14, w: 1097.14, h: 589.7 }]];
+  for (const displays of layouts) for (const parts of [TITLE, [[12, 80], [120, 230]]])
+    for (let x = -3000; x < 7000; x += 313) for (let y = -1500; y < 3000; y += 171) {
+      const r = { x, y, w: 275, h: 116 }, by = L.pullBackDelta(r, parts, displays, GRAB);
+      if (L.isTitleOnScreen(r, parts, displays, GRAB)) { assert.equal(by, null); continue; }
+      const to = { ...r, x: Math.round(x + by.dx), y: Math.round(y + by.dy) };
+      assert.ok(L.isTitleOnScreen(to, parts, displays, GRAB), `from ${x}, ${y} to ${to.x}, ${to.y}`);
+    }
+});
+
+test('dropped past the second monitor: back onto that one, not the main one', () => {
+  const D = desktop(SETUPS['4K 150%, Full HD 100% on the right']), { displays } = L.placeLayer(D.screen, D.make());
+  const d = displays.find(x => !x.primary), r = { x: d.x + 200, y: d.y + d.h + 5, w: 275, h: 116 };
+  assert.deepEqual(L.pullBackDelta(r, TITLE, displays, GRAB), { dx: 0, dy: -19 });
+});
+
+test('dragging up stops at the page\'s top edge, or at the top of a monitor above it', () => {
+  assert.equal(L.minDisplayY([{ y: 0 }, { y: 400 }]), 0);
+  assert.equal(L.minDisplayY([{ y: 40 }, { y: 40 }]), 0, 'a taskbar at the top: as before');
+  assert.equal(L.minDisplayY([{ y: 0 }, { y: -617 }]), -617);
+});
+
+// main.js's own lines (they only run in Electron): the layer placed again, the mouse over a Soranix
+// window, and the player's taskbar window, on the monitors above
+test('main.js: mouse, taskbar window and monitors agree on every monitor', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r/g, '');
+  const cut = re => { const m = re.exec(src); assert.ok(m, String(re)); return m[0]; };
+  const code = [/^  let layerAt = null[\s\S]*?\n  const layerTake = .*\n/m, /^  function cursorOverShape\(p\) \{[\s\S]*?\n  \}/m, /^  ipcMain\.on\('player-rect'[\s\S]*?\n  \}\);/m, /^  const fit = \(\) => \{[\s\S]*?\n  \};/m, /^  if \(IS_WIN\) \{\n    \/\/ Windows gave[\s\S]*?\n  \}\n  ipcMain\.handle\('get-displays'.*/m].map(cut).join('\n');
+  for (const [name, mons] of Object.entries(SETUPS)) {
+    const D = desktop(mons), sent = [], ipc = {}, on = {}, w = Object.assign(D.make(), { isDestroyed: () => false, on: (ev, fn) => { on[ev] = fn; }, webContents: { send: (ch, d) => sent.push([ch, d]) } });
+    let hostAt = null;
+    const host = { isDestroyed: () => false, isMinimized: () => false, setBounds: b => { hostAt = b; } };
+    D.screen.dipToScreenPoint = p => { const m = nearest(D.ms, { ...p, width: 1, height: 1 }, m => m.dip); return { x: Math.round(m.px.x + (p.x - m.dip.x) * m.scale), y: Math.round(m.px.y + (p.y - m.dip.y) * m.scale) }; };
+    const M = new Function('LAYOUT', 'IS_WIN', 'screen', 'win', 'host', 'ipcMain', 'span', 'setTimeout', `let layerDisplay = null, shapeKey = '', shapeRects = [], player, dragging = false, shotTimer = 0, lastShot; const setShape = () => {}, blank = () => {}, snap = () => {};
+${code}
+return { fit, over: (p, r) => { shapeRects = [r]; return cursorOverShape(p); } };`)(L, true, D.screen, w, host, { on: (n, f) => { ipc[n] = f; }, handle: (n, f) => { ipc[n] = f; } }, () => assert.fail('not on Windows'), fn => { fn(); return 0; });
+    M.fit();
+    const displays = ipc['get-displays']();
+    assert.deepEqual(sent, [['displays', displays]], name);
+    for (const m of D.ms) {
+      const d = displays.find(x => x.id === m.id), r = { x: d.x + 100, y: d.y + 100, w: 275, h: 116 }, box = { x: r.x, y: r.y, width: r.w, height: r.h };
+      ipc['player-rect'](null, r);
+      const px = shows(w, r);
+      close(D.screen.dipToScreenRect(null, hostAt), px, 4, `${name}: taskbar window on monitor ${m.id}`);
+      const mouse = (x, y) => ({ x: Math.round(m.dip.x + (x - m.px.x) / m.scale), y: Math.round(m.dip.y + (y - m.px.y) / m.scale) });
+      assert.ok(M.over(mouse(px.x + 6, px.y + 6), box) && M.over(mouse(px.x + px.width - 6, px.y + px.height - 6), box), `${name}: mouse on it, monitor ${m.id}`);
+      assert.ok(!M.over(mouse(px.x - 6, px.y + 6), box) && !M.over(mouse(px.x + px.width + 6, px.y + 6), box), `${name}: mouse next to it, monitor ${m.id}`);
+    }
+    // nothing changed: the page isn't told again; minimized: nothing sent, and done when it's back
+    on.resize(); assert.equal(sent.length, 1, name);
+    w.minimized = true; M.fit(); assert.equal(sent.length, 1, name);
+    w.minimized = false; on.restore(); assert.equal(sent.length, 2, name);
+  }
 });
