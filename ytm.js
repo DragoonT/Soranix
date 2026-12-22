@@ -240,6 +240,8 @@ async function chooseService() {
   if (!window.desktop?.ytm) return 'spotify';       // browser copy: Spotify only
   // just switched with the logo or Settings: no need to ask again
   // started with music files: they play, in the Local player
+  // (local.js comes later in the page than this: at the very first start it may still be loading)
+  if (document.readyState === 'loading') await new Promise(r => addEventListener('DOMContentLoaded', r, { once: true }));
   if (await filesAtStart()) { LS.del('serviceNow'); return 'lf'; }
   const now = LS.get('serviceNow', '');
   if (now) { LS.del('serviceNow'); return now; }

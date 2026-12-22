@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld('desktop', {
   getDisplays: () => ipcRenderer.invoke('get-displays'),
   onDisplays: cb => ipcRenderer.on('displays', (_e, d) => cb(d)),
   platform: process.platform,
+  oneWindow: process.argv.includes('--soranix-one-window'),   // (Linux, tiling desktops: main.js)
+  oneWindowMode: (fn, arg) => ipcRenderer.invoke('one-window', fn || 'get', arg),
+  playerDropped: () => ipcRenderer.invoke('player-dropped'),
   setLanguage: language => ipcRenderer.invoke('set-language', String(language || 'en')),
   onLayerShown: cb => ipcRenderer.on('layer-shown', (_e, v) => cb(v)),
   canSpanDisplays: process.platform !== 'darwin',

@@ -205,7 +205,7 @@ async function gpuStartCheck() {
   else saveGpu();
   if (GPU.mode === 'auto' && gpuWantOff() !== GPU_OFF_NOW && !app.commandLine.hasSwitch('disable-gpu') && !process.argv.includes('--gpu-checked')) {
     console.log('[gpu] automatic:', GPU.auto.off ? 'off (' + GPU.auto.reason + ')' : 'on', '- restarting');
-    app.relaunch({ execPath: APP_EXE, args: process.argv.slice(1).concat('--gpu-checked') });
+    startAgain(process.argv.slice(1).concat('--gpu-checked'));
     app.exit(0);
     return false;
   }
@@ -233,7 +233,7 @@ app.on('child-process-gone', (_e, d) => {
 ipcMain.handle('gpu', (_e, fn, arg) => {
   if (fn === 'set' && ['auto', 'on', 'off'].includes(arg)) { GPU.mode = arg; saveGpu(); }
   if (fn === 'restart') {
-    app.relaunch({ execPath: APP_EXE, args: process.argv.slice(1).filter(a => a !== '--gpu-checked') });
+    startAgain(process.argv.slice(1).filter(a => a !== '--gpu-checked'));
     app.quit(); setTimeout(() => app.exit(0), 3000);
     return true;
   }
@@ -248,20 +248,41 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 // Soranix almost never opens a new page, so that memory is saved
 app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess,BackForwardCache');
 
+// Start Soranix again once this copy has closed.
+// (Linux: not with app.relaunch: its helper, which waits for this copy to end, runs from the AppImage's
+// mount, which goes away with this copy, so the new one never started. A small shell waits
+// instead, up to 10 s. Electron has set CHROME_DESKTOP and EGL_PLATFORM=wayland for this copy by
+// now: passed on, CHROME_DESKTOP makes the new copy's helper processes fail to start ("Did not
+// receive ping from zygote child", "GPU process isn't usable") and EGL_PLATFORM is wrong for X11.)
+function startAgain(args) {
+  if (!IS_LINUX) return app.relaunch({ execPath: APP_EXE, args });
+  const env = { ...process.env }; delete env.CHROME_DESKTOP; delete env.EGL_PLATFORM;
+  const wait = 'i=0; while kill -0 "$0" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; exec "$@"';
+  spawn('/bin/sh', ['-c', wait, String(process.pid), APP_EXE, ...args], { detached: true, stdio: 'ignore', env }).unref();
+}
+// Linux, tiling desktops (Hyprland, niri, Sway...; #52): they put every window in a tile and may
+// ignore where a window wants to be, so a see-through layer over the whole screen can't work there.
+// Soranix is one normal window then, with its own windows inside, and runs on Wayland itself.
+// Automatic on those desktops; Settings > Everything in one window turns it on or off anywhere.
+const ONE_FILE = path.join(app.getPath('userData'), 'one-window.json');
+const ONE = (() => { try { return JSON.parse(fs.readFileSync(ONE_FILE, 'utf8')) || {}; } catch { return {}; } })();
+const saveOne = () => { try { fs.writeFileSync(ONE_FILE, JSON.stringify(ONE)); } catch {} };
+const TILING = IS_LINUX && (!!(process.env.HYPRLAND_INSTANCE_SIGNATURE || process.env.NIRI_SOCKET || process.env.SWAYSOCK) ||
+  /hyprland|niri|sway|river/i.test(process.env.XDG_CURRENT_DESKTOP || ''));
+const oneWanted = () => IS_LINUX && (ONE.mode === 'on' || (ONE.mode !== 'off' && TILING));
+const ONE_WINDOW = oneWanted() || process.env.SORANIX_ONE_WINDOW === '1';
+if (IS_LINUX && ONE_WINDOW && process.env.WAYLAND_DISPLAY && !process.argv.includes('--ozone-platform=wayland')) {
+  // (the launcher asks for X11)
+  startAgain(process.argv.slice(1).filter(a => !/^--ozone-platform(=|$)/.test(a)).concat('--ozone-platform=wayland'));
+  app.exit(0);
+}
+
 // Linux: the see-through, click-through layer needs X11 window shapes. Under Wayland,
 // start again through XWayland (the .deb launcher already passes this switch).
 // (the command line itself is checked: newer Electron sets ozone-platform=wayland on its own, so
 // app.commandLine.hasSwitch('ozone-platform') is always true and the restart never happened)
-if (IS_LINUX && !process.argv.some(a => /^--ozone-platform(=|$)/.test(a)) && process.env.XDG_SESSION_TYPE === 'wayland') {
-  // (not with app.relaunch: its helper, which waits for this copy to end, runs from the AppImage's
-  // mount, which goes away with this copy, so the new one never started. A small shell waits
-  // instead, up to 10 s. Electron has set CHROME_DESKTOP and EGL_PLATFORM=wayland for this copy by
-  // now: passed on, CHROME_DESKTOP makes the new copy's helper processes fail to start ("Did not
-  // receive ping from zygote child", "GPU process isn't usable") and EGL_PLATFORM is wrong for X11.)
-  const env = { ...process.env }; delete env.CHROME_DESKTOP; delete env.EGL_PLATFORM;
-  const wait = 'i=0; while kill -0 "$0" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; exec "$@"';
-  spawn('/bin/sh', ['-c', wait, String(process.pid), process.env.APPIMAGE || process.execPath, ...process.argv.slice(1), '--ozone-platform=x11'],
-    { detached: true, stdio: 'ignore', env }).unref();
+if (IS_LINUX && !ONE_WINDOW && !process.argv.some(a => /^--ozone-platform(=|$)/.test(a)) && process.env.XDG_SESSION_TYPE === 'wayland') {
+  startAgain([...process.argv.slice(1), '--ozone-platform=x11']);
   app.exit(0);
 }
 
@@ -276,6 +297,9 @@ const PORTED = IS_WIN ? null : require('./mac-linux.js');
 const WINDOWS = IS_WIN ? require('./windows-audio.js') : null;
 let win = null;   // the see-through layer that draws every Soranix window
 let host = null;  // small player-sized window: the one the taskbar and Alt-Tab show
+// Mac: no such window (it showed behind the player, and in Mission Control: #11): the Dock icon stands
+// for Soranix there. Nor in one-window mode. host is then simply the same window as win.
+const NO_HOST = IS_MAC || ONE_WINDOW;
 if (IS_WIN) app.setAppUserModelId('Soranix');
 const FIRST_COPY = app.requestSingleInstanceLock();
 if (!FIRST_COPY) app.quit();
@@ -318,6 +342,7 @@ let layerWant = true, layerTimerOn = 0;
 function layerOn(on) {
   if (!win || win.isDestroyed()) return;
   layerWant = on;
+  if (ONE_WINDOW) { if (on) win.show(); return; }   // (a normal window)
   if (!IS_WIN) { if (on) { win.show(); } else win.hide(); return; }
   clearTimeout(layerTimerOn);
   if (!on) { if (win.getOpacity() !== 0) win.setOpacity(0); return; }
@@ -335,6 +360,7 @@ const layerShown = () => !!win && !win.isDestroyed() && win.isVisible() && !win.
 // bring Soranix back from the tray (or the taskbar)
 function showPlayer() {
   shownAt = Date.now();   // (the focus moves that follow aren't a "click to minimize")
+  if (IS_MAC) app.show();
   if (host && !host.isDestroyed()) { host.show(); if (host.isMinimized()) host.restore(); host.setSkipTaskbar(false); }
   if (win && !win.isDestroyed()) { layerOn(true); win.moveTop(); win.focus(); }
 }
@@ -342,6 +368,7 @@ function showPlayer() {
 function minimizePlayer() {
   if (!host || host.isDestroyed()) return;
   shownAt = 0;
+  if (NO_HOST) return IS_MAC ? app.hide() : win.minimize();   // (Mac: a click on the Dock icon brings it back)
   // Hiding the layer hands the focus to the player window before it has gone down, and its focus
   // handler then showed the layer again. Under X11 that show / hide within a few milliseconds
   // left the layer unmapped while Electron counted it as shown, so a taskbar click brought back
@@ -349,7 +376,7 @@ function minimizePlayer() {
   // the minimize is done (or didn't happen: a second at most).
   minimizing = true; clearTimeout(minimizingTimer);
   minimizingTimer = setTimeout(() => { minimizing = false; }, 1000);
-  if (!IS_MAC) layerOn(false);   // (the picture underneath is what animates down)
+  layerOn(false);   // (the picture underneath is what animates down)
   host.minimize();
 }
 // Soranix's close (its X, Alt+F4): to the tray when Close to tray is on (keeps playing), else quit
@@ -392,7 +419,7 @@ app.on('open-url', (e, url) => {
   const l = linkArg([url]); if (!l) return;
   if (win && !win.isDestroyed()) { showPlayer(); win.webContents.send('link-event', { type: 'open', text: l }); } else startLink = l;
 });
-app.on('activate', () => { if (host && !host.isDestroyed() && !host.isVisible()) return showPlayer(); if (host && host.isMinimized()) host.restore(); if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
+app.on('activate', () => { if (IS_MAC) return showPlayer(); if (host && !host.isDestroyed() && !host.isVisible()) return showPlayer(); if (host && host.isMinimized()) host.restore(); if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
 
 app.whenReady().then(async () => {
   if (!(await gpuStartCheck())) return;   // (Automatic changed its mind: restarting)
@@ -457,7 +484,11 @@ app.whenReady().then(async () => {
   // windows over the other one never show (#74). There the layer covers one display: the
   // player's when Soranix starts or the displays change, and it stays there in between.
   // (The setting only changes after a log out, so it's read once, when a second display shows up.)
+  // Moved to another display (the player dropped there, or the Dock / menu bar icon's menu; #117), it's
+  // remembered for the next start.
+  const DISPLAY_FILE = path.join(app.getPath('userData'), 'layer-display.json');
   let separateSpaces = null, layerDisplay = null;
+  if (IS_MAC) try { layerDisplay = JSON.parse(fs.readFileSync(DISPLAY_FILE, 'utf8')).id ?? null; } catch {}
   const oneDisplay = () => {
     if (!IS_MAC || screen.getAllDisplays().length < 2) return false;
     if (separateSpaces === null) {
@@ -467,6 +498,10 @@ app.whenReady().then(async () => {
     return separateSpaces;
   };
   const span = () => {
+    if (ONE_WINDOW) {   // (the window itself is all the room there is)
+      const [w, h] = win && !win.isDestroyed() ? win.getContentSize() : [1240, 760];
+      return { bounds: { x: 0, y: 0, width: w, height: h }, displays: [{ id: 1, primary: true, scaleFactor: 1, x: 0, y: 0, w, h, fx: 0, fy: 0, fw: w, fh: h }] };
+    }
     let ds = screen.getAllDisplays();
     if (oneDisplay()) {
       let d = ds.find(x => x.id === layerDisplay);
@@ -484,25 +519,26 @@ app.whenReady().then(async () => {
   // layer is and its scale, as measured; pageDisplays: the monitors as the page sees them from there.
   let layerAt = null, pageDisplays = null, layerLate = false;
   const layerTake = got => { if (got) { layerAt = got.layer; pageDisplays = got.displays; } return !!got; };
-  const first = IS_WIN ? LAYOUT.layerStart(screen) : span().bounds;
+  const WIN_LAYER = IS_WIN && !ONE_WINDOW;
+  const first = WIN_LAYER ? LAYOUT.layerStart(screen) : span().bounds;
 
   // Like the classic player, Soranix has one main window that the taskbar and Alt-Tab know
   // about, sized to just the player. It sits right underneath the player and shows a picture
   // of it (that picture is what Alt-Tab and the taskbar preview display). The full-screen
   // layer is "owned" by it: it stays on top of it, minimizes and restores with it, and is
   // left out of Alt-Tab and the taskbar.
-  host = new BrowserWindow({
+  if (!NO_HOST) host = new BrowserWindow({
     x: first.x + 16, y: first.y + 16, width: 275, height: 232,
     frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
     resizable: false, maximizable: false, fullscreenable: false,
     title: 'Soranix', icon: ICON, show: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
-  host.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
+  if (!NO_HOST) host.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
     '<!DOCTYPE html><html><head><title>Soranix</title><style>html,body{margin:0;background:transparent;overflow:hidden}' +
     'img{display:block;width:100vw;height:100vh;visibility:hidden}img.on{visibility:visible}</style></head>' +
     "<body><img id=\"i\" alt=\"\" onload=\"this.classList.add('on')\" onerror=\"this.classList.remove('on')\"></body></html>"));
-  if (IS_WIN) host.setAppDetails({
+  if (WIN_LAYER) host.setAppDetails({
     appId: 'Soranix', appIconPath: ICON, appIconIndex: 0,
     // packaged Soranix.exe relaunches itself; the dev copy needs the folder path too
     relaunchCommand: app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${ROOT}"`, relaunchDisplayName: 'Soranix',
@@ -525,7 +561,7 @@ app.whenReady().then(async () => {
     const m = 80;
     return p.y >= b.y + b.height - m || p.y < b.y + m || p.x < b.x + m || p.x >= b.x + b.width - m;
   };
-  host.on('focus', () => {
+  host?.on('focus', () => {
     // (Windows may focus the host while it minimizes: focusing the layer then would show it again
     //  and leave the player stuck on screen)
     if (minimizing || !win || win.isDestroyed() || host.isMinimized() || !host.isVisible()) return;
@@ -538,9 +574,9 @@ app.whenReady().then(async () => {
     win.moveTop(); win.focus();
   });
   // A blur caused by minimizing must not turn the next taskbar restore into another minimize.
-  host.on('minimize', () => { shownAt = Date.now(); playerBlur = null; minimizing = false; clearTimeout(minimizingTimer); });
+  host?.on('minimize', () => { shownAt = Date.now(); playerBlur = null; minimizing = false; clearTimeout(minimizingTimer); });
   app.on('browser-window-blur', (_e, w) => { if (w === win) { const p = screen.getCursorScreenPoint(); playerBlur = { at: Date.now(), x: p.x, y: p.y }; } });
-  host.on('closed', () => quitApp());
+  host?.on('closed', () => quitApp());
 
   // Buttons under the taskbar preview (point at Soranix on the taskbar):
   // previous, play, pause, stop, next. They work without bringing Soranix to the front.
@@ -572,9 +608,36 @@ app.whenReady().then(async () => {
     return thumbIcons;
   };
   const send = cmd => () => { if (win && !win.isDestroyed()) win.webContents.send('thumb-cmd', cmd); };
+  /* Mac with separate Spaces: the layer, with every Soranix window, on another display */
+  function layerTo(id) {
+    if (!oneDisplay() || !win || win.isDestroyed() || !screen.getAllDisplays().some(d => d.id === id)) return null;
+    const from = span().bounds; layerDisplay = id;
+    const sp = span();
+    win.setBounds(sp.bounds); win.webContents.send('displays', sp.displays);
+    try { fs.writeFileSync(DISPLAY_FILE, JSON.stringify({ id })); } catch {}
+    return { dx: from.x - sp.bounds.x, dy: from.y - sp.bounds.y };
+  }
+  const otherDisplay = () => {
+    if (!oneDisplay()) return [];
+    return [{ type: 'separator' }, { label: nativeText('Move to the next display'), click: () => {
+      span();   // (sets the one it's on)
+      const ds = screen.getAllDisplays(), i = ds.findIndex(d => d.id === layerDisplay);
+      showPlayer(); layerTo(ds[(i + 1) % ds.length].id);
+    } }];
+  };
+  // the player was dropped: with the mouse on another display, Soranix goes there. Answers how far
+  // the page's corner moved, so the player lands under the mouse
+  ipcMain.handle('player-dropped', () => {
+    if (!oneDisplay()) return null;
+    span();
+    const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    return d.id === layerDisplay ? null : layerTo(d.id);
+  });
+  if (IS_MAC) for (const ev of ['display-added', 'display-removed']) screen.on(ev, () => { setThumbar(); refreshTrayMenu(); });
   function setThumbar() {
     if (IS_MAC) return app.dock?.setMenu(Menu.buildFromTemplate([
       { label: nativeText('Play / Pause'), click: send('toggle') }, { label: nativeText('Next'), click: send('next') }, { label: nativeText('Previous'), click: send('prev') },
+      ...otherDisplay(),
     ]));
     if (!host || host.isDestroyed() || process.platform !== 'win32') return;
     const i = getIcons();
@@ -589,35 +652,56 @@ app.whenReady().then(async () => {
 
   refreshNativeMenus = setThumbar;
 
+  const one = ONE.bounds || {};
   win = new BrowserWindow({
-    // macOS drags child windows along with their parent, and the host moves under the
-    // player, so there the layer stands alone and follows the host's minimize / restore
-    parent: IS_MAC ? undefined : host, skipTaskbar: true,
+    ...(NO_HOST ? {} : { parent: host }), skipTaskbar: !NO_HOST,
     x: first.x, y: first.y, width: first.width, height: first.height,
     frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
     enableLargerThanScreen: IS_MAC,
     resizable: false, movable: false, maximizable: false, fullscreenable: false,
     title: 'Soranix', icon: ICON, show: false,
+    // (a normal window: with a title bar of the desktop's own, except where windows are tiles)
+    ...(ONE_WINDOW ? {
+      x: undefined, y: undefined, width: one.width || 1240, height: one.height || 760, minWidth: 320, minHeight: 260,
+      frame: !TILING, transparent: false, backgroundColor: '#10161d', hasShadow: true,
+      resizable: true, movable: true, maximizable: true, fullscreenable: true,
+    } : {}),
     webPreferences: {
+      additionalArguments: ONE_WINDOW ? ['--soranix-one-window'] : [],
       preload: path.join(ROOT, 'preload.js'), contextIsolation: true, nodeIntegration: false,
       autoplayPolicy: 'no-user-gesture-required', // a music player may start audio without an extra click
       backgroundThrottling: false,                // keep playback and timers running when the app isn't focused
       spellcheck: false,                          // (no spelling checker loaded for the search boxes)
     },
   });
-  if (IS_WIN) layerTake(LAYOUT.placeLayer(screen, win));   // (before the page asks for the monitors)
+  if (NO_HOST) { host = win; win.on('closed', () => quitApp()); }
+  if (IS_MAC) win.setHiddenInMissionControl?.(true);   // (a see-through sheet as big as the screen there)
+  if (ONE_WINDOW) {
+    let sizeTimer = 0;
+    win.on('resize', () => {
+      if (win.isDestroyed()) return;
+      win.webContents.send('displays', span().displays);
+      clearTimeout(sizeTimer);
+      sizeTimer = setTimeout(() => {
+        if (win.isDestroyed() || win.isMaximized() || win.isFullScreen()) return;
+        const [width, height] = win.getSize(); ONE.bounds = { width, height }; saveOne();
+      }, 800);
+    });
+  }
+  if (WIN_LAYER) layerTake(LAYOUT.placeLayer(screen, win));   // (before the page asks for the monitors)
   // Windows / macOS: clicks pass through until the mouse is over a Soranix window (the page
   // reports it). Linux can't forward mouse moves to an ignoring window, so there the layer's
   // X11 shape alone decides what it covers (see setShape below); start with almost nothing.
-  if (IS_LINUX) { try { win.setShape([{ x: 0, y: 0, width: 1, height: 1 }]); } catch {} }
+  if (ONE_WINDOW) { /* (a normal window takes its own clicks) */ }
+  else if (IS_LINUX) { try { win.setShape([{ x: 0, y: 0, width: 1, height: 1 }]); } catch {} }
   else win.setIgnoreMouseEvents(true, { forward: true });
   // The layer goes and comes back with the player. (On Windows it's owned by the host, which
   // should hide it too, but doesn't always: the player stayed on screen after a minimize.)
-  host.on('minimize', () => layerOn(false));
-  host.on('restore', () => { if (win && !win.isDestroyed() && host.isVisible()) { layerOn(true); win.moveTop(); win.focus(); } });
+  if (!NO_HOST) host.on('minimize', () => layerOn(false));
+  if (!NO_HOST) host.on('restore', () => { if (win && !win.isDestroyed() && host.isVisible()) { layerOn(true); win.moveTop(); win.focus(); } });
   // Windows: a minimize from the taskbar (or Win+Down, or the taskbar preview's menu) hides the
   // player the moment it's asked, before the minimize animation, not after it
-  if (IS_WIN) host.hookWindowMessage(0x0112 /* WM_SYSCOMMAND */, wParam => {
+  if (WIN_LAYER) host.hookWindowMessage(0x0112 /* WM_SYSCOMMAND */, wParam => {
     try { if ((wParam.readUInt32LE(0) & 0xFFF0) === 0xF020 /* SC_MINIMIZE */) layerOn(false); } catch {}
   });
   // Electron doesn't always say "restored" for this frameless see-through window, which left
@@ -625,7 +709,7 @@ app.whenReady().then(async () => {
   // kept in step with the player window here: up when it's up, gone when it's minimized or in
   // the tray. (A cheap check; nothing changes while they already match.)
   const syncLayer = () => {
-    if (minimizing || !win || win.isDestroyed() || !host || host.isDestroyed() || IS_MAC) return;
+    if (NO_HOST || minimizing || !win || win.isDestroyed() || !host || host.isDestroyed()) return;
     const want = host.isVisible() && !host.isMinimized();
     if (want === layerShown()) return;
     if (want) { layerOn(true); win.moveTop(); if (host.isFocused()) win.focus(); } else layerOn(false);
@@ -638,7 +722,7 @@ app.whenReady().then(async () => {
   // (macOS with a second display does it too: the one-display layer came up 74 pt too high.)
   let layerFixAt = 0;
   const keepLayerPlace = () => {
-    if (!(IS_LINUX || oneDisplay()) || !win || win.isDestroyed() || !win.isVisible() || visualizerFullscreen) return;
+    if (ONE_WINDOW || !(IS_LINUX || oneDisplay()) || !win || win.isDestroyed() || !win.isVisible() || visualizerFullscreen) return;
     const want = span().bounds, b = win.getBounds();
     if (b.x === want.x && b.y === want.y && b.width === want.width && b.height === want.height) return;
     if (Date.now() - layerFixAt < 1000) return;   // (never a tug of war with the window manager)
@@ -654,7 +738,7 @@ app.whenReady().then(async () => {
     host.show(); win.show(); setThumbar();
     // Safeguard: shortly after start the player is up and not minimized, so it can never come
     // up stuck out of reach (a stray minimize at start)
-    if (IS_WIN) setTimeout(() => {
+    if (WIN_LAYER) setTimeout(() => {
       if (!host || host.isDestroyed() || !host.isVisible()) return;
       if (host.isMinimized()) host.restore();
       if (!layerShown()) { layerOn(true); win.moveTop(); }
@@ -663,9 +747,9 @@ app.whenReady().then(async () => {
   // The player layer minimized by itself (Win+Down while it has the keyboard...): minimize
   // Soranix as a whole instead, so the taskbar button brings both back together
   // (layerOn restores the layer with it)
-  if (IS_WIN) win.on('minimize', () => { if (host && !host.isDestroyed() && !host.isMinimized()) minimizePlayer(); });
+  if (WIN_LAYER) win.on('minimize', () => { if (host && !host.isDestroyed() && !host.isMinimized()) minimizePlayer(); });
   // Close to tray: Alt+F4 (or Windows closing the window) hides Soranix to the tray instead of quitting
-  for (const w of [host, win]) w.on('close', e => { if (!appQuitting && TRAY.tray && tray) { e.preventDefault(); hideToTray(); } });
+  for (const w of new Set([host, win])) w.on('close', e => { if (!appQuitting && TRAY.tray && tray) { e.preventDefault(); hideToTray(); } });
   // Windows forgets the buttons when the taskbar restarts or the window is restored: set them again
   host.on('show', setThumbar);
   host.on('restore', () => { shownAt = Date.now(); setThumbar(); });
@@ -694,7 +778,7 @@ app.whenReady().then(async () => {
     const key = JSON.stringify(rects);
     if (!force && key === shapeKey) return;
     shapeKey = key; shapeRects = rects;
-    if (!IS_MAC) {
+    if (!IS_MAC && !ONE_WINDOW) {
       try { win.setShape(rects); } catch (e) { console.error('setShape', e); }
     }
   };
@@ -825,7 +909,7 @@ app.whenReady().then(async () => {
   // So the mouse position is also checked here against the areas the page covers.
   let pageOver = false, polledOver = false, layerQuitting = false;
   const layerVisible = () => !layerQuitting && win && !win.isDestroyed() &&
-    win.isVisible() && !win.isMinimized() && !host.isDestroyed() && !host.isMinimized() && (!IS_WIN || layerWant);
+    win.isVisible() && !(IS_MAC && app.isHidden()) && !win.isMinimized() && !host.isDestroyed() && !host.isMinimized() && (!IS_WIN || layerWant);
   // The page draws 30 times a second (time, analyser, scrolling title) and MilkDrop 60. With
   // background throttling off (for playback) the browser never tells it nobody can see it, so
   // it kept drawing while minimized or in the tray: it's told here, and rests meanwhile.
@@ -836,9 +920,10 @@ app.whenReady().then(async () => {
     if (v !== lastShown) { lastShown = v; win.webContents.send('layer-shown', v); }
   };
   for (const w of [host, win]) for (const ev of ['minimize', 'restore', 'show', 'hide']) w.on(ev, () => setTimeout(tellShown, 0));
+  if (IS_MAC) setInterval(tellShown, 1000);   // (hidden and shown again by the Dock or Cmd+H)
   win.webContents.on('did-finish-load', () => { lastShown = null; setTimeout(tellShown, 0); });
   const applyHover = () => {
-    if (!IS_LINUX && win && !win.isDestroyed()) {
+    if (!IS_LINUX && !ONE_WINDOW && win && !win.isDestroyed()) {
       win.setIgnoreMouseEvents(!layerVisible() || !(polledOver || (!visualizerFullscreen && pageOver)), { forward: true });
     }
   };
@@ -849,6 +934,7 @@ app.whenReady().then(async () => {
   const setFullscreenLevel = active => {
     if (active === visualizerFullscreen) return;
     visualizerFullscreen = active;
+    if (ONE_WINDOW) { win.setFullScreen(active); return; }
     if (active) win.setAlwaysOnTop(true, 'screen-saver');
     else {
       win.setAlwaysOnTop(false);
@@ -895,7 +981,7 @@ app.whenReady().then(async () => {
   ipcMain.on('ui-hover', (e, over) => {
     if (win && !win.isDestroyed() && e.sender === win.webContents) { pageOver = !!over; applyHover(); }
   });
-  if (!IS_LINUX) setInterval(() => {
+  if (!IS_LINUX && !ONE_WINDOW) setInterval(() => {
     if (!layerVisible()) return;
     const p = screen.getCursorScreenPoint(), over = cursorOverShape(p);
     if (over !== polledOver) { polledOver = over; applyHover(); }
@@ -935,11 +1021,17 @@ app.whenReady().then(async () => {
   // Minimizing / restoring the player made Electron mark both windows always-on-top (WS_EX_TOPMOST),
   // so after Alt-Tab Soranix stayed above every other app. Put the real setting back each time.
   const fixTop = () => {
-    if (!win || win.isDestroyed() || host.isDestroyed()) return;
+    if (NO_HOST || !win || win.isDestroyed() || host.isDestroyed()) return;
     if (host.isAlwaysOnTop()) host.setAlwaysOnTop(false);
     if (!visualizerFullscreen && win.isAlwaysOnTop() !== normalOnTop) win.setAlwaysOnTop(normalOnTop, 'floating');
   };
   for (const ev of ['minimize', 'restore', 'show']) host.on(ev, () => { fixTop(); setTimeout(fixTop, 150); });
+  // Settings > Everything in one window (Linux)
+  ipcMain.handle('one-window', (_e, fn, arg) => {
+    if (fn === 'set' && ['auto', 'on', 'off'].includes(arg)) { ONE.mode = arg; saveOne(); }
+    if (fn === 'restart') { startAgain(process.argv.slice(1).filter(a => a !== '--gpu-checked' && a !== '--tray' && !/^--ozone-platform(=|$)/.test(a))); quitApp(); }
+    return { mode: ONE.mode || 'auto', active: ONE_WINDOW, next: oneWanted(), tiling: TILING };
+  });
   // Settings > Always on top: keep the Soranix windows above other apps
   ipcMain.on('on-top', (_e, on) => {
     normalOnTop = !!on;
@@ -1013,8 +1105,9 @@ app.whenReady().then(async () => {
       { label: nativeText('Play / Pause'), click: cmd('toggle') },
       { label: nativeText('Next'), click: cmd('next') },
       { label: nativeText('Previous'), click: cmd('prev') },
+      ...otherDisplay(),
       { type: 'separator' },
-      { label: nativeText('Restart Soranix'), click: () => { app.relaunch({ execPath: APP_EXE, args: process.argv.slice(1).filter(a => a !== '--gpu-checked' && a !== '--tray') }); quitApp(); } },
+      { label: nativeText('Restart Soranix'), click: () => { startAgain(process.argv.slice(1).filter(a => a !== '--gpu-checked' && a !== '--tray')); quitApp(); } },
       { label: nativeText('Quit Soranix (close completely)'), click: () => quitApp() },
     ]));
     refreshTrayMenu();
@@ -2283,7 +2376,7 @@ app.whenReady().then(async () => {
       say({ state: 'installing', version: u.version });
       if (PORTED) {
         await PORTED.install(file);
-        app.relaunch({ execPath: APP_EXE, args: process.argv.slice(1).filter(a => a !== '--gpu-checked') });
+        startAgain(process.argv.slice(1).filter(a => a !== '--gpu-checked'));
         return quitApp();
       }
       // after Soranix has closed: install quietly (progress bar only), then start the new version
@@ -2335,7 +2428,7 @@ app.whenReady().then(async () => {
     } catch {} finally { snapping = false; }
   };
   ipcMain.on('player-rect', (_e, r) => {
-    if (!r || !host || host.isDestroyed()) return;
+    if (NO_HOST || !r || !host || host.isDestroyed()) return;
     player = r;
     const ob = win.getBounds();
     const b = layerAt ? screen.screenToDipRect(null, LAYOUT.pageRectToScreen(r, layerAt))
@@ -2353,9 +2446,10 @@ app.whenReady().then(async () => {
 
   const fit = () => {
     if (!win || win.isDestroyed()) return;
-    layerDisplay = null;   // (displays changed: the layer's display is picked again)
+    // (Mac, one display: it stays on the display it's on while that one is there: see span)
     let ds;
-    if (IS_WIN) {
+    if (ONE_WINDOW) ds = span().displays;
+    else if (IS_WIN) {
       // (minimized: it has no place to measure, so it's done when it comes back)
       if (!layerTake(LAYOUT.placeLayer(screen, win))) { layerLate = true; return; }
       layerLate = false; ds = pageDisplays;
@@ -2372,7 +2466,7 @@ app.whenReady().then(async () => {
   screen.on('display-metrics-changed', fitSoon);
   screen.on('display-added', fitSoon);
   screen.on('display-removed', fitSoon);
-  if (IS_WIN) {
+  if (WIN_LAYER) {
     // Windows gave the layer another scale or place later on: only the page is told (the layer
     // isn't moved again: never a tug of war with Windows)
     let checkTimer = 0;

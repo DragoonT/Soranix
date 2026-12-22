@@ -421,6 +421,7 @@ body.skinned .np-th.on{color:var(--sk-c-itemFg)}
 
 /* ---------------- desktop app: no page background, windows float on the real desktop ---------------- */
 html.desktop,html.desktop body{background:transparent!important}
+html.desktop.onewin body{background:#10161d radial-gradient(ellipse at 30% 0%,#22313d 0%,#10161d 70%)!important}
 html.desktop .dlg-back{background:transparent}
 html.desktop .win{filter:drop-shadow(0 3px 6px #0007)}
 /* the player's windows are always moving (analyser, time, title): the same shadow as a plain box, as

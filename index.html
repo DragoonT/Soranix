@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- the desktop app draws its windows on a see-through layer: say so before the first paint, or the
      whole screen area flashes the browser background for a moment while the page (re)loads -->
-<script>if (window.desktop) document.documentElement.classList.add('desktop');</script>
+<script>if (window.desktop) document.documentElement.classList.add('desktop', ...(window.desktop.oneWindow ? ['onewin'] : []));</script>
 <link rel="stylesheet" href="style.css">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="64x64" href="icons/icon-64.png">

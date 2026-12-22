@@ -31,6 +31,7 @@ const fmtLen = (ms, uri) => (ms || !/^(rb|ti):/.test(uri || '') ? fmt(ms) : 'liv
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /* ------------------------------------------------------------------ state */
+const POS_KEY = window.desktop?.oneWindow ? 'posOne' : 'pos';   // (where the windows are: one-window mode has its own places)
 const S = {
   me: null, player: null, deviceId: null, activated: false,
   track: null, paused: true, stopped: true, pos: 0, dur: 0, ts: 0, shuffle: false, repeat: 0,
@@ -1983,6 +1984,18 @@ const displayOf = el => {
   }
   return best;
 };
+// where the windows are; in one-window mode (Linux, tiling desktops) they have places of their own
+const ONE_WIN = !!window.desktop?.oneWindow;
+/* one-window mode: that window got another size. Every window goes to its own place, or as near to it
+   as fits now; the places are kept, so they're back when there's room again */
+function oneWinFit() {
+  const pos = LS.get(POS_KEY, {}), d = primaryDisplay();
+  for (const k of WINS) {
+    const el = winEl(k); if (!pos[k] || el.classList.contains('hidden') || (k === 'md' && MD.fullscreen)) continue;
+    el.style.left = Math.max(d.x, Math.min(pos[k][0], d.x + d.w - el.offsetWidth)) + 'px';
+    el.style.top = Math.max(d.y, Math.min(pos[k][1], d.y + d.h - el.offsetHeight)) + 'px';
+  }
+}
 /* After a monitor is unplugged or rearranged, bring back any window whose title bar
    is no longer on a screen. */
 function keepVisible() {
@@ -2018,6 +2031,13 @@ function titleOnScreen(el) {
 function pullBack(el, group = [el]) {
   const by = SxDisplayLayout.pullBackDelta(rectOf(el), grabParts(el), displays(), GRAB);
   if (by) for (const g of group) { g.style.left = g.offsetLeft + by.dx + 'px'; g.style.top = g.offsetTop + by.dy + 'px'; }
+}
+/* Mac, displays with their own Spaces: the player dropped on another display takes Soranix there */
+async function toOtherDisplay(group) {
+  if (window.desktop?.platform !== 'darwin' || !group.includes(winEl('main'))) return;
+  const at = group.map(g => [g, g.offsetLeft, g.offsetTop]);   // (as dropped: meanwhile the new display's size arrives, and windows off it are put back)
+  const by = await window.desktop.playerDropped().catch(() => null);
+  if (by) for (const [g, x, y] of at) { g.style.left = x + by.dx + 'px'; g.style.top = y + by.dy + 'px'; }
 }
 /* Put a window in the middle of the player's monitor (the main monitor if the player is lost),
    never in the middle of the whole desktop, which spans every monitor. */
@@ -2087,8 +2107,8 @@ function winPos(el, before) {
   return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : before;
 }
 function savePos() {
-  const before = LS.get('pos', {});
-  LS.set('pos', Object.fromEntries(WINS.map(k => {
+  const before = LS.get(POS_KEY, {});
+  LS.set(POS_KEY, Object.fromEntries(WINS.map(k => {
     const el = winEl(k), saved = k === 'md' && MD.fullscreen?.saved;
     return [k, saved ? [parseFloat(saved.left) || 0, parseFloat(saved.top) || 0] : winPos(el, before[k])];
   })));
@@ -2105,7 +2125,8 @@ function setupWindows() {
       S.displays = d;
       $('#md-dual').hidden = !mdCanSpan();
       if (MD.fullscreen) { mdFitFullscreen(); closeMenus(); }
-      keepVisible(); reportPlayer(); reportShape();
+      if (ONE_WIN) oneWinFit(); else keepVisible();
+      reportPlayer(); reportShape();
     };
     S.displaysReady = window.desktop.getDisplays().then(updateDisplays).catch(() => {});
     window.desktop.onDisplays(updateDisplays);
@@ -2114,13 +2135,13 @@ function setupWindows() {
   // desktop app: classic 1x size by default (the size you use); browser: fit the window
   // desktop app: crisp double size (every drawn pixel = 2x2 screen pixels, like the classic
   // player's double-size mode). One-time switch for anyone still on the older smooth size.
-  if (window.desktop && !LS.get('crispV1')) { LS.set('crispV1', true); LS.set('zoom', defaultZoom()); LS.del('pos'); }
+  if (window.desktop && !LS.get('crispV1')) { LS.set('crispV1', true); LS.set('zoom', defaultZoom()); LS.del(POS_KEY); }
   const z = LS.get('zoom', window.desktop ? defaultZoom() : innerHeight >= 980 ? 2 : innerHeight >= 760 ? 1.5 : 1);
   document.documentElement.style.setProperty('--z', z);
   const vis = LS.get('shown', { eq: false, pl: false, lib: true });
   for (const k of ['eq', 'pl', 'lib']) winEl(k).classList.toggle('hidden', !vis[k]);
   $('#tog-pl').classList.toggle('on', isShown('pl'));
-  const pos = LS.get('pos');
+  const pos = LS.get(POS_KEY);
   if (pos) WINS.forEach(k => { const el = winEl(k); if (!pos[k]) return k === 'lyr' && requestAnimationFrame(placeLyrics); el.style.left = pos[k][0] + 'px'; el.style.top = pos[k][1] + 'px'; });
   else requestAnimationFrame(layoutDefault);
   focusWin(winEl('main'));
@@ -2161,7 +2182,7 @@ function setupWindows() {
         if (group.includes(winEl('main'))) reportPlayer(true);
         reportShape();
       };
-      const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); group.forEach(g => markMoved(g.dataset.win)); pullBack(w, group); savePos(); keepVisible(); reportShape(); };
+      const up = async () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); group.forEach(g => markMoved(g.dataset.win)); await toOtherDisplay(group); pullBack(w, group); savePos(); keepVisible(); reportShape(); };
       addEventListener('pointermove', move); addEventListener('pointerup', up);
     });
     $$('.tbtn', w).forEach(b => b.addEventListener('click', e => {
@@ -2661,6 +2682,7 @@ function settingsItems() {
     { g: 'general', label: 'Close to tray (X keeps Soranix playing; right-click its icon to quit)', check: !!TRAYS?.tray, disabled: !window.desktop?.tray, fn: () => setTray({ tray: !TRAYS?.tray }) },
     { g: 'general', label: 'Open Soranix when ' + OS_NAME + ' starts' + (TRAYS?.tray ? ' (waits in the tray)' : ''), check: !!TRAYS?.startup, disabled: !window.desktop?.tray, fn: () => setTray({ startup: !TRAYS?.startup }) },
     { g: 'general', label: 'Links (play Spotify, YouTube Music and SoundCloud links)', sub: linkItems },
+    ...(window.desktop?.platform === 'linux' ? [{ g: 'look', label: 'Everything in one window (for tiling desktops: Hyprland, niri, Sway)', sub: oneWinItems }] : []),
     { g: 'look', label: 'Always on top', check: LS.get('onTop', false), disabled: !window.desktop?.setOnTop, fn: () => setOnTop(!LS.get('onTop', false)) },
     { g: 'general', label: 'Song on the taskbar button (its name, and how far it has played)', check: LS.get('taskbarSong', false), disabled: !window.desktop?.taskbarSong, fn: () => setSongExtra('taskbarSong', !LS.get('taskbarSong', false), LS.get('taskbarSong', false) ? 'TASKBAR: PLAIN SORANIX' : 'TASKBAR: SONG AND PROGRESS') },
     { g: 'general', label: 'Song popup (cover and name in the screen corner when the song changes)', check: LS.get('songPopup', false), disabled: !window.desktop?.songPopup, fn: () => setSongExtra('songPopup', !LS.get('songPopup', false), LS.get('songPopup', false) ? 'SONG POPUP: OFF' : 'SONG POPUP: ON') },
@@ -4581,7 +4603,7 @@ function setupResizing() {
   applySizes();
 }
 function resetWindows() {
-  LS.del('sizes'); LS.del('moved'); LS.del('pos');
+  LS.del('sizes'); LS.del('moved'); LS.del(POS_KEY);
   for (const k of Object.keys(RESIZABLE)) { winEl(k).style.width = ''; winEl(k).style.height = ''; }
   $('#w-pl .zoom').style.width = ''; $('#pllist').style.height = '';
   $('#w-qu .zoom').style.width = ''; $('#qu-list').style.height = '';
@@ -6561,6 +6583,15 @@ window.desktop?.onGpu?.(async m => {
   if (await winConfirm(`Soranix's graphics part stopped working twice in a few minutes, which can make the screen flash white.\n\nHardware acceleration is now off from the next start (Settings > Hardware acceleration). Restart Soranix now?`,
     { title: 'HARDWARE ACCELERATION', ok: 'Restart now', cancel: 'Later' })) window.desktop.gpu('restart');
 });
+// Linux: Soranix as one normal window, with its windows inside (main.js, ONE_WINDOW)
+let ONEW = null;
+if (window.desktop?.platform === 'linux') window.desktop.oneWindowMode?.('get').then(r => { ONEW = r; }).catch(() => {});
+const oneWinItems = () => [['auto', 'Automatic: on tiling desktops' + (ONEW ? (ONEW.tiling ? ' (yours is one)' : " (yours isn't one)") : '')], ['on', 'Always'], ['off', 'Never']]
+  .map(([mode, label]) => ({ label, check: ONEW?.mode === mode, fn: async () => {
+    ONEW = await window.desktop.oneWindowMode('set', mode);
+    if (ONEW.next === ONEW.active) return;
+    if (await winConfirm('This changes when Soranix restarts. Restart now?', { title: 'ONE WINDOW', ok: 'Restart now', cancel: 'Later' })) window.desktop.oneWindowMode('restart');
+  } }));
 function gpuItems() {
   const g = GPUS || {};
   const why = g.auto?.off ? `off: ${g.auto.reason}` : 'on: your graphics are fine';
@@ -7677,7 +7708,7 @@ async function showWhatsNew(manual = false) {
   if (!text) { if (manual) winAlert(`No notes were published for Soranix ${v}.`, { title: "WHAT'S NEW" }); return; }
   winAlert(text, { title: `WHAT'S NEW IN SORANIX ${v}`, ok: 'Close', wide: true });
 }
-const NEW_INSTALL = !LS.get('seenVersion') && !LS.get('pos') && !LS.get('me');   // (asked before the player saves anything)
+const NEW_INSTALL = !LS.get('seenVersion') && !LS.get(POS_KEY) && !LS.get('me');   // (asked before the player saves anything)
 function whatsNewAfterUpdate() {
   const v = APP_VERSION, seen = LS.get('seenVersion');
   if (!v || seen === v) return;
