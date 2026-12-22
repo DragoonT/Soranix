@@ -23,6 +23,7 @@ Handy things that are easy to miss:
 
 - [Right-click things](#right-click-things)
 - [Add a skin: drag it onto Soranix](#add-a-skin-drag-it-onto-soranix)
+- [Look at your skins before you put one on](#look-at-your-skins-before-you-put-one-on)
 - [Where to find skins](#where-to-find-skins)
 - [Change the text font](#change-the-text-font)
 - [Use the skin's own mouse cursors](#use-the-skins-own-mouse-cursors)
@@ -93,6 +94,10 @@ Main menu > **Skins** >
 - **Load a skin file (.wsz)...** picks one from your computer.
 - **Open the skins folder** lets you copy in many at once.
 
+### Look at your skins before you put one on
+
+Main menu > **Skin browser**, or `Alt+S`. Click a name, or go through them with the arrow keys or the mouse wheel over the picture, and see the skin on the left. **Apply**, `Enter` or a double-click puts it on.
+
 ### Where to find skins
 
 Main menu > **Skins** > **Get skins (Winamp Skin Museum)...** opens a website with thousands of free classic Winamp skins. Download one, then drop it on Soranix.
@@ -103,7 +108,7 @@ Main menu > **Skins** lists the ones that come with Soranix and the ones you add
 
 ### Remove a skin
 
-Put it on, then main menu > **Skins** > **Remove**. Skins that come with Soranix stay.
+Pick it in the **Skin browser** (`Alt+S`) and press **Remove**. Skins that come with Soranix stay.
 
 ### Change the text font
 

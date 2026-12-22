@@ -218,6 +218,33 @@
     </div>
   </div>
 
+  <!-- ============ SKIN BROWSER (skin-browser.js) ============ -->
+  <div class="win lib skbwin hidden" id="w-sk" data-win="sk">
+    <div class="title">
+      <span class="ridge"></span><span class="tname" data-txt="SORANIX SKIN BROWSER">SORANIX SKIN BROWSER</span><span class="ridge"></span>
+      <span class="tbtn" data-act="close" title="Close">&times;</span>
+    </div>
+    <div class="body mx-body">
+      <div class="mx-main">
+        <div class="mx-right">
+          <div class="mx-songs" id="skb-view"><canvas id="skb-cv" class="hidden"></canvas></div>
+          <div class="mx-head" id="skb-name"></div>
+          <div class="skb-row"><span id="skb-note"></span><button class="btn yellow" id="skb-apply">Apply</button></div>
+        </div>
+        <div class="skb-side">
+          <div class="set-top"><input id="skb-q" placeholder="Find a skin" spellcheck="false" autocomplete="off"></div>
+          <div class="mx-lists" id="skb-list" tabindex="0" role="listbox"></div>
+        </div>
+      </div>
+      <div class="mx-foot">
+        <button class="btn sm" id="skb-add">Load a skin file (.wsz)...</button>
+        <button class="btn sm" id="skb-get">Get skins (Winamp Skin Museum)...</button>
+        <button class="btn sm" id="skb-dir">Open the skins folder</button>
+        <button class="btn sm" id="skb-del">Remove</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ============ GUIDE (guide.js) ============ -->
   <div class="win lib setwin hidden" id="w-gd" data-win="gd">
     <div class="title">
@@ -409,6 +436,7 @@
 <script src="chat.js"></script>
 <script src="text-fonts.js"></script>
 <script src="settings-win.js"></script>
+<script src="skin-browser.js"></script>
 <script src="guide.js"></script>
 <script src="import-dl.js"></script>
 <script src="api.js"></script>

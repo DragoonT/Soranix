@@ -225,6 +225,7 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 
 **Skins and equalizer**
 - Classic Winamp skins (`.wsz`): drop one in or pick it from the skin menu. The player, equalizer, playlist, library and every other window follow it. **Default skin** goes back.
+- **Skin browser** (main menu, or `Alt+S`): go through your skins and see each one before you put it on.
 - **Built-in skins:** new installs start with Soranix's own look, no skin. Included: Classic, Classic Amber, Classic Cherry, Classic Emerald, Bento Classified and Nucleo NLog.
 - **The logo:** a skin shows its own logo. Turn on **Settings > Soranix's logo on skins** to have Soranix's there, in its service's color (green Spotify, red YouTube Music, orange SoundCloud, light blue Local player, violet Navidrome, orange and black Plex, mint green Radio, teal TuneIn, blue Pandora). Either way, a click there switches the music service. The library's and Now Playing's buttons wear the skin's colors.
 - A 10-band **equalizer** with presets (Classical, Club, Dance, Full Bass and more), in its own window.
@@ -497,6 +498,7 @@ lipo -create voice-arm64 voice-x86_64 -output helpers/voice-mac && rm voice-arm6
 | `downloads.js`, `import-dl.js` | Downloads (yt-dlp and ffmpeg) and playlist import |
 | `index.html`, `style.css` | Windows and theme |
 | `windows-audio.js` | Windows: left/right balance, lower music while someone talks (through [koffi](https://koffi.dev)) |
+| `skin-browser.js` | The Skin browser window: a picture of every skin, and Apply |
 | `skin.js` | Classic Winamp skins (.wsz): reads them and dresses every window |
 | `link-watch.js` | Notices copied music links |
 | `search-commands.js` | Search commands (`artist:"Name"`, `year:1994`...) in every service |

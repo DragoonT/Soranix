@@ -24,7 +24,6 @@ function skinSpell(text) {
   return out;
 }
 const SKIN_TEXTS = ['marqtext', 'mini-text', 'mini-time', 'kbps', 'khz', 'pltime', 'plcur', 'pls-t', 'pls-d'];
-/* setPx asks here first: true = written in the skin's own letters. (A font picked in Settings comes first.) */
 /* Winamp paints the letters' background behind the song, kbps and kHz, so some skins have words left on that spot (SKINAMP). They
    are covered, but only words on a flat display: a picture that goes on behind the song (Garfield, Zelda) stays as it is.
    d: the spot's pixels (w wide), back: the letters' background [r, g, b] */
@@ -38,6 +37,13 @@ function skinPainted(d, w, back) {
   const all = d.length / 4;   // (letters: one colour, short strokes, less than half of it)
   return odd > all * .05 && odd < all * .5 && long <= 8 && Math.max(...Object.values(n)) > odd * .6;
 }
+// the same for a spot of the player (6 high), in a skin's pictures
+function skinPaintedAt(img, x, y, w) {
+  const tx = img.text; if (!tx || tx.width < 155 || tx.height < 6 || !img.main) return false;
+  const px = (bm, x, y, w) => { const [, g] = skinCanvas(w, 6); g.drawImage(bm, x, y, w, 6, 0, 0, w, 6); return g.getImageData(0, 0, w, 6).data; };
+  return skinPainted(px(img.main, x, y, w), w, px(tx, 152, 0, 1));
+}
+/* setPx asks here first: true = written in the skin's own letters. (A font picked in Settings comes first.) */
 function skinWrite(el, text) {
   if (!SKIN_TEXTS.includes(el.id)) return false;
   const bm = SKIN.on && SKIN.img.text, on = bm && bm.width >= 155 && bm.height >= 18 && !document.body.classList.contains('txtfont');
@@ -273,9 +279,8 @@ function skinPartsOn(img, files, col) {
   for (const [k, v] of Object.entries(set)) body.toggle(k, v);
   // (the display behind the song, kbps and kHz in the letters' own background, as Winamp fills it: some skins have words painted there)
   const tx = img.text, blank = () => { const [c, g] = skinCanvas(154, 6); for (let x = 0; x < 154; x += 5) g.drawImage(tx, 150, 0, 5, 6, x, 0, 5, 6); return c.toDataURL(); };
-  const hasTx = !!tx && tx.width >= 155 && tx.height >= 6; const px = (bm, x, y, w) => { const [, g] = skinCanvas(w, 6); g.drawImage(bm, x, y, w, 6, 0, 0, w, 6); return g.getImageData(0, 0, w, 6).data; };
-  const spot = (x, y, w) => hasTx && !!img.main && skinPainted(px(img.main, x, y, w), w, px(tx, 152, 0, 1));
-  body.toggle('sk-txbg', spot(111, 27, 154)); body.toggle('sk-txbk', spot(111, 43, 15) || spot(156, 43, 10));
+  const hasTx = !!tx && tx.width >= 155 && tx.height >= 6;
+  body.toggle('sk-txbg', skinPaintedAt(img, 111, 27, 154)); body.toggle('sk-txbk', skinPaintedAt(img, 111, 43, 15) || skinPaintedAt(img, 156, 43, 10));
   const cut = {
     txBg: hasTx ? blank() : '',
     plSL: skinCut(p, 72, 42, 25, 14), plSM: skinCut(p, 72, 57, 25, 14), plSR: skinCut(p, 99, 42, 50, 14), plSRi: skinCut(p, 99, 57, 50, 14),

@@ -209,8 +209,8 @@ function skinGenFromPlaylist(p) {
   return { cut, rows: H };
 }
 
-/* ---- wearing a skin */
-async function skinApply(name) {
+/* ---- a skin's files and pictures (for wearing it, and for its picture in the Skin browser) */
+async function skinRead(name) {
   const bytes = await window.desktop.skins('read', name);
   const files = await unzipSkin(bytes.buffer ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : bytes);
   if (!files['main.bmp']) throw new Error('this isn\'t a classic Winamp 2 skin (no main.bmp)');
@@ -223,6 +223,12 @@ async function skinApply(name) {
     Object.assign(img, got.img); Object.assign(url, got.url);
   } catch {}
   if (!img.balance && img.volume) { img.balance = img.volume; url.balance = url.volume; }
+  return { files, img, url };
+}
+
+/* ---- wearing a skin */
+async function skinApply(name) {
+  const { files, img, url } = await skinRead(name);
   skinOff(true);
   const pl = skinIni(skinText(files['pledit.txt']));
   const gx = img.genex;
@@ -318,6 +324,7 @@ function skinOff(keepName) {
 }
 // redraw what JavaScript draws (sliders, time, EQ curve)
 function skinRefresh() {
+  if (typeof skbMark === 'function') skbMark();   // (the Skin browser shows which one is on)
   try { skinPartsSetup(); skinTexts(); skinShade(); } catch (e) { console.warn('skin:', e); }
   lastTimeKey = ''; try { drawTime(); } catch {}
   try { setVol(S.vol, true, true); } catch {}
@@ -369,22 +376,29 @@ function skinEqCurve(c, W, H, pts) {
 
 /* ---- main menu > Skins, and dropping a .wsz on Soranix */
 let SKIN_LIST = [], SKIN_BUILTIN = [];
+// yours, and the ones that come with Soranix: the classic one and its colours first, then the rest
+async function skinNames() {
+  let mine = [], own = [];
+  try { mine = await window.desktop.skins('list'); } catch {}
+  try { own = await window.desktop.skins('builtin'); } catch {}
+  const old = n => /^Classic\b/i.test(n);
+  SKIN_LIST = mine; SKIN_BUILTIN = [...own.filter(old).sort((a, b) => (b === 'Classic.wsz') - (a === 'Classic.wsz')), ...own.filter(n => !old(n))];
+}
 async function skinItems() {
-  try { SKIN_LIST = await window.desktop.skins('list'); } catch { SKIN_LIST = []; }
-  try { SKIN_BUILTIN = await window.desktop.skins('builtin'); } catch { SKIN_BUILTIN = []; }
+  await skinNames();
   const item = n => ({ label: n.replace(/\.(wsz|zip)$/i, '').replace(/_/g, ' '), check: SKIN.name === n, fn: () => skinUse(n) });
   const mine = SKIN_LIST.filter(n => !SKIN_BUILTIN.includes(n));
   return [
+    { label: 'Skin browser...   (Alt+S)', fn: () => toggleSkinBrowser(true) },
+    '-',
     { label: 'Soranix (no skin)', check: !SKIN.on, fn: () => { skinOff(); showMsg('SKIN: SORANIX', 1500); } },
-    // the classic one and its colours first, then the rest that come with Soranix
-    ...SKIN_BUILTIN.filter(n => /^Classic\b/i.test(n)).sort((a, b) => (b === 'Classic.wsz') - (a === 'Classic.wsz')).map(item),
-    ...SKIN_BUILTIN.filter(n => !/^Classic\b/i.test(n)).map(item),
+    ...SKIN_BUILTIN.map(item),
     ...(mine.length ? ['-', ...mine.map(item)] : []),
     '-',
     { label: 'Get skins (Winamp Skin Museum)...', fn: () => window.open('https://skins.webamp.org/', '_blank') },
     { label: 'Load a skin file (.wsz)...', fn: skinPickFile },
     { label: 'Open the skins folder', fn: () => window.desktop.skins('folder') },
-    SKIN.on && SKIN_LIST.includes(SKIN.name) && { label: `Remove "${SKIN.name.replace(/\.(wsz|zip)$/i, '')}"...`, fn: skinRemove },
+    SKIN.on && SKIN_LIST.includes(SKIN.name) && { label: `Remove "${SKIN.name.replace(/\.(wsz|zip)$/i, '')}"...`, fn: () => skinRemove() },
   ].filter(Boolean);
 }
 async function skinUse(n) {
@@ -400,10 +414,10 @@ function skinPickFile() {
   const i = document.createElement('input'); i.type = 'file'; i.accept = '.wsz,.zip';
   i.onchange = () => i.files[0] && skinAdd(i.files[0]); i.click();
 }
-async function skinRemove() {
-  const n = SKIN.name; if (!n) return;
+async function skinRemove(n = SKIN.name) {
+  if (!n) return;
   if (!await winConfirm(`Remove the skin "${n}" from Soranix's skins folder?`, { title: 'SKIN', ok: 'Remove' })) return;
-  skinOff(); await window.desktop.skins('remove', n).catch(() => {}); showMsg('SKIN REMOVED', 1500);
+  if (n === SKIN.name) skinOff(); await window.desktop.skins('remove', n).catch(() => {}); showMsg('SKIN REMOVED', 1500);
 }
 function skinStart() {
   if (!window.desktop?.skins) return;

@@ -1922,7 +1922,7 @@ async function libSend(replace) {
 }
 
 /* ------------------------------------------------------------------ windows */
-const WINS = ['main', 'eq', 'pl', 'lib', 'lyr', 'art', 'md', 'qu', 'mx', 'eqz', 'vz', 'chat', 'set', 'gd'];
+const WINS = ['main', 'eq', 'pl', 'lib', 'lyr', 'art', 'md', 'qu', 'mx', 'eqz', 'vz', 'chat', 'set', 'gd', 'sk'];
 let zTop = 10;
 const winEl = k => $(`.win[data-win="${k}"]`);
 const isShown = k => !winEl(k).classList.contains('hidden');
@@ -2646,6 +2646,7 @@ function mainMenu(e) {
     '-',
     { label: 'Size', sub: sizeItems },
     { label: 'Mini mode   (Ctrl+M)', check: MINI.on, fn: () => toggleMini() },
+    ...(window.desktop?.skins ? [['Skin browser...   (Alt+S)', () => toggleSkinBrowser(true)]] : []),
     { label: 'Skins (classic Winamp skins)', sub: skinItems },
     { label: 'Text font', sub: textFontItems },
     ['Settings   (Ctrl+P)', () => toggleSettingsWin(true)],
@@ -4502,7 +4503,7 @@ function setupPixelText() {
    Library, Now Playing, Artist: drag the right edge, bottom edge or bottom-right corner.
    Playlist: drag its bottom-right corner (classic style). Main and EQ keep their fixed classic
    size (use Size in the menu). Sizes are remembered; Settings > Reset puts everything back. */
-const RESIZABLE = { lib: [480, 300], lyr: [260, 280], art: [340, 320], md: [320, 240], chat: [260, 180], set: [480, 300] };
+const RESIZABLE = { lib: [480, 300], lyr: [260, 280], art: [340, 320], md: [320, 240], chat: [260, 180], set: [480, 300], sk: [440, 320] };
 function applySizes() {
   const sz = LS.get('sizes', {});
   for (const k of Object.keys(RESIZABLE)) {
@@ -4807,6 +4808,7 @@ const ABOUT_KEYS = [
   ['Ctrl+P', 'Settings'],
   ['Ctrl+M', 'Mini mode (and back to the full player)'],
   ['Alt+G', 'Equalizer window'],
+  ['Alt+S', 'Skin browser'],
   ['Esc', 'Close a menu or pop-up; leave MilkDrop fullscreen'],
   ['Double-click a title bar', 'Roll the window up into its title bar (shade) and back'],
   'Playlist window',
