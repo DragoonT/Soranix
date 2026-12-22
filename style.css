@@ -1237,6 +1237,23 @@ body.skinned #set-list,body.skinned .set-sub{background:var(--sk-c-itemBg);color
 body.skinned :is(.set-row:hover,.set-row:focus-visible,.set-row.open){background:var(--sk-c-selBg)}
 body.skinned :is(.set-head,.set-val){color:var(--sk-c-itemFg)}
 body.skinned .set-led.on{background:currentColor;box-shadow:none}
+/* ---------------- Guide window (guide.js) ---------------- */
+#gd-nav{width:180px}
+#gd-nav .mx-list{padding:5px 8px;height:auto}
+#gd-nav .mx-list .n{white-space:normal}
+#gd-list{padding:4px 0 10px;color:#d6d8e6}
+.gd-entry{padding:9px 12px 10px;border-bottom:1px solid #23263c;font:12px/17px var(--font)}
+.gd-entry h3{margin:0 0 4px;font:bold 13px/18px var(--font);color:#fff}
+.gd-text{max-width:62ch;user-select:text;cursor:text}
+.gd-text p{margin:0 0 5px}
+.gd-text ul,.gd-text ol{margin:2px 0 5px;padding-left:20px}
+.gd-text kbd{font:11px/14px var(--mono);padding:0 4px;border:1px solid #4a4e68;background:#14172e}
+.gd-text a{color:inherit}
+.gd-go{margin-top:3px}
+body.skinned #gd-list{background:var(--sk-c-itemBg);color:var(--sk-c-itemFg)}
+body.skinned .gd-entry{border-bottom-color:color-mix(in srgb,currentColor 25%,transparent)}
+body.skinned .gd-entry h3{color:inherit}
+body.skinned .gd-text kbd{background:transparent;border-color:currentColor}
 /* a list sorted by a column (list-sort.js) */
 .grid th[data-sort]{cursor:pointer}
 .grid th[data-sort]:hover{filter:brightness(1.15)}

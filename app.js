@@ -1885,7 +1885,7 @@ async function libSend(replace) {
 }
 
 /* ------------------------------------------------------------------ windows */
-const WINS = ['main', 'eq', 'pl', 'lib', 'lyr', 'art', 'md', 'qu', 'mx', 'eqz', 'vz', 'chat', 'set'];
+const WINS = ['main', 'eq', 'pl', 'lib', 'lyr', 'art', 'md', 'qu', 'mx', 'eqz', 'vz', 'chat', 'set', 'gd'];
 let zTop = 10;
 const winEl = k => $(`.win[data-win="${k}"]`);
 const isShown = k => !winEl(k).classList.contains('hidden');
@@ -2583,6 +2583,7 @@ function mainMenu(e) {
     '-',
     ['Time: elapsed / remaining', () => { S.remaining = !S.remaining; LS.set('remaining', S.remaining); }],
     ...(!(typeof locOn === 'function' && locOn()) ? [['Log out of Spotify', () => openNode('logout')]] : []),
+    ['Guide: how to use Soranix   (F1)', () => toggleGuide(true)],
     ['About Soranix', () => showAbout()],
   ]);
 }
@@ -2659,6 +2660,7 @@ function settingsItems() {
     '-',
     { label: 'Clear saved playlists and songs (cache)', fn: clearCache },
     '-',
+    { g: 'general', label: 'Guide: how to use Soranix   (F1)', fn: () => toggleGuide(true) },
     { g: 'general', label: "What's new in this version", disabled: !APP_VERSION, fn: () => showWhatsNew(true) },
     UPD_MANAGED ? { g: 'general', label: 'Updates come from the package manager' + (APP_VERSION ? ` (you have ${APP_VERSION})` : ''), disabled: true } :
     { g: 'general', label: 'Check for updates' + (APP_VERSION ? ` (you have ${APP_VERSION})` : ''), disabled: !window.desktop?.checkUpdate, fn: () => { showMsg('CHECKING FOR UPDATES...', 1500); window.desktop.checkUpdate(); } },
@@ -4668,6 +4670,7 @@ const ABOUT_KEYS = [
   ['L', 'Eject: open your library'],
   ['Ctrl+V', 'Play a copied Spotify, YouTube Music or SoundCloud link'],
   'Windows and search',
+  ['F1', 'The guide: how to use Soranix'],
   ['Ctrl+K or Ctrl+L', 'Search the music service'],
   ['Ctrl+F', 'Search inside the open playlist or list'],
   ['?', 'Next to the search box: search commands, like only one artist or year'],

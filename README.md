@@ -65,6 +65,8 @@ Pick a service when Soranix starts, or switch with the logo on the player. Each 
 
 > Unofficial, fan-made project. Not made, endorsed or supported by Spotify, YouTube, SoundCloud, Plex, Jellyfin, Pandora, Navidrome, Radio Browser, TuneIn, Discord or Last.fm. "Spotify" is a trademark of Spotify AB; "YouTube Music" is a trademark of Google LLC; "SoundCloud" is a trademark of SoundCloud Global Limited & Co. KG; "Pandora" is a trademark of Pandora Media, LLC; "Discord" is a trademark of Discord Inc.; "Last.fm" is a trademark of Last.fm Ltd.
 
+**New to Soranix? Read [the guide](docs/GUIDE.md)**: every feature and how to use it. It's also in the app: press `F1`.
+
 ## Download
 
 Everything is on the [Releases page](../../releases/latest).
