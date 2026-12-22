@@ -1405,7 +1405,7 @@ function webContainerMenu(r) {
     { label: 'Open', key: 'Enter', fn: () => ytOpenItem(r) },
     { label: 'Play', fn: withSongs(t => playList(t, 0)) },
     { label: 'Add to queue', key: 'Q', fn: withSongs(t => addToQueue(t)) },
-    { label: 'Add to Soranix playlist', key: 'E', fn: withSongs(t => { const n = plAdd(t, false); showMsg(`ADDED ${songs(n).toUpperCase()} TO PLAYLIST`); }) },
+    !plUp() && { label: 'Add to Soranix playlist', key: 'E', fn: withSongs(t => { const n = plAdd(t, false); showMsg(`ADDED ${songs(n).toUpperCase()} TO PLAYLIST`); }) },
     sxFavItem(sxItemOf(r)),
     r.type === 'artist' && { label: 'Artist info (Wikipedia)', fn: () => openWebArtist({ name: r.name, img: r.imgLarge || r.img, id: r.id }) },
     ...(YT.svc === 'nd' ? ndStarItems(r) : YT.svc === 'px' ? pxStarItems(r) : YT.svc === 'jf' ? jfStarItems(r) : YT.svc === 'pd' ? pdStationItems(r) : scLikeItems(r)),

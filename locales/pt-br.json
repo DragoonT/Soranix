@@ -1961,5 +1961,14 @@
     "*|__I18N_0__ songs": "__I18N_0__ músicas",
     "*|your Mac": "seu Mac",
     "*|your computer": "seu computador"
-  }
+  },
+  "ONLY SONGS OF THE SERVICE YOU ARE ON CAN PLAY NEXT": "SÓ MÚSICAS DO SERVIÇO ATUAL PODEM TOCAR A SEGUIR",
+  "SPOTIFY DOESN'T LET APPS REMOVE SONGS FROM ITS QUEUE": "O SPOTIFY NÃO PERMITE QUE APPS REMOVAM MÚSICAS DA FILA",
+  "Up Next (what plays next, like the UP window)": "A seguir (o que toca depois, como a janela UP)",
+  "Your own list (songs from all your services together)": "Sua própria lista (músicas de todos os seus serviços juntas)",
+  "PL SHOWS WHAT PLAYS NEXT": "PL MOSTRA O QUE TOCA A SEGUIR",
+  "PL IS YOUR OWN LIST": "PL É A SUA PRÓPRIA LISTA",
+  "Playlist window (PL): Up Next": "Janela da playlist (PL): A seguir",
+  "Playlist window (PL): your own list": "Janela da playlist (PL): sua própria lista",
+  "Load the list again": "Carregar a lista de novo"
 }

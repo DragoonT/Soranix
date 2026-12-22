@@ -1961,5 +1961,14 @@
     "*|__I18N_0__ songs": "__I18N_0__ треков",
     "*|your Mac": "ваш Mac",
     "*|your computer": "ваш компьютер"
-  }
+  },
+  "ONLY SONGS OF THE SERVICE YOU ARE ON CAN PLAY NEXT": "ДАЛЕЕ МОГУТ ИГРАТЬ ТОЛЬКО ПЕСНИ ТЕКУЩЕГО СЕРВИСА",
+  "SPOTIFY DOESN'T LET APPS REMOVE SONGS FROM ITS QUEUE": "SPOTIFY НЕ РАЗРЕШАЕТ ПРИЛОЖЕНИЯМ УДАЛЯТЬ ПЕСНИ ИЗ СВОЕЙ ОЧЕРЕДИ",
+  "Up Next (what plays next, like the UP window)": "Далее (что будет играть, как в окне UP)",
+  "Your own list (songs from all your services together)": "Ваш собственный список (песни из всех ваших сервисов вместе)",
+  "PL SHOWS WHAT PLAYS NEXT": "PL ПОКАЗЫВАЕТ, ЧТО БУДЕТ ИГРАТЬ",
+  "PL IS YOUR OWN LIST": "PL – ВАШ СОБСТВЕННЫЙ СПИСОК",
+  "Playlist window (PL): Up Next": "Окно плейлиста (PL): далее",
+  "Playlist window (PL): your own list": "Окно плейлиста (PL): ваш собственный список",
+  "Load the list again": "Загрузить список снова"
 }

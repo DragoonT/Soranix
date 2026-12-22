@@ -362,6 +362,7 @@ const T = {
     if (S.cue && resumeCuePlay()) return;   // (Settings > Resume where you left off)
     // (from a stop: the first song of the service you're on, never a switch to another service)
     const sel = S.plSel.size ? Math.min(...S.plSel) : 0;
+    if (plUp()) return plUpStart(sel);
     const first = S.pl.findIndex((t, i) => i >= sel && svcOfRow(t) === curRow());
     if (first >= 0) return playFromPl(first);
     if (S.pl.length) return showMsg(`NO ${YT.on ? W().up : 'SPOTIFY'} SONGS IN THE PLAYLIST - PRESS EJECT TO PICK SOMETHING`, 3000);
@@ -689,6 +690,37 @@ function frame(now) {
 }
 
 /* ------------------------------------------------------------------ playlist window */
+/* What the playlist window (PL) is for, your choice (Settings, LIST OPTS, or right-click PL):
+   'mix' your own list, songs from every service together; 'up' what plays next, like the UP
+   window. Your own list is kept as it is while PL shows Up Next. */
+const plUp = () => LS.get('plMode', 'mix') === 'up';
+const plRows = () => (plUp() ? UPN.items : S.pl);
+function setPlMode(m) {
+  LS.set('plMode', m); S.plSel.clear(); S.plAnchor = -1;
+  plTitle(); renderPL(false); showWin('pl', true);
+  if (plUp()) upNextSoon(50);
+  showMsg(plUp() ? 'PL SHOWS WHAT PLAYS NEXT' : 'PL IS YOUR OWN LIST', 2000);
+}
+const plModeItems = () => [
+  { label: 'Your own list (songs from all your services together)', check: !plUp(), fn: () => setPlMode('mix') },
+  { label: 'Up Next (what plays next, like the UP window)', check: plUp(), fn: () => setPlMode('up') },
+];
+function plTitle() { setPx($('#w-pl .tname'), tr(plUp() ? 'SORANIX UP NEXT' : 'SORANIX PLAYLIST')); }
+/* a double-click or Enter on a row */
+function plPlay(i) {
+  if (!plUp()) return playFromPl(i);
+  const t = UPN.items[i]; if (!t) return;
+  const q = YT.on && !S.now.some(x => x.uri === t.uri) ? QU.items.findIndex(x => x.uri === t.uri) : -1;
+  return q >= 0 ? jumpQueue(q) : jumpUpNext(i);
+}
+/* Play with nothing playing, while PL shows Up Next: what's listed, or the last list again */
+function plUpStart(sel) {
+  if (UPN.items.length) return plPlay(Math.min(sel, UPN.items.length - 1));
+  const mine = t => svcOfRow(t) === curRow();
+  let i = S.now.findIndex((t, k) => k >= (S.plCur || 0) && mine(t)); if (i < 0) i = S.now.findIndex(mine);
+  if (i >= 0) return playIndex(i);
+  showMsg('PLAYLIST EMPTY - PRESS EJECT TO ADD MUSIC', 2500);
+}
 function setupPL() {
   const box = $('#pllist');
   box.onclick = e => {
@@ -702,11 +734,14 @@ function setupPL() {
     $$('.plrow', box).forEach(row => row.classList.toggle('sel', S.plSel.has(+row.dataset.i)));
     updPlTime();
   };
-  box.ondblclick = e => { const r = e.target.closest('.plrow'); if (r) playFromPl(+r.dataset.i); };
+  box.ondblclick = e => { const r = e.target.closest('.plrow'); if (r) plPlay(+r.dataset.i); };
   $('#pl-add').onclick = () => { showWin('lib', true); if (S.me) $('#q').focus(); };
   $('#pl-rem').onclick = plRemove;
-  $('#pl-sel').onclick = () => { S.plSel = new Set(S.pl.map((_, i) => i)); renderPL(false); };
-  $('#pl-misc').onclick = e => openMenu(e, [
+  $('#pl-sel').onclick = () => { S.plSel = new Set(plRows().map((_, i) => i)); renderPL(false); };
+  $('#pl-misc').onclick = e => openMenu(e, plUp() ? [
+    ['Load the list again', () => loadUpNext(true)],
+    ['Queue window', () => toggleQueueWin(true)],
+  ] : [
     ['Clear playlist', () => { S.pl = []; S.plSel.clear(); renderPL(); }],
     ['Remove duplicates', () => { const seen = new Set(); S.pl = S.pl.filter(t => !seen.has(t.uri) && seen.add(t.uri)); S.plSel.clear(); renderPL(); }],
     ['Randomize order', () => { for (let i = S.pl.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [S.pl[i], S.pl[j]] = [S.pl[j], S.pl[i]]; } S.plSel.clear(); renderPL(); }],
@@ -718,25 +753,47 @@ function setupPL() {
   $('#pl-list').onclick = e => openMenu(e, [
     // (a skin has no picture for the My lists button: it's here too)
     ...(SKIN.on ? [['My playlists...', () => toggleMyLists()], '-'] : []),
+    ...plModeItems(), '-',
     ['Open library...', () => showWin('lib', true)],
     ['Select none', () => { S.plSel.clear(); renderPL(false); }],
-    ['Clear playlist', () => { S.pl = []; S.plSel.clear(); renderPL(); }],
+    ...(plUp() ? [] : [['Clear playlist', () => { S.pl = []; S.plSel.clear(); renderPL(); }]]),
   ]);
   $$('.mini span').forEach(s => { s.innerHTML = ICON[s.dataset.t]; s.onclick = () => T[s.dataset.t](); });
-  renderPL();
+  $('#tog-pl').addEventListener('contextmenu', e => openMenu(e, plModeItems()));
+  // Up Next in this window: loaded when it's opened
+  new MutationObserver(() => { if (plUp() && isShown('pl') && Date.now() - UPN.at > 5000) upNextSoon(100); })
+    .observe(winEl('pl'), { attributes: true, attributeFilter: ['class'] });
+  plTitle(); renderPL();
+}
+/* REM while PL shows Up Next: songs you queued are taken out, and the others from what's playing
+   (not from your own list). Spotify Premium plays its own queue, which apps can't take songs from. */
+function plUpRemove() {
+  const own = YT.on || (typeof spfOn === 'function' && spfOn());
+  const gone = new Set([...S.plSel].map(i => UPN.items[i]?.uri).filter(Boolean)); if (!gone.size) return;
+  if (!own) return showMsg("SPOTIFY DOESN'T LET APPS REMOVE SONGS FROM ITS QUEUE", 3000);
+  const left = QU.items.filter(t => !gone.has(t.uri));
+  if (left.length !== QU.items.length) { for (const t of QU.items) if (gone.has(t.uri)) gone.delete(t.uri); QU.items = left; saveQueue(); renderQueue(); }
+  if (gone.size && YT.on && !S.shuffle) {
+    const cur = S.now[S.plCur], rows = S.now.filter(t => t === cur || !gone.has(t.uri));
+    S.src = 'lib'; S.lib = rows; S.plCur = Math.max(0, rows.indexOf(cur)); saveNow();
+  }
+  S.plSel.clear(); upNextSoon(0);
 }
 function plRemove() {
   if (!S.plSel.size) return;
+  if (plUp()) return plUpRemove();
   S.pl = S.pl.filter((_, i) => !S.plSel.has(i)); S.plSel.clear(); renderPL();
 }
 function renderPL(save = true) {
-  const box = $('#pllist');
+  const box = $('#pllist'), up = plUp(), list = plRows();
   // the playing song is marked only while the window is what plays
-  const cur = S.src === 'pl' ? S.track : null;
-  if (!S.pl.length) {
+  const cur = S.src === 'pl' && !up ? S.track : null;
+  if (up && !list.length) {
+    box.innerHTML = '<div class="plempty">Nothing coming up yet.<br>Play something, or right-click a song &gt; Add to queue.</div>';
+  } else if (!list.length) {
     box.innerHTML = '<div class="plempty">Playlist is empty.<br>Press ADD or Eject to open your library.</div>';
   } else {
-    box.innerHTML = S.pl.map((t, i) =>
+    box.innerHTML = list.map((t, i) =>
       `<div class="plrow${S.plSel.has(i) ? ' sel' : ''}${cur && (t.uri === cur.uri || t.id === cur.id) ? ' cur' : ''}${' svc-' + svcOfRow(t)}" data-i="${i}">` +
       `<span class="t">${i + 1}. ${esc(t.artist)} - ${esc(t.name)}</span><span class="d">${fmtLen(t.dur, t.uri)}</span></div>`).join('');
   }
@@ -746,12 +803,21 @@ function renderPL(save = true) {
 }
 /* "selected time / total time" box under the playlist */
 function updPlTime() {
-  const total = S.pl.reduce((a, t) => a + (t.dur || 0), 0);
-  const sel = [...S.plSel].reduce((a, i) => a + (S.pl[i]?.dur || 0), 0);
+  const total = plRows().reduce((a, t) => a + (t.dur || 0), 0);
+  const sel = [...S.plSel].reduce((a, i) => a + (plRows()[i]?.dur || 0), 0);
   setPx($('#pltime'), `${fmt(sel)}/${fmt(total)}`);
 }
 function plAdd(tracks, replace) {
   const clean = tracks.filter(t => t && t.type === 'track');
+  // PL shows Up Next: what you add plays next (Spotify Premium: one request a song, so 50 at most)
+  if (plUp() && !replace) {
+    let mine = clean.filter(t => svcOfRow(t) === curRow());
+    if (!YT.on && !(typeof spfOn === 'function' && spfOn())) mine = mine.slice(0, 50);
+    if (mine.length) addToQueue(mine);
+    else setTimeout(() => showMsg('ONLY SONGS OF THE SERVICE YOU ARE ON CAN PLAY NEXT', 3000), 0);
+    showWin('pl', true);
+    return mine.length;
+  }
   if (replace) { S.pl = clean.map(t => ({ ...t })); S.plSel.clear(); RADIO.on = false; }
   else S.pl.push(...clean.map(t => ({ ...t, ctx: null })));
   if (!replace) S.pl.forEach(t => { if (t.ctx && !S.pl.every(x => x.ctx === t.ctx)) t.ctx = null; });
@@ -894,16 +960,17 @@ function renderMyLists() {
   const hasRemote = !!l?.songs.some(s => svcOfRow(s) !== 'lf');
   if ($('#mx-dlico')) { $('#mx-dlico').disabled = !hasRemote; $('#mx-dlico').style.display = l && !hasRemote && l.songs.length ? 'none' : ''; }
   if ($('#mx-dl')) $('#mx-dl').disabled = !hasRemote;
-  $('#mx-save').disabled = !S.pl.length;
+  $('#mx-save').disabled = !plRows().length;
 }
 function mixToPlaylist(l, play, from = 0) {
   if (!l?.songs.length) return showMsg('THIS LIST IS EMPTY', 1500);
   const rows = l.songs.map(s => ({ ...s }));
-  if (play) { plAdd(rows, true); playFromPl(from); } else { const n = plAdd(rows, false); showMsg(`ADDED ${songs(n).toUpperCase()} TO THE PLAYLIST WINDOW`, 2000); }
+  if (play && plUp()) playList(rows, from);   // (your own list in PL stays as it is)
+  else if (play) { plAdd(rows, true); playFromPl(from); } else { const n = plAdd(rows, false); showMsg(`ADDED ${songs(n).toUpperCase()} TO THE PLAYLIST WINDOW`, 2000); }
 }
 async function mixSavePlaylistWindow() {
-  if (!S.pl.length) return;
-  const l = await mixNew(S.pl);
+  if (!plRows().length) return;
+  const l = await mixNew(plRows());
   if (l) { MXV.sel = l.id; renderMyLists(); }
 }
 function setupMyLists() {
@@ -2355,7 +2422,7 @@ async function songMenu(e, tracks, src) {
       playList(tracks, 0);
     } },
     { label: 'Add to queue', key: 'Q', fn: () => addToQueue(tracks) },
-    src.from !== 'pl' && { label: 'Add to Soranix playlist', key: 'E', fn: () => { const n = plAdd(tracks, false); showMsg(`ADDED ${songs(n).toUpperCase()} TO PLAYLIST`); } },
+    src.from !== 'pl' && !plUp() && { label: 'Add to Soranix playlist', key: 'E', fn: () => { const n = plAdd(tracks, false); showMsg(`ADDED ${songs(n).toUpperCase()} TO PLAYLIST`); } },
     { label: 'Add to My playlists', key: 'M', sub: () => mixMenu(tracks) },
     // (a radio station: kept as one; the song playing: the list or station it's playing from)
     one && sxItemOf(one) ? { label: 'Add station to Favorites', fn: () => sxFavorite(sxItemOf(one)) }
@@ -2431,7 +2498,7 @@ function setupContextMenus() {
     const i = +r.dataset.i;
     if (!S.plSel.has(i)) { S.plSel = new Set([i]); S.plAnchor = i; renderPL(false); }
     const idx = [...S.plSel].sort((a, b) => a - b);
-    songMenu(e, idx.map(k => S.pl[k]), { from: 'pl', indices: idx });
+    songMenu(e, idx.map(k => plRows()[k]).filter(Boolean), plUp() ? { from: 'lib' } : { from: 'pl', indices: idx });
   });
   $('#grid tbody').addEventListener('contextmenu', e => {
     const tr = e.target.closest('tr[data-i]'); if (!tr) return;
@@ -2538,6 +2605,7 @@ function settingsItems() {
     { label: 'Startup sound' + (LS.get('startSound', false) && LS.get('startSoundName', '') ? ': ' + LS.get('startSoundName', '') : ': off'), disabled: !window.desktop?.startupSound, sub: startupSoundItems },
     { label: `Global hotkeys (${keyName(GK.got.toggle) || 'Ctrl+Alt+Space'}, Ctrl+Alt+arrows), also in games`, check: LS.get('globalKeys', false), disabled: !window.desktop?.globalKeys, fn: () => setGlobalKeys(!LS.get('globalKeys', false)) },
     { label: 'Local API (for scripts and home automation)', disabled: !window.desktop?.api, sub: apiItems },
+    { label: plUp() ? 'Playlist window (PL): Up Next' : 'Playlist window (PL): your own list', sub: plModeItems },
     { label: 'Song covers in the library lists', check: rowArt(), fn: () => setRowArt(!rowArt()) },
     { label: "Frame the other windows like the playlist (skins without their own)", check: skinGenFill(), disabled: !SKIN.on, fn: () => setSkinGenFill(!skinGenFill()) },
     { label: "Soranix's logo on skins (off: the skin's own logo)", check: LS.get('skinBadge', false), disabled: !SKIN.on, fn: () => setSkinBadge(!LS.get('skinBadge', false)) },
@@ -2595,8 +2663,8 @@ function setupKeys() {
     }
     const plFocused = document.activeElement === $('#pllist');
     if (plFocused && (k === 'delete' || k === 'backspace')) { plRemove(); e.preventDefault(); return; }
-    if (plFocused && k === 'a' && (e.ctrlKey || e.metaKey)) { S.plSel = new Set(S.pl.map((_, i) => i)); renderPL(false); e.preventDefault(); return; }
-    if (plFocused && k === 'enter' && S.plSel.size) { playFromPl(Math.min(...S.plSel)); return; }
+    if (plFocused && k === 'a' && (e.ctrlKey || e.metaKey)) { S.plSel = new Set(plRows().map((_, i) => i)); renderPL(false); e.preventDefault(); return; }
+    if (plFocused && k === 'enter' && S.plSel.size) { plPlay(Math.min(...S.plSel)); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     // F in MilkDrop (its window in front, or fullscreen): the preset that shows is a favorite / not
     if (k === 'f' && !e.shiftKey && MD.vis && isShown('md') && (MD.fullscreen || winEl('md').classList.contains('active'))) { mdFav(); e.preventDefault(); return; }
@@ -3677,7 +3745,7 @@ function playlistMenu(e, p) {
       const t = await playlistTracks(p); if (t.length) playList(t, 0);
     } },
     { label: 'Add to queue', key: 'Q', disabled: !canList, fn: async () => { const t = await playlistTracks(p); if (t.length) addToQueue(t); } },
-    { label: 'Add to Soranix playlist', key: 'E', disabled: !canList, fn: async () => { const t = await playlistTracks(p); const n = plAdd(t, false); showMsg(`ADDED ${songs(n).toUpperCase()}`); } },
+    !plUp() && { label: 'Add to Soranix playlist', key: 'E', disabled: !canList, fn: async () => { const t = await playlistTracks(p); const n = plAdd(t, false); showMsg(`ADDED ${songs(n).toUpperCase()}`); } },
     '-',
     mine && { label: 'Edit details', fn: () => editPlaylist(p) },
     inLib
@@ -5531,7 +5599,7 @@ function localUpNext() {
   return [...QU.items.filter(mine), ...rest];
 }
 async function loadUpNext(fromSpotify = false) {
-  if ((!S.me && !YT.on) || !(isShown('eq') || isShown('qu')) || UPN.loading) return;
+  if ((!S.me && !YT.on) || !(isShown('eq') || isShown('qu') || (plUp() && isShown('pl'))) || UPN.loading) return;
   const local = !fromSpotify && localUpNext();
   if (local) {
     const seen = new Set([S.track?.uri, songKey({ name: S.track?.name, artist: S.track?.artists?.[0]?.name })]);
@@ -5566,6 +5634,11 @@ async function loadUpNext(fromSpotify = false) {
   renderUpNext(); renderQueue();
 }
 function renderUpNext() {
+  if (plUp()) {   // the same songs in the playlist window; what was selected stays selected
+    const now = UPN.items.map(t => t.uri), was = UPN.plShown || [];
+    if (now.join() !== was.join()) { S.plSel = new Set([...S.plSel].map(i => now.indexOf(was[i])).filter(i => i >= 0)); UPN.plShown = now; }
+    renderPL(false);
+  }
   const box = $('#upn-list');
   // (still connecting at start: nothing yet, rather than a "connect" message for a moment)
   if (!S.me && !YT.on) { upnStopAnim(); box.innerHTML = (LS.get('token') || LS.get('spFree', false)) ? '' : '<div class="upn-empty">Connect Spotify to see what plays next.</div>'; setPx($('#upn-count'), ''); return; }
@@ -6754,6 +6827,7 @@ function moveBlock(list, idx, gap) {
 function setupReorder() {
   // Soranix playlist window
   enableReorder($('#pllist'), '.plrow', {
+    canDrag: () => !plUp(),
     selected: () => [...S.plSel],
     onDrop: (idx, gap) => {
       const { list, at } = moveBlock(S.pl, idx, gap);

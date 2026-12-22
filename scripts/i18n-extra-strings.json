@@ -918,5 +918,10 @@
   "OTHER WINDOWS: PLAIN",
   "Your Jellyfin server (version 10.9 or newer).",
   "The address is the one you open Jellyfin with in your browser, for example http://192.168.1.10:8096 or https://jellyfin.example.com.",
-  "Your password is only used to log in and is not saved."
+  "Your password is only used to log in and is not saved.",
+  "PL SHOWS WHAT PLAYS NEXT",
+  "PL IS YOUR OWN LIST",
+  "Playlist window (PL): Up Next",
+  "Playlist window (PL): your own list",
+  "Load the list again"
 ]

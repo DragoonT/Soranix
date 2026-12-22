@@ -1961,5 +1961,14 @@
     "*|__I18N_0__ songs": "__I18N_0__ låtar",
     "*|your Mac": "din Mac",
     "*|your computer": "datorn"
-  }
+  },
+  "ONLY SONGS OF THE SERVICE YOU ARE ON CAN PLAY NEXT": "BARA LÅTAR FRÅN TJÄNSTEN DU ANVÄNDER KAN SPELAS HÄRNÄST",
+  "SPOTIFY DOESN'T LET APPS REMOVE SONGS FROM ITS QUEUE": "SPOTIFY LÅTER INTE APPAR TA BORT LÅTAR FRÅN SIN KÖ",
+  "Up Next (what plays next, like the UP window)": "Härnäst (det som spelas sedan, som UP-fönstret)",
+  "Your own list (songs from all your services together)": "Din egen lista (låtar från alla dina tjänster tillsammans)",
+  "PL SHOWS WHAT PLAYS NEXT": "PL VISAR VAD SOM SPELAS HÄRNÄST",
+  "PL IS YOUR OWN LIST": "PL ÄR DIN EGEN LISTA",
+  "Playlist window (PL): Up Next": "Spellistefönstret (PL): Härnäst",
+  "Playlist window (PL): your own list": "Spellistefönstret (PL): din egen lista",
+  "Load the list again": "Ladda listan igen"
 }

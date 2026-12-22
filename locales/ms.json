@@ -1917,5 +1917,14 @@
     "*|__I18N_0__ songs": "__I18N_0__ lagu",
     "*|your Mac": "Mac anda",
     "*|your computer": "komputer anda"
-  }
+  },
+  "ONLY SONGS OF THE SERVICE YOU ARE ON CAN PLAY NEXT": "HANYA LAGU DARIPADA PERKHIDMATAN SEMASA BOLEH DIMAINKAN SETERUSNYA",
+  "SPOTIFY DOESN'T LET APPS REMOVE SONGS FROM ITS QUEUE": "SPOTIFY TIDAK MEMBENARKAN APLIKASI MENGALIH KELUAR LAGU DARIPADA GILIRANNYA",
+  "Up Next (what plays next, like the UP window)": "Seterusnya (lagu yang akan dimainkan, seperti tetingkap UP)",
+  "Your own list (songs from all your services together)": "Senarai anda sendiri (lagu daripada semua perkhidmatan anda bersama)",
+  "PL SHOWS WHAT PLAYS NEXT": "PL MENUNJUKKAN LAGU SETERUSNYA",
+  "PL IS YOUR OWN LIST": "PL IALAH SENARAI ANDA SENDIRI",
+  "Playlist window (PL): Up Next": "Tetingkap senarai main (PL): Seterusnya",
+  "Playlist window (PL): your own list": "Tetingkap senarai main (PL): senarai anda sendiri",
+  "Load the list again": "Muatkan senarai semula"
 }

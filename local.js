@@ -480,13 +480,13 @@ async function lfOpenFiles(addToPlaylistOnly = false) {
   const added = res.added.map(lfToRow);
   if (locOn()) { lfRenderTree(); lfOpenNode('lf:all', false); }
   if (addToPlaylistOnly) {
-    S.pl.push(...added); savePL(); renderPL();
+    if (plUp() && locOn()) plAdd(added, false); else { S.pl.push(...added); renderPL(); }
     showMsg(`ADDED ${added.length} LOCAL SONG${added.length === 1 ? '' : 'S'} TO PLAYLIST`, 2000);
     return;
   }
   if (locOn()) return playList(added, 0);
   // In another mode: add to Soranix playlist window (mixed playlists!)
-  S.pl.push(...added); savePL(); renderPL(); showWin('pl', true);
+  if (plUp() && locOn()) plAdd(added, false); else { S.pl.push(...added); renderPL(); } showWin('pl', true);
   showMsg(`ADDED ${added.length} LOCAL SONG${added.length === 1 ? '' : 'S'} (SWITCH TO LOCAL TO PLAY)`, 2800);
 }
 
@@ -573,7 +573,7 @@ function setupLocalMusic() {
     const ontoPl = !!e.target.closest?.('#w-pl');
     if (locOn()) { lfRenderTree(); lfOpenNode('lf:all', false); }
     if (ontoPl || !locOn()) {
-      S.pl.push(...added); savePL(); renderPL();
+      if (plUp() && locOn()) plAdd(added, false); else { S.pl.push(...added); renderPL(); }
       showMsg(`ADDED ${added.length} LOCAL SONG${added.length === 1 ? '' : 'S'} TO PLAYLIST`, 2200);
     } else {
       playList(added, 0);
