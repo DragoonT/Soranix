@@ -7521,7 +7521,7 @@ const notesText = md => String(md || '').replace(/\r/g, '')
   .split('\n').map(l => l.trim()).filter(l => l && !/^what'?s new:?$/i.test(l))
   // bullets as dots, and a gap above each heading, in capitals (but not its links: a Discord
   // invite only works with its letters exactly as they are)
-  .map((l, i) => (/^[-*]\s/.test(l) ? '• ' + l.slice(2) : (i ? '\n' : '') + l.replace(/https?:\/\/\S+|[^\s]+|\s+/g, w => /^https?:/i.test(w) ? w : w.toUpperCase()))).join('\n');
+  .map((l, i) => (/^[-*]\s/.test(l) ? '• ' + l.slice(2) : (i ? '\n' : '') + l.replace(/https?:\/\/\S+|(?:(?!https?:\/\/)\S)+|\s+/g, w => /^https?:/i.test(w) ? w : w.toUpperCase()))).join('\n');
 async function notesFor(version) {
   const saved = LS.get('notes:' + version);
   if (saved && !/HTTPS?:\/\//.test(saved)) return saved;   // (older versions kept the links in capitals: asked again)
