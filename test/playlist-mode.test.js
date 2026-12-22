@@ -63,3 +63,27 @@ test('a queued song is played by the service you are on, and the ones before it 
     assert.deepEqual(calls, [[want, 'b']]);
   }
 });
+test('Up Next: REM takes out one copy: the queued one, then the next one in the list', () => {
+  const x = setup('up'), uris = l => l.map(s => s.uri).join();
+  x.QU.items.push(x.t('yt:q')); x.S.lib = ['yt:q', 'yt:1', 'yt:2', 'yt:q', 'yt:q'].map(x.t); x.S.plCur = 1;
+  const rem = () => { x.S.plSel = new Set([0]); x.plRemove(); };
+  rem(); assert.equal(uris(x.QU.items), 'yt:q'); assert.equal(x.S.lib.length, 5);
+  assert.equal(x.UPN.items[0].uri, 'yt:q', 'the other copy still comes');
+  rem(); assert.equal(x.QU.items.length, 0); assert.equal(x.S.lib.length, 5);
+  rem(); assert.equal(uris(x.S.lib), 'yt:q,yt:1,yt:2,yt:q'); assert.equal(x.S.plCur, 1);
+  rem(); assert.equal(uris(x.S.lib), 'yt:q,yt:1,yt:2');
+  rem(); assert.equal(uris(x.S.lib), 'yt:1,yt:2'); assert.equal(x.S.plCur, 0, 'the place in the list moves along');
+  assert.equal(uris(x.UPN.items), 'yt:2,yt:3', 'the row goes with the last copy');
+});
+test('Up Next: REM works with shuffle on and on Spotify Free, and the row goes at once', () => {
+  for (const [on, spf, shuffle] of [[true, false, true], [false, true, false], [false, true, true]]) {
+    const x = setup('up', on, spf); x.S.shuffle = shuffle; x.S.src = 'pl'; x.S.pl = ['yt:1', 'yt:2', 'yt:3'].map(x.t);
+    x.S.plSel = new Set([1]); x.plRemove();
+    assert.deepEqual(x.S.now.map(s => s.uri), ['yt:1', 'yt:3']); assert.deepEqual(x.UPN.items.map(s => s.uri), ['yt:q', 'yt:3']);
+    assert.equal(x.S.pl.length, 3, 'your own list stays as it is'); assert.ok(x.calls.some(c => c[0] === 'renderUpNext'));
+  }
+});
+test('Up Next: REM on a row that started playing a moment ago leaves the playing song in the list', () => {
+  const x = setup('up'); x.S.plCur = 1; x.S.track = { uri: 'yt:2' }; x.S.plSel = new Set([1]); x.plRemove();
+  assert.equal(x.S.lib.length, 3); assert.equal(x.S.plCur, 1);
+});

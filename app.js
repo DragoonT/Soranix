@@ -785,13 +785,19 @@ function plUpRemove() {
   const own = YT.on || (typeof spfOn === 'function' && spfOn());
   const gone = new Set([...S.plSel].map(i => UPN.items[i]?.uri).filter(Boolean)); if (!gone.size) return;
   if (!own) return showMsg("SPOTIFY DOESN'T LET APPS REMOVE SONGS FROM ITS QUEUE", 3000);
-  const left = QU.items.filter(t => !gone.has(t.uri));
-  if (left.length !== QU.items.length) { for (const t of QU.items) if (gone.has(t.uri)) gone.delete(t.uri); QU.items = left; saveQueue(); renderQueue(); }
-  if (gone.size && YT.on && !S.shuffle) {
-    const cur = S.now[S.plCur], rows = S.now.filter(t => t === cur || !gone.has(t.uri));
-    S.src = 'lib'; S.lib = rows; S.plCur = Math.max(0, rows.indexOf(cur)); saveNow();
+  // one copy of each: the queued one, else the next one in the list, else one before it (repeat)
+  const queue = QU.items.slice(), rows = S.now.slice(); let at = S.plCur;
+  for (const uri of gone) {
+    const q = queue.findIndex(t => t.uri === uri); if (q >= 0) { queue.splice(q, 1); continue; }
+    if (uri === S.track?.uri) continue;   // (it started playing meanwhile)
+    let i = rows.findIndex((t, k) => k > at && t.uri === uri); if (i < 0) i = rows.findIndex(t => t.uri === uri);
+    if (i >= 0) { rows.splice(i, 1); if (i <= at) at--; }
   }
-  S.plSel.clear(); upNextSoon(0);
+  if (queue.length !== QU.items.length) { QU.items = queue; saveQueue(); renderQueue(); }
+  if (rows.length !== S.now.length) { S.src = 'lib'; S.lib = rows; S.plCur = at; saveNow(); }
+  // (with shuffle on the list can't always be loaded again: the row goes here, unless another copy still comes)
+  UPN.items = UPN.items.filter(t => !gone.has(t.uri) || [...queue, ...rows].some(x => x.uri === t.uri));
+  S.plSel.clear(); renderUpNext(); upNextSoon(0);
 }
 function plRemove() {
   if (!S.plSel.size) return;
