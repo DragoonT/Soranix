@@ -2449,7 +2449,7 @@ function sleepMenu() {
     { label: S.sleepAt ? `Turn off (${left} min left)` : 'Turn off', fn: () => setSleep(0), disabled: !S.sleepAt && !S.sleepEnd },
   ];
 }
-/* the menu itself. src: { from: 'pl' | 'lib' | 'now', indices?, playlist? } */
+/* the menu itself. src: { from: 'pl' | 'up' (PL showing Up Next) | 'lib' | 'now', indices?, playlist? } */
 async function songMenu(e, tracks, src) {
   e.preventDefault(); e.stopPropagation();
   if (!tracks.length) return;
@@ -2462,6 +2462,7 @@ async function songMenu(e, tracks, src) {
   const items = [
     { label: tracks.length > 1 ? `Play ${songs(tracks.length)}` : 'Play', key: 'Enter', fn: () => {
       if (src.from === 'pl') return playFromPl(src.indices[0]);
+      if (src.from === 'up') return plPlay(UPN.items.findIndex(t => t.uri === tracks[0].uri));   // (it may have moved up meanwhile)
       playList(tracks, 0);
     } },
     { label: 'Add to queue', key: 'Q', fn: () => addToQueue(tracks) },
@@ -2541,7 +2542,7 @@ function setupContextMenus() {
     const i = +r.dataset.i;
     if (!S.plSel.has(i)) { S.plSel = new Set([i]); S.plAnchor = i; renderPL(false); }
     const idx = [...S.plSel].sort((a, b) => a - b);
-    songMenu(e, idx.map(k => plRows()[k]).filter(Boolean), plUp() ? { from: 'lib' } : { from: 'pl', indices: idx });
+    songMenu(e, idx.map(k => plRows()[k]).filter(Boolean), plUp() ? { from: 'up' } : { from: 'pl', indices: idx });
   });
   $('#grid tbody').addEventListener('contextmenu', e => {
     const tr = e.target.closest('tr[data-i]'); if (!tr) return;
