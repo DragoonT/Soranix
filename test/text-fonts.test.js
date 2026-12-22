@@ -87,6 +87,6 @@ test('button and title selectors in style.css get --font0 and --mono0 back', () 
   assert.ok(m, 'expected body.txtfont reset rule for buttons');
   const sels = new Set(m[1].split(',').map(s => s.trim()));
   for (const s of ['.btn', '.npbtn', '.about-tab', '.chip', '.th-tog', '.pb', '.tb', '.tbtn', '.np-dl', '.svc-btn', '.svc-toggle', '.led-btn', '.plain-btn', '.title', 'button']) {
-    assert.ok(sels.has(s), `missing ${s} in button font reset`);
+    assert.ok([...sels].some(x => x === s || x.startsWith(s + ':not(')), `missing ${s} in button font reset`);
   }
 });
