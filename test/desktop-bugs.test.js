@@ -1,0 +1,47 @@
+// The desktop side (main.js), run in pieces with stand-ins for Electron: the music folders while they
+// are being read, the local server, and the hidden Spotify window.
+const test = require('node:test'), assert = require('node:assert/strict'), fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
+const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+const between = (from, to) => { const a = main.indexOf(from), b = main.indexOf(to, a); assert.ok(a >= 0 && b > a, from); return main.slice(a, b + to.length); };
+const run = (names, code) => new Function(...Object.keys(names), code)(...Object.values(names));
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const until = async (f, ms = 5000) => { for (const t = Date.now(); Date.now() - t < ms; await wait(20)) if (f()) return true; return false; };
+const { stamp } = require('../local-scan.js'), tags = require('../local-tags.js');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sx-desk-'));
+test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+/* main.js's music folders, on a data folder of their own. Each reading waits in scans until the test ends it */
+let copies = 0;
+function musicFolders(t, saved) {
+  const data = path.join(dir, 'data' + ++copies), scans = [], sent = [], quit = [], handlers = {};
+  fs.mkdirSync(data);
+  const file = path.join(data, 'local-music.json');
+  if (saved) fs.writeFileSync(file, JSON.stringify(saved));
+  const code = between("  const LF_FILE = path.join(app.getPath('userData')", "throw new Error('unknown local music call');\n  });");
+  const lf = run({
+    fs, path, stamp, ...tags, shell: {}, nativeText: x => x, IS_LINUX: process.platform === 'linux', IS_PORTABLE: false,
+    app: { getPath: () => data, on: (_n, f) => quit.push(f) }, ipcMain: { handle: (n, f) => (handlers[n] = f) }, dialog: {},
+    win: { isDestroyed: () => false, webContents: { send: (_n, m) => sent.push(m) } }, byteRange: run({}, between('function byteRange(', '\n}') + '\nreturn byteRange;'),
+    pipeline: require('stream').pipeline,
+    scanInBackground: job => new Promise(done => scans.push({ job: structuredClone(job), done })),
+  }, 'let lfServe;\n' + code + '\nreturn { LF, serve: (...a) => lfServe(...a) };');
+  t.after(() => { quit.forEach(f => f()); clearTimeout(lf.LF.watchTimer); });
+  return { ...lf, scans, sent, file, call: (fn, arg) => handlers.lf(null, fn, arg), saved: () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } } };
+}
+const song = title => ({ title, playable: true, mtimeMs: 1, size: 1, v: 2 });
+const folder = name => { const p = path.join(dir, name); fs.mkdirSync(p, { recursive: true }); return p; };
+
+test('a folder removed while the folders are read: its songs are not in the answer, nor served', async t => {
+  const A = folder('A'), B = folder('B'), a = path.join(A, 'a.mp3'), b = path.join(B, 'b.mp3'), alone = path.join(B, 'alone.mp3');
+  const m = musicFolders(t, { folders: [A, B], files: [alone] });
+  const list = m.call('list'); await until(() => m.scans.length);
+  const removed = m.call('remove-folder', B);
+  m.scans[0].done([[a, song('a')], [b, song('b')], [alone, song('alone')]]);
+  const r = await list;
+  assert.deepEqual(r.folders, [A]);
+  assert.deepEqual(r.tracks.map(x => x.title), ['a', 'alone'], 'a file you picked by itself stays');
+  assert.deepEqual([...m.LF.byId.values()].sort(), [a, alone].sort());
+  await until(() => m.scans.length > 1); m.scans[1].done([[a, null], [alone, null]]);
+  assert.deepEqual((await removed).tracks.map(x => x.title), ['a', 'alone']);
+});

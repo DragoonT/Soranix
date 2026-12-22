@@ -2313,9 +2313,12 @@ app.whenReady().then(async () => {
     for (const [fp, c] of Object.entries(LF.cache)) if (c) known[fp] = stamp(c);
     const found = await scanInBackground({ folders: LF.folders, files: LF.files, known, force },
       (n, all) => { if (win && !win.isDestroyed()) win.webContents.send('lf-event', { type: 'reading', n, all }); });
+    // (a folder may have been removed meanwhile: its songs are left out)
+    const dirs = LF.folders.map(d => (d.endsWith(path.sep) ? d : d + path.sep)), files = new Set(LF.files);
     const cache = {}, tracks = [];
     LF.byId.clear();
     for (const [fp, read] of found) {
+      if (!files.has(fp) && !dirs.some(d => fp.startsWith(d))) continue;
       const old = LF.cache[fp], c = read ? { ...read, id: old?.id } : old;
       if (!c) continue;
       if (!c.id) c.id = LF.nextId++;
@@ -2398,8 +2401,10 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('lf', async (_e, fn, arg) => {
     lfStart();
-    if (fn === 'list') return { folders: LF.folders, tracks: await lfScanAll(false), dlFolder: lfDlFolder() };
-    if (fn === 'rescan') return { folders: LF.folders, tracks: await lfScanAll(true), dlFolder: lfDlFolder() };
+    if (fn === 'list' || fn === 'rescan') {
+      const tracks = await lfScanAll(fn === 'rescan');
+      return { folders: LF.folders, tracks, dlFolder: lfDlFolder() };   // (the folders as they are now, after the reading)
+    }
     if (fn === 'pick-files') {
       const r = await dialog.showOpenDialog(win, {
         title: nativeText('Open music files'), properties: ['openFile', 'multiSelections'],
