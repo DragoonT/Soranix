@@ -64,7 +64,7 @@ canvas{image-rendering:pixelated}
   box-shadow:inset 0 0 0 1px #0006,1px 1px 0 var(--hi)}
 .hslider::before{content:"";position:absolute;left:2px;right:2px;top:4px;height:3px;background:#0008}
 .vol{left:107px;width:68px;background:linear-gradient(hsl(var(--h,60) 90% 55%),hsl(var(--h,60) 85% 30%))}
-.bal{left:177px;width:30px;background:linear-gradient(hsl(var(--h,120) 80% 50%),hsl(var(--h,120) 80% 25%))}
+.bal{left:177px;width:38px;background:linear-gradient(hsl(var(--h,120) 80% 50%),hsl(var(--h,120) 80% 25%))}
 .hthumb{position:absolute;top:0;left:0;width:14px;height:11px;border:1px solid #000;
   background:linear-gradient(90deg,#d8dae6,#9a9db2);
   box-shadow:inset 1px 1px 0 #fff}

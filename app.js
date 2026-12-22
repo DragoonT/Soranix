@@ -472,9 +472,9 @@ function setupMain() {
   $('#marquee').onclick = () => showSongInfo();
 }
 /* custom horizontal sliders (volume, balance, position bar) */
-const THUMB = { vol: [68, 14], bal: [30, 14], seek: [248, 29], mvol: [52, 0], mseek: [269, 0] };
+const THUMB = { vol: [68, 14], bal: [38, 14], seek: [248, 29], mvol: [52, 0], mseek: [269, 0] };
 // (a skin's balance is Winamp's full 38 px, and its position bar has no border)
-const thumbOf = el => (SKIN.on && el.id === 'bal' ? [38, 14] : THUMB[el.id]);
+const thumbOf = el => THUMB[el.id];
 function placeH(el, f) {
   const [w, t] = thumbOf(el);
   // (volume and balance are a line with no border now: the knob uses the whole width, so the
