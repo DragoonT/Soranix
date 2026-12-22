@@ -132,7 +132,27 @@ function skinGenPlan(at) {
   for (let y = 14; y < 38 && grip === 38; y++) for (let x = 256; x < 276; x++) if (!near(at(x, 72 + y), at(x, 72 + 13))) { grip = y; break; }
   const rows = [0, 1, 2, 3, 4]; for (let y = grip; y < 38; y++) rows.push(y);
   const off = x0 => { let d = 0; for (let y = 14; y < 20; y++) { const a = at(24, y), b = at(x0, y); d += Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]); } return d; };
-  return { grip, rows, titleUnder: off(26) < off(127) };
+  // (a title piece with a drawing that hangs under the bar would be repeated along the window: then the plain stretch)
+  const drawn = x0 => { let n = 0; for (let y = 14; y < 20; y++) for (let x = 1; x < 100; x++) if (!near(at(x0 + x, y), at(x0 + x - 1, y))) n++; return n; };
+  return { grip, rows, titleUnder: off(26) < off(127) && drawn(26) < 40 };
+}
+/* Some skins have a drawing in the bottom's stretch tile (Megaman 2 a small Megaman, others the edge of a big picture). It's meant for one
+   place in a wide playlist; along a whole window it is the same cut-off figure over and over. at(x, y) -> [r, g, b] of the playlist's
+   pixels. Returns null for a plain tile (or a small pattern, made to repeat), or the rows of a calm bottom:
+   - the tile's own rows without the drawing: the line under the content, some of the band, the edge at the bottom
+   - a tile that is a picture up to its top: the left side turned, so the frame goes round as one
+   side: the rows come from the side; rows: [r, g, b] from top to bottom; band: the plain colour */
+function skinCalmBottom(at) {
+  const off = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2])) > 24;
+  const mid = l => [0, 1, 2].map(k => l.map(c => c[k]).sort((a, b) => a - b)[l.length >> 1]);
+  const tile = Array.from({ length: 38 }, (_, y) => Array.from({ length: 25 }, (_, x) => at(179 + x, y)));
+  const mids = tile.map(mid), odd = tile.map((r, y) => r.filter(c => off(c, mids[y])).length);
+  if (odd.filter(n => n > 3).length < 10) return null;
+  for (let s = 1; s <= 8; s++) { let n = 0; for (const r of tile) for (let x = 0; x + s < 25; x++) if (off(r[x], r[x + s])) n++; if (n < 38 * 25 * .03) return null; }
+  const count = {}; for (const c of tile.slice(4, 34).flat()) { const k = c.map(v => v >> 3).join(); (count[k] ||= []).push(c); }   // (the band: the colour most of it has)
+  const band = mid(Object.values(count).sort((a, b) => b.length - a.length)[0]), plain = y => (odd[y] <= 12 ? mids[y] : band);
+  if ([0, 1, 2, 3].some(y => odd[y] > 12)) return { side: true, band, rows: Array.from({ length: 12 }, (_, i) => mid(Array.from({ length: 29 }, (_, y) => at(11 - i, 42 + y)))) };
+  return { side: false, band, rows: [0, 1, 2, 3].map(plain).concat(Array(8).fill(band), [34, 35, 36, 37].map(plain)) };
 }
 function skinGenFromPlaylist(p) {
   if (!p || !skinGenFill() || p.width < 276 || p.height < 110) return null;
@@ -152,7 +172,21 @@ function skinGenFromPlaylist(p) {
       R: draw(25, 20, g => { put(g, 153, y0, 25, 14, 0, 0); put(g, under, y0 + 14, 8, 6, 0, 14); put(g, 153, y0 + 14, 5, 6, 8, 14); noScroll(g, 158, y0 + 14, 6, 13, 14); }),
     };
   };
-  const a = title(0), n = title(21), H = rows.length;
+  const calm = skinCalmBottom((x, y) => { const i = (y * p.width + x) * 4; return [px[i], px[i + 1], px[i + 2]]; });
+  const calmCut = () => {
+    const H = calm.rows.length, css = c => `rgb(${c.join(',')})`, bar = (g, w) => calm.rows.forEach((c, i) => { g.fillStyle = css(c); g.fillRect(0, i, w, 1); });
+    // how much of a side goes down on row i: all of it, and at the bottom's edge up to the corner's diagonal
+    const upTo = i => (calm.side || H - i <= 4 ? Math.min(12, H - i) : 11), under = css(calm.rows[H - 5]), hatch = skinMix(under, skinContrast(under, '#ffffff') > 3 ? '#ffffff' : '#000000', .65);
+    return {
+      gB: draw(25, H, g => bar(g, 25)),
+      gBL: draw(31, H, g => { bar(g, 31); for (let i = 0; i < H; i++) put(g, 0, 42 + i % 29, upTo(i), 1, 0, i); }),
+      gBR: draw(35, H, g => {
+        bar(g, 35); for (let i = 0; i < H; i++) for (let k = 0; k < Math.min(upTo(i), calm.side ? 7 : 12); k++) put(g, k < 7 ? 50 - k : 42 - k, 42 + i % 29, 1, 1, 34 - k, i);
+        g.fillStyle = hatch; for (const d of [2, 5, 8]) for (let k = 0; k <= d; k++) g.fillRect(32 - k, H - 3 - d + k, 1, 1);
+      }),
+    };
+  };
+  const a = title(0), n = title(21), H = calm ? calm.rows.length : rows.length;
   const cut = {
     gTL: a.L, gTF: a.F, gTR: a.R, gTLE: a.F, gTC: a.F, gTRE: a.F,
     gTLi: n.L, gTFi: n.F, gTRi: n.R, gTLEi: n.F, gTCi: n.F, gTREi: n.F,
@@ -170,6 +204,7 @@ function skinGenFromPlaylist(p) {
       else { put(g, 256, 72 + y, 5, 1, 23, i); put(g, 44, 42 + y % 29, 7, 1, 28, i); }           // above it: the line's corner, then the right edge
     })),
     gClose: draw(9, 9, g => put(g, 52, 42, 9, 9, 0, 0)),
+    ...(calm ? calmCut() : {}),
   };
   return { cut, rows: H };
 }

@@ -65,3 +65,27 @@ test('skin buttons: a quick tap shows the pressed picture, the scrollbar rules s
   assert.ok(!/undefined|NaN/.test(css));
   for (const q of Object.values(P.SKIN_POP)) for (const [y, what, fn] of q.items) assert.ok(y >= 111 && what && typeof fn === 'function');
 });
+
+test('skin windows: a drawing in the bottom\'s tile isn\'t repeated along the window', () => {
+  const { calm } = new Function(`${/^function skinCalmBottom\(at\) \{[\s\S]*?\n\}/m.exec(read('skin.js'))[0]}\nreturn { calm: skinCalmBottom };`)();
+  const N = [20, 20, 30], line = [150, 150, 150], fig = [40, 200, 250], edge = [90, 90, 120];
+  const plain = (x, y) => (y === 1 ? line : y === 37 ? edge : N);
+  assert.equal(calm(plain), null, 'a plain tile stays');
+  assert.equal(calm((x, y) => (x % 3 ? N : fig)), null, 'stripes are made to repeat');
+  const a = calm((x, y) => (x >= 183 && x < 195 && y > 5 && y < 32 ? fig : plain(x, y)));
+  assert.equal(a.side, false); assert.deepEqual(a.band, N); assert.ok(!a.rows.some(r => r[2] === 250), 'nothing of the figure is left');
+  assert.deepEqual(a.rows[1], line, 'the line under the content stays'); assert.deepEqual(a.rows.at(-1), edge, 'and the bottom edge');
+  const b = calm((x, y) => (x < 12 && y >= 42 ? [x * 10, 0, 0] : [(x * 37 + y * 11) % 256, (x * 91) % 256, 60]));
+  assert.equal(b.side, true); assert.deepEqual(b.rows[0], [110, 0, 0], 'a picture to the top: the side, turned'); assert.deepEqual(b.rows.at(-1), [0, 0, 0]);
+});
+
+test('skin windows: only words painted on a flat display are covered, not a picture behind the song', () => {
+  const painted = new Function(`${/^function skinPainted\(d, w, back\) \{[\s\S]*?\n\}/m.exec(read('skin-parts.js'))[0]}\nreturn skinPainted;`)();
+  const spot = at => { const d = []; for (let y = 0; y < 6; y++) for (let x = 0; x < 154; x++) d.push(...at(x, y), 255); return painted(d, 154, [0, 0, 47]); };
+  const N = [0, 0, 47], C = [90, 220, 250];
+  assert.equal(spot(x => (x % 5 < 2 ? C : N)), true, 'words');
+  assert.equal(spot(() => N), false, 'a plain display');
+  assert.equal(spot(() => [250, 200, 160]), false, 'another colour than the letters\' background');
+  assert.equal(spot(x => (x > 110 && x < 140 ? C : N)), false, 'a drawing in one colour');
+  assert.equal(spot((x, y) => (x % 5 < 2 ? [x + 60, y * 30, 90] : N)), false, 'a drawing in many');
+});

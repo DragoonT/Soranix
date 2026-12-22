@@ -25,6 +25,19 @@ function skinSpell(text) {
 }
 const SKIN_TEXTS = ['marqtext', 'mini-text', 'mini-time', 'kbps', 'khz', 'pltime', 'plcur', 'pls-t', 'pls-d'];
 /* setPx asks here first: true = written in the skin's own letters. (A font picked in Settings comes first.) */
+/* Winamp paints the letters' background behind the song, kbps and kHz, so some skins have words left on that spot (SKINAMP). They
+   are covered, but only words on a flat display: a picture that goes on behind the song (Garfield, Zelda) stays as it is.
+   d: the spot's pixels (w wide), back: the letters' background [r, g, b] */
+function skinPainted(d, w, back) {
+  const n = {}; let odd = 0, run = 0, long = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (i % (w * 4) === 0) run = 0;
+    if (Math.max(Math.abs(d[i] - back[0]), Math.abs(d[i + 1] - back[1]), Math.abs(d[i + 2] - back[2])) <= 24) { run = 0; continue; }
+    const k = `${d[i]},${d[i + 1]},${d[i + 2]}`; n[k] = (n[k] || 0) + 1; odd++; long = Math.max(long, ++run);
+  }
+  const all = d.length / 4;   // (letters: one colour, short strokes, less than half of it)
+  return odd > all * .05 && odd < all * .5 && long <= 8 && Math.max(...Object.values(n)) > odd * .6;
+}
 function skinWrite(el, text) {
   if (!SKIN_TEXTS.includes(el.id)) return false;
   const bm = SKIN.on && SKIN.img.text, on = bm && bm.width >= 155 && bm.height >= 18 && !document.body.classList.contains('txtfont');
@@ -258,7 +271,13 @@ function skinPartsOn(img, files, col) {
   SKIN.pops = skinPops(p); SKIN.egg = many(t, 27, 57, 275, 14);
   const set = { 'sk-eqx': many(x, 0, 0, 275, 14) && x.height >= 56, 'sk-pls': !!p && p.width >= 149 && p.height >= 71 && skinColors(p, 99, 42, 50, 14).length > 1, 'sk-plv': many(p, 205, 0, 75, 38), 'sk-pops': Object.values(SKIN.pops).some(Boolean) };
   for (const [k, v] of Object.entries(set)) body.toggle(k, v);
+  // (the display behind the song, kbps and kHz in the letters' own background, as Winamp fills it: some skins have words painted there)
+  const tx = img.text, blank = () => { const [c, g] = skinCanvas(154, 6); for (let x = 0; x < 154; x += 5) g.drawImage(tx, 150, 0, 5, 6, x, 0, 5, 6); return c.toDataURL(); };
+  const hasTx = !!tx && tx.width >= 155 && tx.height >= 6; const px = (bm, x, y, w) => { const [, g] = skinCanvas(w, 6); g.drawImage(bm, x, y, w, 6, 0, 0, w, 6); return g.getImageData(0, 0, w, 6).data; };
+  const spot = (x, y, w) => hasTx && !!img.main && skinPainted(px(img.main, x, y, w), w, px(tx, 152, 0, 1));
+  body.toggle('sk-txbg', spot(111, 27, 154)); body.toggle('sk-txbk', spot(111, 43, 15) || spot(156, 43, 10));
   const cut = {
+    txBg: hasTx ? blank() : '',
     plSL: skinCut(p, 72, 42, 25, 14), plSM: skinCut(p, 72, 57, 25, 14), plSR: skinCut(p, 99, 42, 50, 14), plSRi: skinCut(p, 99, 57, 50, 14),
     plX: skinCut(p, 52, 42, 9, 9), plU: skinCut(p, 62, 42, 9, 9), plD: skinCut(p, 150, 42, 9, 9), plVis: skinCut(p, 205, 0, 75, 38),
   };
@@ -268,7 +287,7 @@ function skinPartsOn(img, files, col) {
 }
 function skinPartsOff() {
   skinPopClose(); SKIN.regions = null; SKIN.pops = {}; SKIN.egg = false;
-  document.body.classList.remove('sk-eqx', 'sk-pls', 'sk-plv', 'sk-pops', 'sk-egg');
+  document.body.classList.remove('sk-eqx', 'sk-pls', 'sk-plv', 'sk-pops', 'sk-egg', 'sk-txbg', 'sk-txbk');
 }
 
 const SKIN_PART_CSS = (() => {
@@ -295,6 +314,8 @@ ${M} .playstate.playing::before{content:"";position:absolute;left:-2px;top:0;wid
 ${B}.sk-egg #w-main:not(.minibar):not(.shaded) .title{background-position:-27px -57px} ${B}.sk-egg #w-main:not(.active):not(.minibar):not(.shaded) .title{background-position:-27px -72px}
 /* the display's letters: exactly where Winamp puts them */
 .sk-txt canvas{display:block;${px}}
+${B}.sk-txbg #w-main .marquee{background:var(--sc-txBg) 1px 2.6px/154px 6.8px no-repeat}
+${B}.sk-txbk #w-main :is(#kbps,#khz){background:var(--sc-txBg) 0 .6px/154px 6.8px no-repeat}
 ${M} #marqtext.sk-txt{left:1px;top:3px;padding:0} ${M} :is(#kbps,#khz).sk-txt{align-items:flex-start;padding-top:1px;box-sizing:border-box}
 ${M} #mini-text.sk-txt{top:1px;padding:0} ${M} #mini-time.sk-txt{display:block;padding:1px 0 0;line-height:0} ${M} #mini-time.sk-txt canvas{margin:0 0 0 auto}
 ${P} #pltime.sk-txt{display:block;left:7px;top:10px;padding:0;min-width:0} ${P} #plcur.sk-txt{display:block;padding:0;min-width:0;right:52px}
