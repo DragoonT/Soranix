@@ -574,11 +574,11 @@ body.skinned.sk-gen .win.lib > .title .tname,body.skinned.sk-gen .classic:is(#w-
    colour over the bar, a blur of .2 px); the page's own pixel-font svg (.pxs) is hidden here */
 body.skinned.sk-gen .win.lib > .title .tname .pxs,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname .pxs{display:none}
 body.skinned.sk-gen .win.lib > .title .tname::after,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname::after{content:attr(data-txt);font:8.1px/1 SxTitle;display:inline-block;vertical-align:middle;position:relative;opacity:.62;filter:blur(.2px)}
-body.skinned.sk-gen .win.lib > .title .tname{font-size:0}   /* (these titles are plain text without a skin; here their letters are drawn from data-txt) */
+body.skinned.sk-gen .win.lib > .title .tname{font-size:0;letter-spacing:0}   /* (these titles are plain text without a skin; here their letters are drawn from data-txt) */
 /* only the frame has crisp pixels: covers and other pictures inside are drawn smoothly, as without a skin */
 body.skinned.sk-gen .win.lib > :not(.title){image-rendering:auto}
 body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname::after{top:1.5px}
-body.skinned.sk-gen .win.lib > .title .tname::after{top:0}
+body.skinned.sk-gen .win.lib > .title .tname::after{top:0;letter-spacing:1px}
 /* the plate round the title's text (its end caps) takes the window's state like the bars do: a window without the focus is dim all through
    (it was bright at the text and dim in the bars) */
 body.skinned.sk-gen .win.lib:not(.active) > .title .tname,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz):not(.active) .title .tname{
@@ -595,6 +595,9 @@ body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title,body.skinned.sk-genfill 
 body.skinned.sk-genfill .win.lib{padding:0 calc(12px*var(--z,1)) calc(var(--sk-gfb)*1px*var(--z,1)) calc(12px*var(--z,1));
   background-size:calc(31px*var(--z,1)) calc(var(--sk-gfb)*1px*var(--z,1)),calc(35px*var(--z,1)) calc(var(--sk-gfb)*1px*var(--z,1)),calc(25px*var(--z,1)) calc(var(--sk-gfb)*1px*var(--z,1)),calc(12px*var(--z,1)) calc(29px*var(--z,1)),calc(12px*var(--z,1)) calc(29px*var(--z,1)),auto}
 body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tname,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title .tname{margin:0 auto;align-self:flex-start;height:14px;line-height:14px}
+/* this frame has only the bar's stripes, no plate for a title: one in the playlist's own colours, so the letters can be read */
+body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tname,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title .tname{padding:0 5px;background:linear-gradient(var(--sk-c-plBg),var(--sk-c-plBg)) 0 2px/100% 10px no-repeat!important;color:var(--sk-c-plNormal)}
+body.skinned.sk-genfill .title .tname::after{opacity:.85!important}
 body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tbtn,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn{top:3px}
 body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close],body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn[data-act=close],body.skinned.sk-genfill .win.dlg > .title .tbtn[data-x]{right:2px}
 body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tbtn:not([data-act=close]):not([data-x]),body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn:not([data-act=close]){right:12px}
