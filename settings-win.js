@@ -77,7 +77,9 @@ async function setRows(items, path, depth, out) {
 async function renderSettings() {
   const turn = ++SETW.turn, nav = $('#set-nav'), box = $('#set-list'), q = SETW.q.trim().toLowerCase(), groups = settingsGroups();
   const names = Object.fromEntries(SET_GROUPS), out = [];
+  const group = nav.contains(document.activeElement) && document.activeElement.dataset.k;   // (the keyboard's place: kept below too)
   nav.innerHTML = SET_GROUPS.map(([k, n]) => `<div class="mx-list${!q && k === SETW.cat ? ' sel' : ''}" data-k="${k}" tabindex="0" role="tab"><span class="n">${esc(tr(n))}</span></div>`).join('');
+  if (group) nav.querySelector(`[data-k="${group}"]`)?.focus({ preventScroll: true });
   for (const [k, items] of groups) {
     const show = q ? items.filter(it => (tr(it.label) + ' ' + it.label).toLowerCase().includes(q)) : k === SETW.cat ? items : [];
     if (!show.length) continue;
@@ -86,9 +88,9 @@ async function renderSettings() {
   }
   if (turn !== SETW.turn) return;   // (drawn again meanwhile)
   if (!out.length) { const none = document.createElement('div'); none.className = 'mx-empty'; none.textContent = tr('No setting has that in its name.'); out.push(none); }
-  const top = box.scrollTop, at = [...box.children].indexOf(document.activeElement);
+  const top = box.scrollTop, at = [...box.querySelectorAll('.set-row')].indexOf(document.activeElement);
   box.replaceChildren(...out); box.scrollTop = top;
-  if (at >= 0) box.children[at]?.focus?.({ preventScroll: true });
+  if (at >= 0) box.querySelectorAll('.set-row')[at]?.focus({ preventScroll: true });
 }
 function setupSettingsWin() {
   const nav = $('#set-nav'), q = $('#set-q');
