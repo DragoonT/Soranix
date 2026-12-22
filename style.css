@@ -1107,3 +1107,31 @@ html.no-rowart .grid th.num,html.no-rowart .grid td.num{width:36px}   /* Setting
 .spf-pick-t{color:#e6e8f0;font:bold 12px/1.3 var(--font);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .spf-pick-s{color:#9aa0c4;font:11px/1.3 var(--font);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .spf-pick-d{color:#8a8ea8;font:11px var(--mono);flex:none}
+
+/* ---------------- pixel buttons in every window ----------------
+   The library, Now Playing, lists, dialogs... get the buttons of the Visualizer and playlist windows: light, with
+   a 2-pixel bevel and the same pixel letters. Those are a font here (SxPixel, made from app.js's PXF by
+   scripts/make-pixel-font.py), so the words stay real text (translations, screen readers). What it doesn't
+   have (stars, other alphabets) comes from SxSym: Arial, made as small. A skin puts its own colours on them (skin.js). */
+@font-face{font-family:"SxPixel";src:url(vendor/soranix-pixel.ttf) format("truetype");font-display:block}
+@font-face{font-family:"SxSym";src:local("Arial Bold"),local("Arial"),local("Liberation Sans Bold"),local("Helvetica Bold");size-adjust:72%}
+.btn,.npbtn,.about-tab,.viewhead .btn,.tabs .btn,.chip,.art-links .btn,.th-tog{font:normal 16px/16px SxPixel,SxSym,var(--font);text-transform:uppercase;letter-spacing:0;white-space:nowrap;-webkit-font-smoothing:none}
+.btn,.npbtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:22px;padding:1px 8px;color:#2c2e44;text-shadow:none;
+  background:linear-gradient(#e2e3ee,#c3c5d6);border:2px solid #2a2c3c;box-shadow:inset 2px 2px 0 #fff,inset -2px -2px 0 #9496ac}
+.btn.sm,.npbtn{padding:0 6px;min-height:20px}
+.btn:active,.npbtn:active{background:linear-gradient(#b9bbcd,#d6d7e4);box-shadow:inset 2px 2px 0 #8e90a6}
+.btn[hidden]{display:none}
+.npbtn i,.th-tog i{flex:none;width:6px;height:6px;background:#3c4a3c;border:1px solid #000}
+.btn.yellow{background:linear-gradient(#fff08a,#e8bd10);color:#2a2000;box-shadow:inset 2px 2px 0 #fffbd0,inset -2px -2px 0 #a07c00}
+.btn.yellow:active{background:linear-gradient(#e0b400,#fff08a);box-shadow:inset 2px 2px 0 #a07c00}
+.btn.danger{background:linear-gradient(#ff9a8a,#c0301c);color:#fff;box-shadow:inset 2px 2px 0 #ffd0c8,inset -2px -2px 0 #7a1608}
+.btn.danger:active{background:linear-gradient(#c0301c,#ff9a8a);box-shadow:inset 2px 2px 0 #7a1608}
+.tabs .btn.on,.chip.on,.art-actions .btn.on{background:linear-gradient(#a8ffa8,#3cc43c);color:#0a2a0a;box-shadow:inset 2px 2px 0 #e0ffe0,inset -2px -2px 0 #1c7a1c}
+/* Now Playing's four tabs fit its usual width; longer words (other languages, a narrow window) go on to a second row */
+.np-tabs{gap:1px;flex-wrap:wrap;row-gap:2px}
+.np-tabs .npbtn{flex:none;padding:0 1px 0 2px;gap:2px}
+.lyr-foot{flex-wrap:wrap}
+.lyr-foot .lyr-src{flex:1 1 40px;min-width:0}
+.dlg-btns{flex-wrap:wrap}
+.dlg-btns .btn{flex:none}
+.about-tab{line-height:18px}
