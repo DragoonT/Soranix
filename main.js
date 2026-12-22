@@ -1775,6 +1775,7 @@ app.whenReady().then(async () => {
   let scCid = '';
   async function scText(url, headers = {}) {
     const r = await fetch(url, { headers, signal: AbortSignal.timeout(30000) });
+    const text = r.status === 400 ? await r.text() : '';
     if (r.status === 400 && text) {
       let msg = '';
       try { const j = JSON.parse(text); msg = j?.error || j?.message || (Array.isArray(j?.errors) ? j.errors.map(e => e.error_message || e.message || e).join('; ') : ''); } catch {}
