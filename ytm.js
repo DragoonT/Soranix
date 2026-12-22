@@ -149,6 +149,8 @@ const scRoute = (fn, args) => (fn in SC_LOCAL ? Promise.resolve().then(() => SC_
   : SC_WINDOW.has(fn) ? window.desktop.sc(fn, args) : window.desktop.scapi(fn, args));
 const webCall = (svc, fn, ...args) => (svc === 'sc' ? scRoute(fn, args) : svc === 'nd' ? ndRoute(fn, args) : svc === 'px' ? pxRoute(fn, args) : svc === 'jf' ? jfRoute(fn, args) : svc === 'rb' ? rbRoute(fn, args) : svc === 'pd' ? pdRoute(fn, args) : svc === 'ti' ? tiRoute(fn, args) : window.desktop.ytm(fn, args))
   .catch(e => {
+    // switching service: the old one's window closes with a question still open, and this page restarts. Nobody's waiting
+    if (YT.leaving) return new Promise(() => {});
     const msg = String(e?.message || e).replace(/^Error invoking remote method '\w+': (Error: )?/, '');
     // SoundCloud wants its human check (or is blocking): Verify SoundCloud shows up in the library
     if (svc === 'sc' && YT.on && YT.svc === 'sc' && /Verify SoundCloud|blocking this connection/.test(msg) && !YT.blocked) { YT.blocked = true; ytRenderTree(); }
@@ -261,6 +263,7 @@ function askService(saved, shown) {
   });
 }
 async function switchService(s) {
+  YT.leaving = true;
   LS.set('service', s); LS.set('serviceNow', s); LS.set('switchAt', Date.now());
   // Shut down every active player & background service cleanly before switching
   try { S.player?.pause?.(); } catch {}

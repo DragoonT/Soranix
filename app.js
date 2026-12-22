@@ -3985,7 +3985,7 @@ const LINK_KINDS = [
   [/music\.apple\.com|itunes\.apple\.com/, 'Apple Music'], [/twitch\.tv/, 'Twitch'], [/patreon\.com/, 'Patreon'],
   [/genius\.com/, 'Genius'], [/discogs\.com/, 'Discogs'], [/last\.fm/, 'Last.fm'], [/wikipedia\.org/, 'Wikipedia'],
 ];
-async function mbGet(path, tries = 2) {
+async function mbGet(path, tries = 3) {
   const r = await fetch('https://musicbrainz.org/ws/2/' + path + (path.includes('?') ? '&' : '?') + 'fmt=json');
   if (r.status === 503 && tries > 1) { await sleep(2500); return mbGet(path, tries - 1); } // busy / rate limited
   if (!r.ok) throw new Error('MusicBrainz ' + r.status);
@@ -3996,7 +3996,7 @@ async function externalArtist(a) {
   const saved = await DB.get('ext:' + a.id);   // bio and links, kept for a week
   if (saved && Date.now() - saved.at < 7 * 864e5) { ART.cache.set(a.id, saved.out); return saved.out; }
   const out = await externalArtistFetch(a);
-  if (out.mb || out.wiki) DB.set('ext:' + a.id, { at: Date.now(), out });
+  if (!out.busy && (out.mb || out.wiki)) DB.set('ext:' + a.id, { at: Date.now(), out });
   return out;
 }
 async function externalArtistFetch(a) {
@@ -4017,7 +4017,7 @@ async function externalArtistFetch(a) {
       if (mbid) await sleep(1100);
     }
     if (mbid) out.mb = await mbGet(`artist/${mbid}?inc=url-rels`);
-  } catch {}
+  } catch { out.busy = true; }   // (MusicBrainz busy or offline: shown without its details now, asked again next time)
   for (const r of out.mb?.relations || []) {
     const url = r.url?.resource; if (!url) continue;
     const kind = LINK_KINDS.find(([re]) => re.test(url))?.[1] || (r.type === 'official homepage' ? 'Website' : null);
@@ -4048,7 +4048,7 @@ async function externalArtistFetch(a) {
       }
     }
   } catch {}
-  ART.cache.set(a.id, out);
+  if (!out.busy) ART.cache.set(a.id, out);
   return out;
 }
 function placeArtistWin() { placeFree(winEl('art')); }
