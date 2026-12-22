@@ -17,7 +17,7 @@ const { safeStorage } = require('electron');
 
 const RPC = 'https://tuner.pandora.com/services/json/';
 // the Android app's public partner login (the same one pianobar, pydora and Pithos use)
-const PARTNER = { username: 'android', password: 'AC7IBG09A3DTSYM4R41UJWL07VLN8JI7', deviceModel: 'android-generic', version: '5',
+const PARTNER = { username: 'android', password: 'AC7IBG09A3DTSYM4R41UJWL07VLN8JI7', deviceModel: 'android-generic', version: '5',   // (Pandora's own, public: not a secret)
   encrypt: '6#26FRL$ZWD', decrypt: 'R=U!LH$O2B#' };
 
 // Blowfish ECB, one 8-byte block at a time. (Electron's BoringSSL has no usable bf-ecb, but
