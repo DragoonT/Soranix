@@ -2238,5 +2238,17 @@
   "ADDED TO LIKED SONGS": "ДОБАВЛЕНО В «МНЕ НРАВИТСЯ»",
   "REMOVED FROM LIKED SONGS": "УБРАНО ИЗ «МНЕ НРАВИТСЯ»",
   "Yandex Music songs": "Треки Яндекс Музыки",
-  "lyrics: Yandex Music": "текст: Яндекс Музыка"
+  "lyrics: Yandex Music": "текст: Яндекс Музыка",
+  "Add songs from the library": "Добавить песни из библиотеки",
+  "Add a music folder": "Добавить папку с музыкой",
+  "Add music files": "Добавить музыкальные файлы",
+  "Remove every song": "Убрать все песни",
+  "Keep only the selected songs": "Оставить только выбранные песни",
+  "Sort, remove duplicates...": "Сортировка, удаление повторов...",
+  "Turn the selection round": "Обратить выделение",
+  "Song info": "Информация о песне",
+  "New list: takes every song out of this one": "Новый список: убирает из этого все песни",
+  "Save as one of my playlists": "Сохранить в мои плейлисты",
+  "Remove every song from the playlist window?": "Убрать все песни из окна плейлиста?",
+  "Balance": "Баланс"
 }

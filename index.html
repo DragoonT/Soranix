@@ -90,6 +90,7 @@
     <div class="zoom">
       <div class="title">
         <span class="ridge"></span><span class="tname" data-px="SORANIX EQUALIZER">SORANIX EQUALIZER</span><span class="ridge"></span>
+        <span class="eqs" id="eqs-vol" title="Volume"><i></i></span><span class="eqs" id="eqs-bal" title="Balance"><i></i></span>
         <span class="tbtn" data-act="shade" title="Shade">&#9633;</span>
         <span class="tbtn" data-act="close" title="Close">&times;</span>
       </div>
@@ -148,6 +149,7 @@
     <div class="zoom">
       <div class="title">
         <span class="ridge"></span><span class="tname" data-px="SORANIX PLAYLIST">SORANIX PLAYLIST</span><span class="ridge"></span>
+        <span class="pls" id="pls-t"></span><span class="pls" id="pls-d"></span>
         <span class="tbtn" data-act="shade" title="Shade">&#9633;</span>
         <span class="tbtn" data-act="close" title="Close">&times;</span>
       </div>
@@ -158,6 +160,7 @@
           <span class="pb" id="pl-rem" title="Remove selected (Del)" data-px>REM</span>
           <span class="pb" id="pl-sel" title="Select all (Ctrl+A)" data-px>SEL</span>
           <span class="pb" id="pl-misc" title="Sort and shuffle" data-px>MISC</span>
+          <div class="plvis"><canvas id="plvis" width="72" height="16"></canvas></div>
           <div class="plmid">
             <span class="pltime" id="pltime">0:00/0:00</span>
             <div class="mini">
@@ -395,6 +398,7 @@
 <script src="services.js"></script>
 <script src="remote.js"></script>
 <script src="skin-windows.js"></script>
+<script src="skin-parts.js"></script>
 <script src="skin.js"></script>
 <script src="versions.js"></script>
 <script src="viz-more.js"></script>

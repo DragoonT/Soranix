@@ -75,7 +75,7 @@ const TYPES = {
   '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp', '.ttf': 'font/ttf',
 };
 // only the app's own files are served (never node_modules or anything else in the folder)
-const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'viz-more.js', 'list-sort.js', 'skin-windows.js', 'text-fonts.js', 'settings-win.js', 'guide.js', 'search-commands.js', 'display-layout.js', 'ytm.js', 'spf.js', 'local.js', 'chat.js', 'navidrome.js', 'plex.js', 'jellyfin.js', 'yandex.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'services.js', 'remote.js', 'api.js']);
+const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'viz-more.js', 'list-sort.js', 'skin-windows.js', 'skin-parts.js', 'text-fonts.js', 'settings-win.js', 'guide.js', 'search-commands.js', 'display-layout.js', 'ytm.js', 'spf.js', 'local.js', 'chat.js', 'navidrome.js', 'plex.js', 'jellyfin.js', 'yandex.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'services.js', 'remote.js', 'api.js']);
 const isPublic = rel => PUBLIC.has(rel) || /^icons\/[\w.-]+\.(png|ico|webp)$/.test(rel) || /^vendor\/[\w.-]+\.(js|ttf)$/.test(rel) || /^locales\/[a-z]{2,3}(?:-[a-z0-9]{2,8})*\.json$/i.test(rel);
 // where updates come from (GitHub releases of this repository, nothing else)
 const REPO = 'mixooo/Soranix';

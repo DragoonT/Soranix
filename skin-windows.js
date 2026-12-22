@@ -199,8 +199,11 @@ function skinReadLetters(bm) {
   const rgb = v => `rgb(${v & 255},${v >> 8 & 255},${v >> 16 & 255})`;
   const back = (rows, y) => [0, 1, 2, 3, 4, 5, 6].map(r => { const [x, w] = rows[r < 5 ? 11 : 5]; return at(x + w - 1, y + r); });
   const bOn = back(on, 88), bOff = back(off, 96);
-  const drawn = on.filter(([x, w]) => { for (let r = 0; r < 7; r++) for (let i = 0; i < w; i++) if (skinContrast(rgb(at(x + i, 88 + r)), rgb(bOn[r])) >= 1.8) return true; return false; }).length;
-  return drawn >= 24 ? { on, off, bOn: bOn.map(rgb), bOff: bOff.map(rgb) } : null;
+  // (ones hardly darker or lighter than their bar can't be read, lit or not: Soranix's own letters, in colours that can)
+  const drawn = on.filter(([x, w]) => { for (let r = 0; r < 7; r++) for (let i = 0; i < w; i++) if (skinContrast(rgb(at(x + i, 88 + r)), rgb(bOn[r])) >= 2.4) return true; return false; }).length;
+  // (the same letters twice: the ones of the windows you don't use are dimmed instead)
+  const same = on.every(([x, w], i) => { if (off[i][1] !== w) return false; for (let r = 0; r < 7; r++) for (let k = 0; k < w; k++) if (skinContrast(rgb(at(x + k, 88 + r)), rgb(at(off[i][0] + k, 96 + r))) > 1.15) return false; return true; });
+  return drawn >= 24 ? { on, off, same, bOn: bOn.map(rgb), bOff: bOff.map(rgb) } : null;
 }
 const SKIN_TITLED = '.win.lib > .title .tname,.win.dlg > .title .tname,#w-eq .title .tname,#w-qu .title .tname,#w-vz .title .tname';
 let skinTitleWatch = null;
@@ -220,7 +223,7 @@ function skinTitle(el) {
 }
 function skinTitles() {
   skinTitleWatch?.disconnect(); skinTitleWatch = null;
-  SKIN.letters = SKIN.on ? skinReadLetters(SKIN.img.gen) : null;
+  SKIN.letters = SKIN.on ? skinReadLetters(SKIN.img.gen) : null; document.body.classList.toggle('sk-ltr1', !!SKIN.letters?.same);
   const all = $$(SKIN_TITLED); all.forEach(skinTitle);
   if (!SKIN.on) return;
   // (an artist's name, another language; and dialogs, made when they open)

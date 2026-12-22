@@ -179,8 +179,16 @@ async function skinApply(name) {
   const bytes = await window.desktop.skins('read', name);
   const files = await unzipSkin(bytes.buffer ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : bytes);
   if (!files['main.bmp']) throw new Error('this isn\'t a classic Winamp 2 skin (no main.bmp)');
-  skinOff(true);
   const { img, url } = await skinLoadImages(files);
+  // a picture the skin doesn't have: the balance looks like the volume (as in Winamp), the player's others are the Classic skin's
+  const none = ['titlebar', 'cbuttons', 'shufrep', 'posbar', 'volume', 'monoster', 'playpaus'].filter(k => !img[k]);
+  if (none.length && name !== 'Classic.wsz') try {
+    const b = await window.desktop.skins('read', 'Classic.wsz'), more = await unzipSkin(b.buffer ? b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) : b);
+    const got = await skinLoadImages(Object.fromEntries(none.map(k => [k + '.bmp', more[k + '.bmp']]).filter(x => x[1])));
+    Object.assign(img, got.img); Object.assign(url, got.url);
+  } catch {}
+  if (!img.balance && img.volume) { img.balance = img.volume; url.balance = url.volume; }
+  skinOff(true);
   const pl = skinIni(skinText(files['pledit.txt']));
   const gx = img.genex;
   const col = {
@@ -199,6 +207,7 @@ async function skinApply(name) {
     col.btnText = [col.headText, '#ffffff', '#000000'].find(t => t && skinContrast(t, col.headBg) >= 4.5) || col.headText;
   Object.assign(col, skinTabOn(col));
   col.plNormal = skinReadable(col.plBg, 2, col.plNormal, col.plCurrent);   // (a playlist in its background's colour can't be read)
+  const parts = skinPartsOn(img, files, col);   // (what moves and lights up: skin-parts.js)
   const win = skinWinPieces(img, col);   // (buttons, scrollbars: skin-windows.js)
   Object.assign(col, skinWinColors(col, win.face)); [col.lamp, col.lamp2] = win.lamp || []; col.lampMix = skinLight(col.winBg) ? 'multiply' : 'screen';   // (words under it stay readable)
   const eq = img.eqmain;
@@ -218,7 +227,7 @@ async function skinApply(name) {
       gBL: skinCut(g, 0, 42, 125, 14), gBR: skinCut(g, 0, 57, 125, 14), gB: skinCut(g, 127, 72, 25, 14),
       gL: skinCut(g, 127, 42, 11, 29), gR: skinCut(g, 139, 42, 8, 29), gClose: skinCut(g, 148, 42, 9, 9),
     } : fromPl ? fromPl.cut : {}),
-    ...win.cut,
+    ...win.cut, ...parts.cut,
   };
   // (its mouse cursors, by name)
   const curs = Object.fromEntries(Object.entries(files).filter(([n]) => /\.(cur|ani)$/.test(n)).map(([n, b]) => [n.replace(/\.\w+$/, ''), b]));
@@ -227,10 +236,11 @@ async function skinApply(name) {
   for (const [k, u] of Object.entries(url)) r.setProperty('--sk-' + k, `url(${u})`);
   for (const [k, u] of Object.entries(cut)) if (u) r.setProperty('--sc-' + k, `url(${u})`);
   for (const [k, c] of Object.entries(col)) if (c) r.setProperty('--sk-c-' + k, c);
+  for (const [k, v] of Object.entries(parts.vars)) r.setProperty(k, v);
   if (SKIN.vis?.length) r.setProperty('--sk-c-visBg', SKIN.vis[0]);
   if (fromPl) r.setProperty('--sk-gfb', fromPl.rows);   // (the bottom's height, in the skin's pixels)
   let st = $('#skin-css'); if (!st) { st = document.createElement('style'); st.id = 'skin-css'; document.head.appendChild(st); }
-  st.textContent = SKIN_CSS + SKIN_WIN_CSS;
+  st.textContent = skinPressCss(SKIN_CSS + SKIN_WIN_CSS + SKIN_PART_CSS);
   document.body.classList.add('skinned');
   document.body.classList.toggle('sk-gen', !!cut.gTL);
   document.body.classList.toggle('sk-genfill', !!fromPl);   // (the frame is made from the playlist's: skinGenFromPlaylist)
@@ -264,6 +274,7 @@ function skinOff(keepName) {
   for (const k of [...r]) if (k.startsWith('--sk-') || k.startsWith('--sc-')) r.removeProperty(k);
   $('#skin-css')?.remove();
   document.body.classList.remove('skinned', 'sk-gen', 'sk-genfill', 'sk-pl', 'sk-eq', 'sk-ownlogo', 'sk-glow', 'sk-lamp', 'sk-vz', 'sk-vzl');
+  skinPartsOff();
   Object.assign(SKIN, { on: false, name: '', img: {}, url: {}, cut: {}, curs: {}, colors: {}, vis: [] });
   skinTitles(); skinCursors();
   if (typeof setLyricsTheme === 'function' && LS.get('lyrTheme', 'green') === 'skin') setLyricsTheme('skin', true);   // (shows Default)
@@ -272,6 +283,7 @@ function skinOff(keepName) {
 }
 // redraw what JavaScript draws (sliders, time, EQ curve)
 function skinRefresh() {
+  try { skinPartsSetup(); skinTexts(); skinShade(); } catch (e) { console.warn('skin:', e); }
   lastTimeKey = ''; try { drawTime(); } catch {}
   try { setVol(S.vol, true, true); } catch {}
   try { setBal(LS.get('bal', 0)); } catch {}
@@ -456,33 +468,33 @@ body.skinned #w-main #tog-pl.on{background-position:-23px -73px} body.skinned #w
    Soranix's mini controls sit on the skin's pictures: song + time in its black display, the five
    small buttons, the position slot (thumb: titlebar.bmp 20,36); the shade button goes back to the
    full player. The volume has no place in it (the mouse wheel still sets it). */
-body.skinned #w-main.minibar .zoom{border:none;box-shadow:none;background:none;height:14px}
-body.skinned #w-main.minibar .title{position:relative;padding:0;background:var(--sk-titlebar) -27px -29px no-repeat}
-body.skinned #w-main.minibar:not(.active) .title{background-position:-27px -42px}
-body.skinned #w-main.minibar .title .ridge,body.skinned #w-main.minibar .title .tname{visibility:hidden}
+body.skinned #w-main:is(.minibar,.shaded) .zoom{border:none;box-shadow:none;background:none;height:14px}
+body.skinned #w-main:is(.minibar,.shaded) .title{position:relative;padding:0;background:var(--sk-titlebar) -27px -29px no-repeat}
+body.skinned #w-main:is(.minibar,.shaded):not(.active) .title{background-position:-27px -42px}
+body.skinned #w-main:is(.minibar,.shaded) .title .ridge,body.skinned #w-main:is(.minibar,.shaded) .title .tname{visibility:hidden}
 body.skinned #w-main.minibar .tbtn{position:absolute;top:3px;background:none;border:none;box-shadow:none;color:transparent}
 body.skinned #w-main.minibar .tbtn[data-act=shade]{display:none}
 body.skinned #w-main.minibar .tbtn[data-act=mini]{left:254px;opacity:1}
 body.skinned #w-main.minibar .tbtn[data-act=mini]:active{background:var(--sk-titlebar) -9px -27px}
-body.skinned #w-main.minibar .mini-body{position:absolute;left:0;top:0;width:275px;height:14px;pointer-events:none}
-body.skinned #w-main.minibar .mini-body > *{pointer-events:auto}
-body.skinned #w-main.minibar .mini-marq{left:80px;top:3px;width:46px;height:8px;background:none}
-body.skinned #w-main.minibar .mini-marq span{top:1px;color:var(--sk-c-text);fill:var(--sk-c-text)}
-body.skinned #w-main.minibar .mini-marq span.pxfallback{top:0;font-size:7px;line-height:8px}
-body.skinned.txtfont #w-main.minibar .mini-marq span.pxfallback{line-height:1}
-body.skinned #w-main.minibar .mini-time{left:128px;top:3px;width:30px;height:8px;padding-top:1px;color:var(--sk-c-text);
+body.skinned #w-main:is(.minibar,.shaded) .mini-body{display:block;position:absolute;left:0;top:0;width:275px;height:14px;pointer-events:none}
+body.skinned #w-main:is(.minibar,.shaded) .mini-body > *{pointer-events:auto}
+body.skinned #w-main:is(.minibar,.shaded) .mini-marq{left:80px;top:3px;width:46px;height:8px;background:none}
+body.skinned #w-main:is(.minibar,.shaded) .mini-marq span{top:1px;color:var(--sk-c-text);fill:var(--sk-c-text)}
+body.skinned #w-main:is(.minibar,.shaded) .mini-marq span.pxfallback{top:0;font-size:7px;line-height:8px}
+body.skinned.txtfont #w-main:is(.minibar,.shaded) .mini-marq span.pxfallback{line-height:1}
+body.skinned #w-main:is(.minibar,.shaded) .mini-time{left:128px;top:3px;width:30px;height:8px;padding-top:1px;color:var(--sk-c-text);
   background:var(--sk-titlebar) -125px -32px no-repeat}   /* (a blank piece of the same display, over the skin's own colon) */
-body.skinned #w-main.minibar .mini-time *{fill:var(--sk-c-text)}
-body.skinned #w-main.minibar .mb{top:2px;height:10px;border:none;background:none}
-body.skinned #w-main.minibar .mb svg{display:none}
-body.skinned #w-main.minibar .mb:active{background:#fff3}
-body.skinned #w-main.minibar .mb[data-m=prev]{left:167px;width:9px} body.skinned #w-main.minibar .mb[data-m=play]{left:177px;width:9px}
-body.skinned #w-main.minibar .mb[data-m=pause]{left:187px;width:8px} body.skinned #w-main.minibar .mb[data-m=stop]{left:196px;width:8px}
-body.skinned #w-main.minibar .mb[data-m=next]{left:205px;width:9px}
-body.skinned #w-main.minibar .mini-vol{display:none}
-body.skinned #w-main.minibar .mini-seek{left:226px;top:4px;right:auto;bottom:auto;width:17px;height:7px;background:none}
-body.skinned #w-main.minibar .mini-seek i{background:none;min-width:3px}
-body.skinned #w-main.minibar .mini-seek i::after{content:"";position:absolute;right:0;top:0;width:3px;height:7px;background:var(--sk-titlebar) -20px -36px no-repeat}
+body.skinned #w-main:is(.minibar,.shaded) .mini-time *{fill:var(--sk-c-text)}
+body.skinned #w-main:is(.minibar,.shaded) .mb{top:2px;height:10px;border:none;background:none}
+body.skinned #w-main:is(.minibar,.shaded) .mb svg{display:none}
+body.skinned #w-main:is(.minibar,.shaded) .mb:active{background:#fff3}
+body.skinned #w-main:is(.minibar,.shaded) .mb[data-m=prev]{left:167px;width:9px} body.skinned #w-main:is(.minibar,.shaded) .mb[data-m=play]{left:177px;width:9px}
+body.skinned #w-main:is(.minibar,.shaded) .mb[data-m=pause]{left:187px;width:8px} body.skinned #w-main:is(.minibar,.shaded) .mb[data-m=stop]{left:196px;width:8px}
+body.skinned #w-main:is(.minibar,.shaded) .mb[data-m=next]{left:205px;width:9px}
+body.skinned #w-main:is(.minibar,.shaded) .mini-vol{display:none}
+body.skinned #w-main:is(.minibar,.shaded) .mini-seek{left:226px;top:4px;right:auto;bottom:auto;width:17px;height:7px;background:none}
+body.skinned #w-main:is(.minibar,.shaded) .mini-seek i{background:none;min-width:3px}
+body.skinned #w-main:is(.minibar,.shaded) .mini-seek i::after{content:"";position:absolute;right:0;top:0;width:3px;height:7px;background:var(--sk-titlebar) -20px -36px no-repeat}
 /* (Soranix's own Up Next and Discord buttons are in the library's header, in the skin's colours) */
 /* the service badge (click: switch Spotify / YouTube Music / SoundCloud / Local) is the skin's
    own logo, or Soranix's in the service's colour drawn over it (Settings > Soranix's logo on skins) */

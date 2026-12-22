@@ -1105,5 +1105,16 @@
   "Unfamiliar",
   "Russian",
   "Foreign",
-  "Instrumental"
+  "Instrumental",
+  "Add songs from the library",
+  "Add a music folder",
+  "Add music files",
+  "Remove every song",
+  "Keep only the selected songs",
+  "Sort, remove duplicates...",
+  "Turn the selection round",
+  "Song info",
+  "List options",
+  "New list: takes every song out of this one",
+  "Save as one of my playlists"
 ]

@@ -2238,5 +2238,17 @@
   "ADDED TO LIKED SONGS": "ADICIONADA ÀS MÚSICAS CURTIDAS",
   "REMOVED FROM LIKED SONGS": "REMOVIDA DAS MÚSICAS CURTIDAS",
   "Yandex Music songs": "Músicas do Yandex Music",
-  "lyrics: Yandex Music": "letra: Yandex Music"
+  "lyrics: Yandex Music": "letra: Yandex Music",
+  "Add songs from the library": "Adicionar músicas da biblioteca",
+  "Add a music folder": "Adicionar uma pasta de música",
+  "Add music files": "Adicionar arquivos de música",
+  "Remove every song": "Remover todas as músicas",
+  "Keep only the selected songs": "Manter só as músicas selecionadas",
+  "Sort, remove duplicates...": "Ordenar, remover duplicadas...",
+  "Turn the selection round": "Inverter a seleção",
+  "Song info": "Informações da música",
+  "New list: takes every song out of this one": "Nova lista: tira todas as músicas desta",
+  "Save as one of my playlists": "Salvar como uma das minhas playlists",
+  "Remove every song from the playlist window?": "Remover todas as músicas da janela da playlist?",
+  "Balance": "Balanço"
 }

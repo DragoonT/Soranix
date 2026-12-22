@@ -109,6 +109,10 @@ Put it on, then main menu > **Skins** > **Remove**. Skins that come with Soranix
 
 Main menu > **Text font**, or Settings > Look and windows > **Text font**, changes the font of the player's text (buttons stay as they are). **Classic** goes back.
 
+### What a skin can change by itself
+
+Everything a classic skin has pictures for: titles light up in the window you use and dim in the others, buttons show their pressed picture, and a double-click on a title bar rolls the window up into the skin's small bar (the equalizer's has volume and balance). In the playlist, **ADD**, **REM**, **SEL**, **MISC** and **LIST** open the skin's own pop-up buttons. `Alt` + click on the player's title shows the skin's second title bar, if it has one.
+
 ### Use the skin's own mouse cursors
 
 Settings > Look and windows > **The skin's mouse cursors**. It's off at first, and only some skins have cursors.

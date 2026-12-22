@@ -479,7 +479,7 @@ function setupMain() {
   $('#marquee').onclick = () => showSongInfo();
 }
 /* custom horizontal sliders (volume, balance, position bar) */
-const THUMB = { vol: [68, 14], bal: [38, 14], seek: [248, 29], mvol: [52, 0], mseek: [269, 0] };
+const THUMB = { 'eqs-vol': [97, 3], 'eqs-bal': [43, 3], vol: [68, 14], bal: [38, 14], seek: [248, 29], mvol: [52, 0], mseek: [269, 0] };
 // (a skin's balance is Winamp's full 38 px, and its position bar has no border)
 const thumbOf = el => THUMB[el.id];
 function placeH(el, f) {
@@ -510,7 +510,7 @@ function setVol(v, quiet, fromRemote) {
   placeH($('#vol'), S.vol / 100);
   $('#vol').style.setProperty('--h', Math.round(120 - S.vol * 1.2));
   const sh = ytVolHue(S.vol); if (sh != null) $('#vol').style.setProperty('--sh', sh);   // (YouTube Music / SoundCloud colours)
-  skinSliders();
+  skinSliders(); skinShade();
   if (!fromRemote) { S.volSetAt = Date.now(); S.player?.setVolume(S.vol / 100); }
   if (!quiet) showMsg('VOLUME: ' + S.vol + '%');
 }
@@ -532,7 +532,7 @@ function setBal(b) {
   window.desktop?.setBalance?.(b); // pans Soranix's sound in Windows
   placeH($('#bal'), (b + 100) / 200);
   $('#bal').style.setProperty('--h', Math.round(120 - Math.abs(b) * 1.2));
-  skinSliders();
+  skinSliders(); skinShade();
 }
 /* a text of Soranix's own in the language picked in Settings (i18n.js) */
 const tr = s => window.I18n?.t(s) || s;
@@ -615,6 +615,10 @@ function visOscColor(row, H) {  // (row counted down from the top)
   const v = visSkin(); return v ? v[18 + OSC_ROW[Math.max(0, Math.min(15, Math.floor(row * 16 / H) - 1))]] : '#00e000';
 }
 function drawVis() {
+  drawVisNow();
+  const small = SKIN.on && $('#plvis'); if (small?.offsetParent) { const c = small.getContext('2d'); c.clearRect(0, 0, 72, 16); c.drawImage($('#viscv'), 0, 0, 72, 16); }   // (a wide playlist in a skin)
+}
+function drawVisNow() {
   const cv = $('#viscv'), c = cv.getContext('2d'), W = cv.width, H = cv.height;
   const playing = S.track && !S.paused && !S.stopped, t = performance.now() / 1000;
   // (the oscilloscope has no bars to fall: it's done as soon as the music stops)
@@ -700,7 +704,8 @@ function frame(now) {
   lastFrame = now;
   drawTime(); drawVis(); drawMarquee(now); lyricsTick();
   if (isShown('vz')) vzDraw();
-  if (MINI.on) drawMini(now);
+  if (MINI.on || SKIN.on && winEl('main').classList.contains('shaded')) drawMini(now);   // (rolled up in a skin: the same bar)
+  skinPlShade();
   if (VL.on || VL.cur !== -2) visLyricsTick();
   if (typeof chatTick === 'function') chatTick();
   const sk = $('#seek');
@@ -1934,8 +1939,21 @@ function showWin(k, on) {
 }
 function focusWin(el) {
   if (MINI.on && el.dataset.win !== 'main') toggleMini(false); // another window was opened: full player again
-  $$('.win').forEach(w => w.classList.toggle('active', w === el)); el.style.zIndex = ++zTop;
+  AWAY.was = [el];
+  $$('.win').forEach(w => w.classList.toggle('active', w === el && !AWAY.on)); el.style.zIndex = ++zTop;
 }
+/* Another program is in front: no window of Soranix is the one you use, so every title dims, as Windows' own do.
+   Back in Soranix the same one lights up again. */
+const AWAY = { on: false, was: [] };
+function setAway(on) {
+  if (on === AWAY.on) return;
+  AWAY.on = on;
+  if (on) { AWAY.was = $$('.win.active'); AWAY.was.forEach(w => w.classList.remove('active')); }
+  else if (!$('.win.active')) AWAY.was.filter(w => w.isConnected).forEach(w => w.classList.add('active'));
+}
+// (a click into a frame inside the page takes the focus too: the page still has it then)
+addEventListener('blur', () => setTimeout(() => { if (!document.hasFocus()) setAway(true); }, 0));
+addEventListener('focus', () => setAway(false));
 function setZoom(z) {
   const old = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z')) || 1;
   const k = z / old, m = winEl('main'), ax = m.offsetLeft, ay = m.offsetTop;
@@ -2094,7 +2112,7 @@ function reportShape() {
     rects = full.displayIds.map(id => displays().find(d => d.id === id)).filter(Boolean).map(displayBounds);
     rects.push(...popupRects().map(rectOfElement));
   } else {
-    rects = [...$$('.win:not(.hidden)'), ...popupRects()].map(rectOfElement);
+    rects = [...$$('.win:not(.hidden)'), ...popupRects()].flatMap(el => skinCutRects(el) || rectOfElement(el));
   }
   rects = rects.filter(r => r.width > 0 && r.height > 0);
   const key = JSON.stringify([!!full, rects]);
@@ -2760,7 +2778,7 @@ function setupKeys() {
     // F in MilkDrop (its window in front, or fullscreen): the preset that shows is a favorite / not
     if (k === 'f' && !e.shiftKey && MD.vis && isShown('md') && (MD.fullscreen || winEl('md').classList.contains('active'))) { mdFav(); e.preventDefault(); return; }
     const map = { z: T.prev, x: T.play, c: T.pause, v: T.stop, b: T.next, s: T.shuffle, r: T.repeat, l: T.eject };
-    if (map[k]) { map[k](); e.preventDefault(); return; }
+    if (map[k]) { skinKey(k); map[k](); e.preventDefault(); return; }
     if (k === 'arrowleft' || k === 'arrowright') {
       if (S.track && S.player && S.dur > 0) { const ms = Math.max(0, Math.min(S.dur, curPos() + (k === 'arrowleft' ? -5000 : 5000))); S.player.seek(ms); S.pos = ms; S.ts = performance.now(); showMsg('SEEK: ' + fmt(ms)); }
       e.preventDefault();
@@ -4469,6 +4487,7 @@ function setPx(el, text, bold = el?.dataset?.pxBold === '1') {
   text = String(text ?? '');
   el.dataset.txt = text;
   el.setAttribute('aria-label', text);
+  if (typeof skinWrite === 'function' && skinWrite(el, text)) return;   // (a skin: its own letters)
   const plain = (el.id === 'marqtext' || el.id === 'mini-text') && document.body?.classList?.contains('txtfont');
   const svg = text === '' ? '' : plain ? null : pxSVG(text, bold);
   if (svg === null) { el.classList.add('pxfallback'); el.textContent = text; }

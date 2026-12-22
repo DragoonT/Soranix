@@ -2,7 +2,7 @@
 // Review helper: collect candidate user-facing literals from the renderer.
 const fs = require('fs');
 const acorn = require('acorn');
-const files = ['app.js','viz-more.js','list-sort.js','skin-windows.js','text-fonts.js','settings-win.js','guide.js','ytm.js','local.js','chat.js','api.js','downloads.js','import-dl.js','navidrome.js','plex.js','jellyfin.js','yandex.js','radio.js','pandora.js','tunein.js','skin.js','spf.js','soundcloud-main.js','main.js'];
+const files = ['app.js','viz-more.js','list-sort.js','skin-windows.js','skin-parts.js','text-fonts.js','settings-win.js','guide.js','ytm.js','local.js','chat.js','api.js','downloads.js','import-dl.js','navidrome.js','plex.js','jellyfin.js','yandex.js','radio.js','pandora.js','tunein.js','skin.js','spf.js','soundcloud-main.js','main.js'];
 const out = new Set();
 function add(v) { if (typeof v === 'string') { const s=v.replace(/<[^>]*>/g,' ').replace(/&gt;/g,'>').replace(/&lt;/g,'<').replace(/&amp;/g,'&').replace(/\s+/g,' ').trim(); if (s.length > 1 && /[A-Za-z]/.test(s) && !/^(?:https?:|[a-z]+:|#[\w-]+|\.[\w-]+|[\w.-]+\.(?:png|jpg|json|mp3|m4a|lrc|css|js))/.test(s)) out.add(s); } }
 function staticValue(n, allowComposite = false) {

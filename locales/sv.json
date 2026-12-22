@@ -2238,5 +2238,17 @@
   "ADDED TO LIKED SONGS": "TILLAGD I GILLADE LÅTAR",
   "REMOVED FROM LIKED SONGS": "BORTTAGEN FRÅN GILLADE LÅTAR",
   "Yandex Music songs": "Yandex Music-låtar",
-  "lyrics: Yandex Music": "text: Yandex Music"
+  "lyrics: Yandex Music": "text: Yandex Music",
+  "Add songs from the library": "Lägg till låtar från biblioteket",
+  "Add a music folder": "Lägg till en musikmapp",
+  "Add music files": "Lägg till musikfiler",
+  "Remove every song": "Ta bort alla låtar",
+  "Keep only the selected songs": "Behåll bara de markerade låtarna",
+  "Sort, remove duplicates...": "Sortera, ta bort dubbletter...",
+  "Turn the selection round": "Invertera markeringen",
+  "Song info": "Låtinformation",
+  "New list: takes every song out of this one": "Ny lista: tar bort alla låtar ur den här",
+  "Save as one of my playlists": "Spara som en av mina spellistor",
+  "Remove every song from the playlist window?": "Ta bort alla låtar från spellistfönstret?",
+  "Balance": "Balans"
 }

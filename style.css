@@ -1301,3 +1301,5 @@ body.txtfont.txtfont-8bit{-webkit-font-smoothing:none}
 body.txtfont-8bit :is(.marquee,.mini-marq) span.pxfallback{font-size:6px}
 /* buttons, toggles, window titles and the fixed main / EQ labels keep the original fonts */
 body.txtfont :is(.btn,.npbtn,.about-tab,.chip,.th-tog,.pb,.tb,.mb,.tbtn,.np-dl,.svc-btn,.svc-toggle,.svcfly-title,.led-btn,.plain-btn,.clutter,.badge,.title,.lcdbox,.lbl,.ind,.mini-time,.pltime,.plcur,.db,.eqlbl,button:not(.lyrs-row,.mdg-row)){--font:var(--font0);--mono:var(--mono0)}
+/* (parts only a skin shows: skin-parts.js) */
+.eqs,.pls,.plvis{display:none}
