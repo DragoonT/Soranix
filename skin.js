@@ -313,7 +313,6 @@ function skinEqCurve(c, W, H, pts) {
 
 /* ---- main menu > Skins, and dropping a .wsz on Soranix */
 let SKIN_LIST = [], SKIN_BUILTIN = [];
-// the skin Soranix wears until you pick another (one of the skins that come with it)
 async function skinItems() {
   try { SKIN_LIST = await window.desktop.skins('list'); } catch { SKIN_LIST = []; }
   try { SKIN_BUILTIN = await window.desktop.skins('builtin'); } catch { SKIN_BUILTIN = []; }
