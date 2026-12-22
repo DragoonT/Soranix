@@ -2329,7 +2329,8 @@ app.whenReady().then(async () => {
       if (c.id >= LF.nextId) LF.nextId = c.id + 1;
       cache[fp] = c;   // (files that are gone aren't kept)
       LF.byId.set(String(c.id), fp);
-      tracks.push(lfPublicRow(fp, c));
+      // (single: added by itself, not with a folder, so it can be taken out by itself)
+      tracks.push({ ...lfPublicRow(fp, c), single: !dirs.some(d => fp.startsWith(d)) });
     }
     LF.cache = cache;
     tracks.sort((a, b) => lfTitles.compare(a.title, b.title));
@@ -2464,6 +2465,12 @@ app.whenReady().then(async () => {
       LF.folders = LF.folders.filter(f => f !== n);
       const tracks = await lfChanged();
       return { folders: LF.folders, tracks, dlFolder: lfDlFolder() };
+    }
+    // songs added one by one: out of My music (the files themselves stay)
+    if (fn === 'remove-files') {
+      const out = new Set((Array.isArray(arg) ? arg : []).map(id => LF.byId.get(String(id))).filter(Boolean));
+      LF.files = LF.files.filter(f => !out.has(f));
+      return { folders: LF.folders, tracks: await lfChanged(), dlFolder: lfDlFolder() };
     }
     if (fn === 'show-in-folder') {
       const fp = LF.byId.get(String(arg || ''));

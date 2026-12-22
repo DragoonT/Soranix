@@ -308,7 +308,7 @@ Double-click the small visualizer on the player. Double-click MilkDrop's picture
 
 ### Get more MilkDrop presets
 
-Right-click MilkDrop > **MilkDrop presets** > **Get more presets...**. You can also drop a Butterchurn `.json` preset on Soranix. Classic `.milk` files don't work.
+Right-click MilkDrop > **MilkDrop presets** > **Get more presets...**. You can also drop classic Winamp `.milk` files or Butterchurn `.json` presets on Soranix. A few `.milk` files stay black, because they need pictures of their own.
 
 ### Keep the presets you like
 
@@ -381,7 +381,7 @@ It works without an account. Sign in from the library for your likes and playlis
 
 ### Your own music files
 
-Pick **Local player**, then drop files or folders on Soranix, or use main menu > **Add folder...**. MP3, FLAC, M4A, OGG, Opus and WAV work, with their covers and lyrics. New files in your folders show up by themselves.
+Pick **Local player**, then drop files or folders on Soranix, or use main menu > **Add folder...**. MP3, FLAC, M4A, OGG, Opus and WAV work, with their covers and lyrics. New files in your folders show up by themselves. To take out a song you added by itself, right-click it > **Remove from My music**; the file stays on your PC.
 
 ### Radio
 
@@ -416,6 +416,10 @@ Right-click a song, several songs or a playlist > **Download...**. Untick what y
 ### The first download
 
 Soranix first fetches two free tools, yt-dlp and ffmpeg, so it takes a little longer. This happens once.
+
+### Download from a YouTube link
+
+Main menu > **Download a YouTube link...**, paste a YouTube or YouTube Music link (a song, video, album or playlist) and press **Download link**.
 
 ### Download from a SoundCloud link
 

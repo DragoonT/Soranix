@@ -976,6 +976,8 @@ html.no-rowart .grid th.num,html.no-rowart .grid td.num{width:36px}   /* Setting
 /* Import playlist and Download songs (import-dl.js): a list of songs, each with its state on the right */
 .dlg.wide.idl-dlg{width:620px}
 .idl-tools,.idl-where,.idl-opts{display:flex;gap:8px;align-items:center;flex-wrap:wrap;color:#c8cad8;font:11px var(--font)}
+.idl-link{margin:0}
+.idl-link input{flex:1;min-width:0;background:#000;color:var(--g);border:1px solid #2a2c3c;padding:4px 6px;font:11px var(--mono)}
 .idl-pick{max-width:220px}
 .idl-count{margin-left:auto;color:#9aa0c4}
 .idl-folder{flex:1;min-width:0;color:var(--g);font:11px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1001,6 +1003,7 @@ html.no-rowart .grid th.num,html.no-rowart .grid td.num{width:36px}   /* Setting
 .idl-ck{margin:0;width:12px;height:12px;cursor:pointer}
 .idl-ck:disabled{cursor:default}
 .idl-all{display:flex;gap:6px;align-items:center;margin-bottom:-5px;padding-left:9px;color:#c8cad8;font:11px var(--font);cursor:pointer}
+.idl-all[hidden]{display:none}
 .idl-all input{margin:0}
 .idl-msg.bad{color:#ff6a6a}
 /* About Soranix: tabs, then one page at a time in a fixed-size box */

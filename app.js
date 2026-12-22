@@ -2463,6 +2463,7 @@ async function songMenu(e, tracks, src) {
     one && sxItemOf(one) ? { label: 'Add station to Favorites', fn: () => sxFavorite(sxItemOf(one)) }
       : src.from === 'now' && sxPlaying() && sxFavItem(sxPlaying()) && { label: `Add "${sxPlaying().name}" to Favorites`, fn: () => sxFavorite(sxPlaying()) },
     one && svcOfRow(one) === 'lf' && { label: 'Show in folder', fn: () => window.desktop?.lf?.('show-in-folder', one.id), _svc: true },
+    src.from === 'lib' && !L.view?.mixId && typeof lfSingles === 'function' && lfSingles(tracks).length && { label: 'Remove from My music', fn: () => lfRemoveFiles(lfSingles(tracks)) },
     src.from === 'lib' && L.view?.mixId && { label: 'Remove from this mixed playlist', key: 'Del', fn: () => mixRemove(mixById(L.view.mixId), tracks) },
     src.from === 'lib' && L.view?.mixId && one && !listOrder(L.view) && { label: 'Move up', fn: () => mixMove(mixById(L.view.mixId), one, -1) },
     src.from === 'lib' && L.view?.mixId && one && !listOrder(L.view) && { label: 'Move down', fn: () => mixMove(mixById(L.view.mixId), one, 1) },
@@ -2574,6 +2575,7 @@ function mainMenu(e) {
     '-',
     ['Open file(s)...', () => typeof lfOpenFiles === 'function' && lfOpenFiles()],
     ['Add folder...', () => typeof lfAddFolder === 'function' && lfAddFolder()],
+    ...(window.desktop?.dl && window.desktop?.ytm ? [['Download a YouTube link...', () => downloadSongs([], '', true)]] : []),
     // (also the library header's Discord button)
     ...(!dcOff() ? [{ label: 'Discord: show what I am listening to', check: DCA.on, fn: () => toggleDiscord() }] : []),
     '-',
@@ -2884,9 +2886,11 @@ async function lyricsForCurrent() {
   lyrUseOffset(key, j, info);
   // where these lyrics came from (YouTube Music mode tries lyrics timed to the exact song first)
   const smart = j?.smart ? ' (smart)' : '';
-  $('.lyr-src').textContent = j?.limusic ? 'lyrics: synced to this song' + smart : j?.picked ? 'lyrics: lrclib.net (your pick)' : j?.source === 'netease' ? 'lyrics: netease' + smart : j?.source === 'navidrome' || j?.source === 'plex' || j?.source === 'jellyfin' ? 'lyrics: your server' : j ? 'lyrics: lrclib.net' + smart : 'lyrics: none found';
+  $('.lyr-src').textContent = j?.limusic ? 'lyrics: synced to this song' + smart : j?.picked ? 'lyrics: lrclib.net (your pick)' : j?.source === 'netease' ? 'lyrics: netease' + smart : j?.source === 'navidrome' || j?.source === 'plex' || j?.source === 'jellyfin' ? 'lyrics: your server' : j?.localSource === 'local .lrc' ? 'lyrics: local .lrc' : j?.localSource ? 'lyrics: in the file' : j ? 'lyrics: lrclib.net' + smart : 'lyrics: none found';
   $('.lyr-src').title = j?.limusic ? 'Lyrics timed to this exact song on YouTube Music'
     : j?.picked ? 'From LRCLIB (lrclib.net), picked by you with Search'
+    : j?.localSource === 'local .lrc' ? 'From the .lrc file next to the song'
+    : j?.localSource ? 'From the lyrics in the song file'
     : j?.source === 'navidrome' ? 'From your Navidrome server (lyrics in the song file or an .lrc file next to it)'
     : j?.source === 'plex' ? 'From your Plex server (lyrics stream)'
     : j?.source === 'jellyfin' ? 'From your Jellyfin server (lyrics in the song file or an .lrc file next to it)'
@@ -4624,7 +4628,7 @@ const ABOUT_TEXT = [
   '- Click the time display to switch elapsed / remaining; click the visualizer to change its style',
   '- Library, Now Playing, Artist and Playlist windows can be resized; columns too',
   '- Main menu > Skins: classic Winamp skins (.wsz)',
-  '- More MilkDrop presets: right-click MilkDrop > MilkDrop presets > Get more presets (or drop a Butterchurn .json preset on Soranix)',
+  '- More MilkDrop presets: right-click MilkDrop > MilkDrop presets > Get more presets (or drop a .milk or Butterchurn .json preset on Soranix)',
   '- Menu > Settings resets window positions, sizes and column widths',
   '',
   'GOOD TO KNOW',
@@ -4648,6 +4652,7 @@ const ABOUT_CREDITS = [
   'Download songs: yt-dlp (Unlicense) and ffmpeg (GPL), fetched on first use from their GitHub releases',
   'Similar music: Deezer (related artists)',
   'Visualizer: Butterchurn and its preset collection (MilkDrop presets by their many authors)',
+  'Classic .milk presets: milkdrop-preset-converter by Jordan Berg (MIT)',
   'Skins: the classic Winamp 2 skin format (.wsz); many at the Winamp Skin Museum (skins.webamp.org)',
   'Desktop app: Electron (castLabs build with Widevine)',
   '',
@@ -4909,8 +4914,8 @@ function fakeAudio(ctx) {
 /* ---- More MilkDrop presets: your own, in the Presets folder (%APPDATA%/Soranix/Presets).
    Get presets downloads them from Butterchurn's preset collection (butterchurn-presets on npm, MIT,
    through the jsDelivr CDN; Soranix ships 245 of its presets, the collection has about 1,750); or
-   load a Butterchurn .json preset file, or drop one on Soranix. Classic .milk files need converting
-   to .json first. */
+   load a Butterchurn .json preset or a classic .milk file, or drop one on Soranix. A .milk file is
+   converted here (mdFromMilk) and kept as .json. */
 const MD_PACK = 'butterchurn-presets@2.4.7';
 const MD_CDN = `https://cdn.jsdelivr.net/npm/${MD_PACK}/presets/converted/`;
 /* Butterchurn runs a preset's equations as JavaScript, so every preset that didn't come with
@@ -5112,6 +5117,69 @@ async function mdMine(name) {
   const p = mdClean(JSON.parse(await window.desktop.presets('read', name)));
   MD.presets[name] = p; return p;
 }
+/* Classic .milk presets, converted by milkdrop-preset-converter (vendor/, loaded with the first .milk).
+   Its shader parser loses operators: a*b+c comes out as a*b && c, but (a*b)+c comes out right. So
+   every two-sided operation in the shaders gets its own brackets first. Nothing else changes: the
+   words stay the same, in the same order. (A #define gets them around its whole value too.) */
+const MD_OPS = new Map([['||', 1], ['&&', 2], ['|', 3], ['^', 4], ['&', 5], ['==', 6], ['!=', 6], ['<', 7], ['>', 7], ['<=', 7], ['>=', 7], ['<<', 8], ['>>', 8], ['+', 9], ['-', 9], ['*', 10], ['/', 10], ['%', 10]]);
+function mdBrackets(src) {
+  const toks = src.match(/#.*|0[xX][\da-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFhHlL]?|[A-Za-z_]\w*|\|\||&&|<<|>>|\+\+|--|[-+*\/%&|^=!<>]=|\S/g) || [];
+  let i = 0;
+  // up to the closing bracket: cur is the value being read, vals and ops what waits for its right side
+  const read = close => {
+    let out = '', cur = '', vals = [], ops = [];
+    const fold = p => { while (ops.length && MD_OPS.get(ops[ops.length - 1]) >= p) { const b = vals.pop(), a = vals.pop(); vals.push('(' + a + ' ' + ops.pop() + ' ' + b + ')'); } };
+    const flush = () => { if (ops.length) { vals.push(cur); fold(0); cur = vals.pop(); } out += cur; cur = ''; vals = []; ops = []; };
+    while (i < toks.length) {
+      const k = toks[i++];
+      if (k === close) { flush(); return out + k; }
+      if (k[0] === '#') { flush(); out += '\n' + k + '\n'; }
+      else if (k === '{') { flush(); out += k + read('}') + '\n'; }
+      else if (k === '(' || k === '[') cur += k + read(k === '(' ? ')' : ']');
+      // (a sign, not an operation: nothing before it, or only a cast like (float3))
+      else if (MD_OPS.has(k) && cur && !/^[-+!~]*$|\((?:float|half|int|bool)[\dx]*\)$/.test(cur)) { vals.push(cur); fold(MD_OPS.get(k)); ops.push(k); cur = ''; }
+      // (no space before it: the converter looks for "sampler sampler_pw_noise_lq;" and a \n, word for word)
+      else if (k === ';') { flush(); out += k + '\n'; }
+      else if (/^(?:[,?:]|[-+*\/%&|^]?=|return|else)$/.test(k)) { flush(); out += ' ' + k + ' '; }
+      else cur += (/\w$/.test(cur) && /^\w/.test(k) || /[-+]$/.test(cur) && /^[-+]/.test(k) ? ' ' : '') + k;
+    }
+    flush();
+    return out;
+  };
+  return read(null);
+}
+function mdMilkShader(src) {
+  let s = src.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, ' ').replace(/\\\r?\n/g, ' ');
+  // the converter's own GetBlur1-3 have the same fault inside: spelled out here, under another name
+  const blurs = [1, 2, 3].filter(n => new RegExp('\\bGetBlur' + n + '\\b').test(s));
+  s = s.replace(/\bGetBlur([123])\b/g, 'sxBlur$1');
+  s = s.replace(/^([ \t]*#[ \t]*define[ \t]+\w+(?:\([^)\n]*\))?[ \t]+)(.+)$/gm, (_, d, v) => d + mdBrackets(v).replace(/\s+/g, ' ').trim());
+  return blurs.map(n => `#define sxBlur${n}(p) ((tex2D(sampler_blur${n},p).xyz*scale${n})+bias${n})\n`).join('') + mdBrackets(s);
+}
+// a .milk file's text with the brackets in its warp_N and comp_N lines; everything else as it was
+function mdMilkFix(text) {
+  for (const k of ['warp', 'comp']) {
+    const line = new RegExp('^' + k + '_\\d+=`?(.*)(?:\\r?\\n|$)', 'gm');
+    const src = [...text.matchAll(line)].map(m => m[1]).join('\n');
+    if (!src.trim()) continue;
+    let fixed;
+    try { fixed = mdMilkShader(src).split('\n').filter(l => l.trim()); } catch { continue; }   // (nested too deep: left as it is)
+    let lines = fixed.map((l, i) => `${k}_${i + 1}=\`${l}\n`).join('');   // (all of them where the first one was)
+    text = text.replace(line, () => { const l = lines; lines = ''; return l; });
+  }
+  return text;
+}
+// .milk text -> a Butterchurn preset (not checked yet: mdAdd does that)
+async function mdFromMilk(text) {
+  if (text.length > 2e6) throw new Error('preset too big');
+  // (the converter makes an empty preset of any text)
+  if (!/^\s*\[preset00\]/m.test(text)) throw new Error('not a MilkDrop preset');
+  await loadScript('vendor/milkdrop-preset-converter.min.js').catch(() => {});
+  // (loadScript counts a script that failed as loaded the next time)
+  if (!window.milkdropPresetConverter) throw new Error('the .milk converter could not be loaded');
+  try { return await window.milkdropPresetConverter.convertPreset(mdMilkFix(text)); }
+  catch (e) { throw new Error('could not be converted: ' + String(e?.message || e).trim().split('\n')[0].slice(0, 120).replace(/:$/, '')); }
+}
 // save a preset (text of a .json file) in the Presets folder, after checking it
 async function mdAdd(name, text) {
   const p = mdClean(JSON.parse(text));
@@ -5121,10 +5189,18 @@ async function mdAdd(name, text) {
   return n;
 }
 async function mdAddFiles(files) {
-  const ok = [], bad = [];
+  const ok = [], bad = [], isMilk = f => /\.milk$/i.test(f.name), milks = files.filter(isMilk).length;
+  let done = 0;
   for (const f of files) {
-    if (/\.milk$/i.test(f.name)) { bad.push(`${f.name}: a classic .milk file (Soranix plays Butterchurn .json presets; .milk needs converting first)`); continue; }
-    try { ok.push(await mdAdd(f.name.replace(/\.json$/i, ''), await f.text())); } catch (e) { bad.push(`${f.name}: ${e.message}`); }
+    try {
+      let text = await f.text();
+      if (isMilk(f)) {
+        // (converting holds the window up for a moment: the pause lets the text show)
+        if (milks > 1) { showMsg(`CONVERTING PRESETS: ${++done} / ${milks}`, 3000); await sleep(20); }
+        text = JSON.stringify(await mdFromMilk(text));
+      }
+      ok.push(await mdAdd(f.name.replace(/\.(json|milk)$/i, ''), text));
+    } catch (e) { bad.push(`${f.name}: ${e.message}`); }
   }
   if (ok.length) {
     showMsg(ok.length === 1 ? 'PRESET ADDED: ' + ok[0].toUpperCase() : ok.length + ' PRESETS ADDED', 2500);
@@ -5576,7 +5652,7 @@ function mdPresetItems() {
     ...(YT.on ? [{ label: 'MilkDrop: show comments', check: typeof CHAT !== 'undefined' && CHAT.mdOn, fn: () => typeof setMdComments === 'function' && setMdComments(!CHAT.mdOn) }] : []),
     { label: 'MilkDrop presets', sub: [
       { label: 'Get more presets...', fn: getPresets },
-      { label: 'Load a preset file (.json)...', fn: mdPickFiles },
+      { label: 'Load a preset file (.json, .milk)...', fn: mdPickFiles },
       { label: 'Open the presets folder', fn: () => window.desktop?.presets?.('folder') },
       '-',
       { label: `Only my presets (${MD.mine.size})`, check: MD.onlyMine, disabled: !MD.mine.size && !MD.onlyMine, fn: () => mdOnlyMine(!MD.onlyMine) },

@@ -299,18 +299,44 @@ const idlGoPlus = t => t.mvt === 'SNIP' || / \(Go\+\)$/.test(t.name || '');
 const idlScPage = t => (svcOfRow(t) === 'sc' && !idlGoPlus(t) && /^\/[^/]+\/[^/]+/.test(t.url || '') ? 'https://soundcloud.com' + t.url : '');
 // a SoundCloud song's artwork at its biggest (the files get a 600x600 copy of it)
 const idlScArt = t => t.scArt || String(idlCover(t) || '').replace(/-(large|t\d+x\d+|crop)\.(jpg|png)/, '-original.$2');
-async function downloadSongs(tracks, name = '') {
+/* A YouTube or YouTube Music link, for the Download window's link box: the songs it stands for
+   ({ title, rows }: one song or video, or all of a playlist's or album's). */
+async function idlYtLink(text) {
+  const lk = parseMusicLink(text);
+  if (!lk || lk.svc !== 'yt') throw new Error("That isn't a YouTube or YouTube Music link.");
+  if (lk.kind === 'artist') throw new Error('Paste a link to a song, video, album or playlist (not an artist or channel).');
+  if (lk.kind === 'song') {
+    if (!/^[\w-]{11}$/.test(lk.id)) throw new Error("That link isn't complete: copy it again.");
+    const s = await webCall('ytm', 'song', lk.id);
+    if (!s?.title) throw new Error("YouTube doesn't have that video (it's private, removed or not available in your country).");
+    return { title: '', rows: [idlRow(s)] };
+  }
+  const pg = await webCall('ytm', 'page', (lk.kind === 'playlist' ? 'VL' : '') + lk.id);
+  // (a page has the first 100 songs of a playlist: the rest, without the suggestions under it)
+  const list = lk.kind === 'playlist' ? await webCall('ytm', 'playlist', lk.id) : pg.songs;
+  // (an album's page names its artist once, not on every song)
+  const album = lk.kind === 'album' || /^OLAK5uy_/.test(lk.id);
+  const rows = (list?.length ? list : pg.songs || []).filter(s => s?.videoId)
+    .map(s => idlRow(album ? { ...s, album: s.album || pg.title, artists: s.artists?.length ? s.artists : [pg.sub].filter(Boolean) } : s));
+  if (!rows.length) throw new Error('No songs there (the playlist is private, empty or removed).');
+  return { title: pg.title || 'YouTube', rows };
+}
+// (link: opened for its YouTube link box, with no songs yet)
+async function downloadSongs(tracks, name = '', link = false) {
   if (!window.desktop?.dl) return showMsg('DOWNLOADING NEEDS THE DESKTOP APP', 2000);
   tracks = (tracks || []).filter(t => t && t.type !== 'episode' && !t.episode && svcOfRow(t) !== 'ti');   // (TuneIn: radio, nothing to download)
-  if (!tracks.length) return showMsg('NO SONGS TO DOWNLOAD', 1500);
+  if (!tracks.length && !link) return showMsg('NO SONGS TO DOWNLOAD', 1500);
   if ($('.dlg-back .idl-dl')) { showMsg('A DOWNLOAD WINDOW IS ALREADY OPEN', 1500); return; }
   let st;
   try { st = await window.desktop.dl('status'); } catch (e) { return showMsg('DOWNLOADS: ' + e.message.toUpperCase(), 2500); }
-  const items = tracks.map((t, i) => ({ t, i, title: (t.name || '').replace(/ \(Go\+\)$/, ''), artist: idlArtist(t), album: idlAlbum(t), dur: t.dur || t.duration_ms || 0,
-    id: t.idlId || (svcOfRow(t) === 'yt' ? t.id : ''), sc: t.idlId ? '' : idlScPage(t), nd: svcOfRow(t) === 'nd' ? t.id : '', px: svcOfRow(t) === 'px' ? t.id : '', jf: svcOfRow(t) === 'jf' ? t.id : '', genre: t.scGenre || '', year: t.scYear || '', on: true, state: '', pct: 0, err: '', note: '' }));
+  const itemOf = (t, i) => ({ t, i, title: (t.name || '').replace(/ \(Go\+\)$/, ''), artist: idlArtist(t), album: idlAlbum(t), dur: t.dur || t.duration_ms || 0,
+    id: t.idlId || (svcOfRow(t) === 'yt' ? t.id : ''), sc: t.idlId ? '' : idlScPage(t), nd: svcOfRow(t) === 'nd' ? t.id : '', px: svcOfRow(t) === 'px' ? t.id : '', jf: svcOfRow(t) === 'jf' ? t.id : '', genre: t.scGenre || '', year: t.scYear || '', on: true, state: '', pct: 0, err: '', note: '' });
+  const items = tracks.map(itemOf);
   const anySc = items.some(it => it.sc);
   const w = idlWindow('idl-dl', 'Download songs',
-    `<div class="idl-where"><span>${esc(songs(items.length))}${name ? ` from <b>${esc(name)}</b>` : ''} to</span><span class="idl-folder"></span>` +
+    (window.desktop.ytm ? `<form class="idl-where idl-link"><input type="text" data-link spellcheck="false" autocomplete="off" placeholder="Paste a YouTube or YouTube Music link: a song, video, album or playlist">` +
+      `<button class="btn sm" data-addlink title="Download what's behind this link (its songs are added to the list below)">Download link</button></form>` : '') +
+    `<div class="idl-where"><span>${items.length ? `${esc(songs(items.length))}${name ? ` from <b>${esc(name)}</b>` : ''} to` : 'Save to'}</span><span class="idl-folder"></span>` +
     `<button class="btn sm" data-folder>Change...</button><button class="btn sm" data-open>Open folder</button></div>` +
     `<div class="idl-opts"><label><input type="radio" name="idlfmt" value="m4a"> M4A (best quality, as YouTube Music sends it)</label>` +
     `<label><input type="radio" name="idlfmt" value="mp3"> MP3 (plays everywhere)</label>` +
@@ -329,6 +355,7 @@ async function downloadSongs(tracks, name = '') {
   const { back } = w;
   const list = $('.idl-list', back), msg = $('.idl-msg', back), tool = $('.idl-tool', back), goBtn = $('[data-go]', back), upBtn = $('[data-up]', back);
   let job = 0, running = false, go = [], early = [];
+  const linked = [];   // songs from the link box, waiting for the download that's running: [{ name, its }]
   const say = (t, bad) => { msg.textContent = t; msg.classList.toggle('bad', !!bad); };
   const showSet = () => {
     $('.idl-folder', back).textContent = st.settings.folder + (name ? '\\' + name.replace(/[<>:"/\\|?*]/g, '_') : '');
@@ -355,9 +382,10 @@ async function downloadSongs(tracks, name = '') {
     const n = items.filter(it => it.on).length, all = $('[data-all]', back);
     all.checked = n === items.length; all.indeterminate = n > 0 && n < items.length; all.disabled = running;
     $('.idl-all span', back).textContent = `All (${n} of ${items.length} ticked)`;
+    $('.idl-all', back).hidden = !items.length;
     if (!running) { goBtn.disabled = !n; goBtn.textContent = n === items.length ? 'Download' : `Download ${n}`; }
   };
-  const render = () => { list.innerHTML = items.map(rowHtml).join(''); ticks(); };
+  const render = () => { list.innerHTML = items.length ? items.map(rowHtml).join('') : '<div class="idl-empty">Paste a link above and press Enter: it downloads right away.</div>'; ticks(); };
   const renderRow = it => { const el = $(`.idl-row[data-i="${it.i}"]`, list); if (el) el.outerHTML = rowHtml(it); };
   const summary = () => {
     const n = k => items.filter(it => it.state === k).length;
@@ -383,6 +411,8 @@ async function downloadSongs(tracks, name = '') {
       running = false; job = 0;
       render();
       say((m.cancelled ? 'Stopped. ' : 'Finished: ') + (summary() || 'nothing saved') + (m.m3u ? `, playlist ${m.m3u}` : '') + '.');
+      if (m.cancelled) linked.length = 0;
+      if (linked.length) return start(linked.shift());
       if (!back.isConnected) IDL.onDl.delete(onDl);
       if (!back.isConnected) showMsg(m.cancelled ? 'DOWNLOAD STOPPED' : 'DOWNLOAD FINISHED: ' + summary().toUpperCase(), 3000);
     }
@@ -395,21 +425,25 @@ async function downloadSongs(tracks, name = '') {
     catch (e) { say('Could not update yt-dlp: ' + String(e.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), true); }
     upBtn.disabled = false;
   };
-  goBtn.onclick = async () => {
-    if (running) { if (job) window.desktop.dl('cancel', job); else running = false; return; }
+  goBtn.onclick = () => {
+    if (running) { linked.length = 0; if (job) window.desktop.dl('cancel', job); else running = false; return; }
+    start({ name, its: items });
+  };
+  // download these songs of the list (all of it, or what a link brought), into the folder of that name
+  const start = async ({ name: into, its }) => {
     running = true; early = []; goBtn.textContent = 'Stop'; say('');
     const err = e => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
     try {
       // 1. yt-dlp and ffmpeg (first time only)
       // (Navidrome/Plex/Jellyfin songs are copied from your server as they are: no tools needed for them)
-      if ((st.need.ytdlp || st.need.ffmpeg) && items.some(it => it.on && !it.nd && !it.px && !it.jf)) { say('Getting the download tools (once)...'); st = await window.desktop.dl('install'); showSet(); say(''); }
+      if ((st.need.ytdlp || st.need.ffmpeg) && its.some(it => it.on && !it.nd && !it.px && !it.jf)) { say('Getting the download tools (once)...'); st = await window.desktop.dl('install'); showSet(); say(''); }
       // 2. songs not from YouTube Music: looked up there first
-      for (const it of items) if (it.on && !it.id && !it.sc && !it.nd && !it.px && !it.jf && it.state !== 'nf') it.state = 'find';
+      for (const it of its) if (it.on && !it.id && !it.sc && !it.nd && !it.px && !it.jf && it.state !== 'nf') it.state = 'find';
       render();
       let next = 0;
       const look = async () => {
-        while (running && next < items.length) {
-          const it = items[next++]; if (it.state !== 'find') continue;
+        while (running && next < its.length) {
+          const it = its[next++]; if (it.state !== 'find') continue;
           try { const v = await idlFind({ title: it.title, artist: it.artist, album: it.album, dur: it.dur }); if (v.best) { it.id = v.best.videoId; it.state = ''; } else it.state = 'nf'; }
           catch { it.state = 'nf'; }
           renderRow(it);
@@ -417,7 +451,7 @@ async function downloadSongs(tracks, name = '') {
       };
       await Promise.all([look(), look()]);
       if (!running) { for (const it of items) if (it.state === 'find') it.state = ''; render(); return say('Stopped.'); }
-      go = items.filter(it => it.on && (it.id || it.sc || it.nd || it.px || it.jf) && it.state !== 'nf');
+      go = its.filter(it => it.on && (it.id || it.sc || it.nd || it.px || it.jf) && it.state !== 'nf');
       const goCov = go.filter(it => !it.nd && !it.px && !it.jf);   // (Navidrome/Plex/Jellyfin files have their cover in them)
       if (!go.length) throw new Error('none of the songs were found on YouTube Music');
       // 3. the covers (Download's Cover choice)
@@ -444,17 +478,39 @@ async function downloadSongs(tracks, name = '') {
       go.forEach(it => { it.state = 'queued'; it.err = ''; it.pct = 0; }); render();
       if (noSpotify) say("Spotify covers need Soranix's Spotify web session (Spotify sign-in): YouTube Music's pictures are used.");
       else if (notFound) say(`${notFound} not found on Spotify: YouTube Music's picture is used for ${notFound === 1 ? 'it' : 'those'}.`);
-      const r = await window.desktop.dl('start', { name, items: go.map(it => ({ id: it.id, sc: it.sc, nd: it.nd, px: it.px, jf: it.jf, title: it.title, artist: it.artist, album: it.album, dur: it.dur, n: it.i + 1,
+      const r = await window.desktop.dl('start', { name: into, items: go.map(it => ({ id: it.id, sc: it.sc, nd: it.nd, px: it.px, jf: it.jf, title: it.title, artist: it.artist, album: it.album, dur: it.dur, n: its.indexOf(it) + 1,
         cover: it.cover || idlCover(it.t), genre: it.genre, year: it.year, orig: !!it.t.scOriginal })),
-        list: items.map(it => ({ id: it.id, title: it.title, artist: it.artist, dur: it.dur })) });
+        // (the playlist file lists the whole window's songs, not only what a link added)
+        list: (into === name ? items : its).map(it => ({ id: it.id, title: it.title, artist: it.artist, dur: it.dur })) });
       job = r.job;
       for (const m of early.splice(0)) onDl(m);
     } catch (e) {
       running = false; job = 0; goBtn.textContent = 'Download';
       for (const it of items) if (['find', 'cover', 'queued'].includes(it.state)) it.state = '';
       render(); say(err(e), true);
+      if (linked.length) start(linked.shift());
     }
   };
+  // the link box: its songs join the list and download right away (after the running download, if any)
+  const linkBox = $('.idl-link', back);
+  if (linkBox) linkBox.onsubmit = async e => {
+    e.preventDefault();
+    const inp = $('[data-link]', back), add = $('[data-addlink]', back), text = inp.value.trim();
+    if (!text || add.disabled) return;
+    add.disabled = true; say('Reading the link...');
+    try {
+      const r = await idlYtLink(text), have = new Set(items.map(it => it.id).filter(Boolean));
+      const its = r.rows.filter(t => !have.has(t.id)).map((t, k) => itemOf(t, items.length + k));
+      if (!its.length) throw new Error('That is already in the list.');
+      items.push(...its); inp.value = ''; say(''); render();
+      list.scrollTop = list.scrollHeight;
+      // (an album or playlist goes into a folder with its name, like one from the library)
+      const batch = { name: r.title || name, its };
+      if (running) { linked.push(batch); say(`Added ${songs(its.length)}: next, after this download.`); } else start(batch);
+    } catch (e) { say(String(e?.message || e), true); }
+    add.disabled = false;
+  };
+  if (link) setTimeout(() => $('[data-link]', back)?.focus(), 50);
   $('[data-c]', back).onclick = () => w.close();
   // ticking and unticking songs (before Download is pressed)
   list.addEventListener('change', e => {
@@ -516,8 +572,8 @@ async function downloadScLink(url) {
   const scl = $('#mx-sclink'); if (scl) scl.onclick = () => downloadScLink();
   // Now Playing's Download button: the song playing now
   const np = $('#np-dl');
-  if (np) np.onclick = () => (S.track && S.track.type !== 'episode' ? downloadSongs([S.track]) : showMsg('PLAY A SONG FIRST', 1500));
-  if (dl) dl.onclick = () => { const l = mixById(MXV.sel); if (l?.songs.length) downloadSongs(l.songs.map(s => ({ ...s })), l.name); else showMsg('PICK A LIST WITH SONGS FIRST', 1500); };
+  if (np) np.onclick = () => (S.track && S.track.type !== 'episode' ? downloadSongs([S.track]) : downloadSongs([], '', true));
+  if (dl) dl.onclick = () => { const l = mixById(MXV.sel); if (l?.songs.length) downloadSongs(l.songs.map(s => ({ ...s })), l.name); else downloadSongs([], '', true); };
   const ico = $('#mx-dlico');   // the same, as the icon next to the list's name
   if (ico && dl) ico.onclick = () => dl.onclick();
 })();

@@ -86,6 +86,7 @@ function lfToRow(t) {
     track: t.track || 0,
     year: t.year || 0,
     path: t.path || '',
+    single: !!t.single,
     dir: t.dir || '',
     playable: t.playable !== false,
     hasLyrics: !!t.hasLyrics,
@@ -496,6 +497,16 @@ async function lfRemoveFolder(dir) {
   if (!await winConfirm(`Remove "${dir}" from My music?\n(Your files on disk are never deleted.)`, { title: 'REMOVE FOLDER', ok: 'Remove' })) return;
   const res = await window.desktop.lf('remove-folder', dir).catch(() => null);
   if (res) { lfApplyList(res); if (locOn()) { lfRenderTree(); lfOpenNode('lf:folders', false); } }
+}
+
+// songs added with Open file(s) or dropped one by one (a folder's songs go with their folder)
+const lfSingles = tracks => tracks.filter(t => svcOfRow(t) === 'lf' && LF_STATE.byId.get(String(t.id))?.single);
+async function lfRemoveFiles(tracks) {
+  const res = await window.desktop.lf('remove-files', tracks.map(t => String(t.id))).catch(() => null);
+  if (!res) return;
+  lfApplyList(res);
+  if (locOn()) { lfRenderTree(); if (LF_STATE.node?.startsWith('lf:')) lfOpenNode(LF_STATE.node, false); }
+  showMsg(`REMOVED ${songs(tracks.length).toUpperCase()} FROM MY MUSIC`, 2000);
 }
 
 async function lfSongInfo(t) {
