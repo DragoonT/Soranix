@@ -11,6 +11,7 @@ const { scanInBackground, stamp } = require('./local-scan');
 const http = require('http');
 const { spawn, execFile, execFileSync } = require('child_process');
 const fs = require('fs');
+const { pipeline } = require('stream');
 const path = require('path');
 
 const ROOT = __dirname;
@@ -2365,6 +2366,8 @@ app.whenReady().then(async () => {
   let lfStarted = false;
   const lfStart = () => { if (lfStarted) return; lfStarted = true; lfWatchSync(); };
 
+  // (a file that can't be opened ends its request, and a request the player drops closes its file)
+  const lfSend = (res, file, part) => pipeline(fs.createReadStream(file, part), res, () => {});
   lfServe = (req, res, rel) => {
     const m = /^(lf|lf-art)\/(\d+)$/.exec(rel);
     if (!m) return false;
@@ -2381,7 +2384,7 @@ app.whenReady().then(async () => {
         if (meta.folderCover) {
           const ext = path.extname(meta.folderCover).toLowerCase();
           res.writeHead(200, { 'Content-Type': ext === '.png' ? 'image/png' : 'image/jpeg', 'Cache-Control': 'max-age=3600' });
-          fs.createReadStream(meta.folderCover).pipe(res);
+          lfSend(res, meta.folderCover);
           return true;
         }
       } catch {}
@@ -2396,10 +2399,10 @@ app.whenReady().then(async () => {
       if (!r) { res.writeHead(416, { 'Content-Range': `bytes */${total}` }); res.end(); return true; }
       const [start, end] = r;
       res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${total}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Content-Type': mime, 'Cache-Control': 'no-store' });
-      fs.createReadStream(fp, { start, end }).pipe(res);
+      lfSend(res, fp, { start, end });
     } else {
       res.writeHead(200, { 'Content-Length': total, 'Accept-Ranges': 'bytes', 'Content-Type': mime, 'Cache-Control': 'no-store' });
-      fs.createReadStream(fp).pipe(res);
+      lfSend(res, fp);
     }
     return true;
   };

@@ -85,3 +85,41 @@ test('the local server answers only under its own name, not under a website that
     assert.equal((await get('/manifest.json', { Host: host }))[0], 403, host);
   }
 });
+
+/* a song (or its folder's cover) asked from the local server, with the streams that were opened for it */
+async function served(t, size = 10) {
+  const F = folder('F' + ++copies), mp3 = path.join(F, 'song.mp3'), jpg = path.join(F, 'cover.jpg');
+  fs.writeFileSync(mp3, Buffer.alloc(size)); fs.writeFileSync(jpg, 'picture');
+  const m = musicFolders(t, { folders: [F], files: [], cache: { [mp3]: { ...song('s'), id: 7 } } });
+  const opened = [], real = fs.createReadStream;
+  t.after(() => { fs.createReadStream = real; opened.forEach(s => s.destroy()); });
+  return { ...await localServer(t, m.serve), opened, open: f => { fs.createReadStream = (...a) => { const s = f(real, ...a); opened.push(s); return s; }; } };
+}
+
+test('a song or cover that cannot be opened ends that request, and is not an uncaught error', async t => {
+  const s = await served(t), errors = [];
+  s.open((real, _p, o) => real(path.join(dir, 'not there'), o));
+  const own = process.listeners('uncaughtException'); process.removeAllListeners('uncaughtException');
+  process.on('uncaughtException', e => errors.push(e.code));
+  try {
+    for (const [url, h] of [['/lf/7'], ['/lf/7', { Range: 'bytes=2-' }], ['/lf-art/7']]) await Promise.race([s.get(url, h).catch(() => {}), wait(400)]);
+  } finally { process.removeAllListeners('uncaughtException'); own.forEach(f => process.on('uncaughtException', f)); }
+  assert.equal(s.opened.length, 3); assert.deepEqual(errors, []);
+});
+
+test('a jump in a song (the player drops its request) closes the file', async t => {
+  const s = await served(t, 30e6);
+  s.open((real, ...a) => real(...a));
+  for (const headers of [{}, { Range: 'bytes=0-' }]) await new Promise(ok => {
+    const q = http.get({ host: '127.0.0.1', port: s.PORT, path: '/lf/7', headers }, r => r.once('data', () => { q.destroy(); ok(); })); q.on('error', () => {});
+  });
+  assert.equal(s.opened.length, 2);
+  assert.ok(await until(() => s.opened.every(x => x.closed), 1500), 'both files are closed');
+});
+
+test('songs and covers are still served whole, and in parts', async t => {
+  const s = await served(t);
+  assert.deepEqual(await s.get('/lf-art/7'), [200, 'picture']);
+  assert.equal((await s.get('/lf/7'))[1].length, 10);
+  const part = await s.get('/lf/7', { Range: 'bytes=2-4' }); assert.equal(part[0], 206); assert.equal(part[1].length, 3);
+});
