@@ -284,6 +284,14 @@ else clearPortableTmp();   // (only the first copy: another one still uses them)
 // a music link Soranix was started with (spotify: links, when Settings > Links sends them here)
 const linkArg = argv => (argv || []).find(a => /^spotify:/i.test(a) || /^https?:\/\/(open\.spotify\.com|music\.youtube\.com|(www\.)?soundcloud\.com)\//i.test(a)) || '';
 let startLink = linkArg(process.argv);
+// music files and folders it was started with ("Open with", the command line): open-files.js. Kept
+// until the page is there to ask for them; from then on they're sent to it
+const FILES = require('./open-files.js');
+let startFiles = FIRST_COPY ? FILES.filesIn(process.argv, process.cwd(), __dirname) : null, filesAsked = false;
+const openFiles = FILES.gather(f => {
+  if (filesAsked && win && !win.isDestroyed()) return win.webContents.send('open-files', f);
+  if (startFiles) startFiles.paths.push(...f.paths.filter(p => !startFiles.paths.includes(p))); else startFiles = f;
+});
 // the browser coming back from SoundCloud's sign-in page (soranix://soundcloud/callback): soundcloud-main.js
 // checks it. Never logged: it carries a one-time code
 let scBack = () => {};
@@ -362,10 +370,13 @@ function hideToTray() {
 // Soranix again (with nothing to say which link), so the link of the last notification plays
 let noteLink = null;
 const CMD = argv => (argv.map(a => /^--cmd=(toggle|next|prev)$/.exec(a)).find(Boolean) || [])[1];
-app.on('second-instance', (_e, argv) => {
+app.on('second-instance', (_e, argv, cwd) => {
   // Linux: Play / Pause, Next, Previous in the icon's right-click menu (electron-builder.yml)
   if (CMD(argv) && win && !win.isDestroyed()) return win.webContents.send('thumb-cmd', CMD(argv));
+  const files = FILES.filesIn(argv, cwd, __dirname);
+  if (files?.add) return openFiles(files);   // (added quietly: what you're doing stays in front)
   showPlayer();
+  if (files) return openFiles(files);
   if (backArg(argv)) { scBack(backArg(argv)); return; }
   if (!win || win.isDestroyed()) return;
   let l = linkArg(argv);
@@ -2010,6 +2021,7 @@ app.whenReady().then(async () => {
   // Download songs as audio files (yt-dlp + ffmpeg, fetched on first use): see downloads.js
   require('./downloads.js')({ ipcMain, app, shell, getWin: () => win });
   // the link Soranix was started with (asked for once, when the player is ready)
+  ipcMain.handle('start-files', () => { const f = startFiles; startFiles = null; filesAsked = true; return f; });
   ipcMain.handle('start-link', () => { const l = startLink; startLink = ''; return l; });
   // Settings > Links > Play copied links: a new music link copied in another app (Discord,
   // Telegram, a browser...) shows a Windows notification, and clicking it plays the link.
@@ -2065,6 +2077,8 @@ app.whenReady().then(async () => {
     page: () => (win && !win.isDestroyed() ? win.webContents : null),
     copy: text => require('electron').clipboard.writeText(text),
   });
+  // your own servers' certificates (Navidrome, Jellyfin): their own file
+  require('./server-trust').start(app, require('electron'));
   // Navidrome / Subsonic server: its own file
   require('./navidrome-main').register(ipcMain, app);
   // Plex Media Server: its own file

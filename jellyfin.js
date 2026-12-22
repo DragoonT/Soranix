@@ -73,7 +73,7 @@ async function jfConnect() {
   LS.set('jfLastUrl', url.trim()); LS.set('jfLastUser', user.trim());
   libStatus('Connecting to ' + url.trim() + '...');
   try {
-    const a = await jfApi('setLogin', url, user, pass);
+    const a = await ownServerLogin(jfApi, url, user, pass);
     JF.base = a.base || '';
     YT.signedIn = true; YT.account = a.handle || a.name;
     for (const k of await DB.keys()) if (k.startsWith('jf:')) await DB.del(k);   // (another server or user: nothing old shows)

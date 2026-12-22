@@ -105,6 +105,8 @@ contextBridge.exposeInMainWorld('desktop', {
   captureTarget: which => ipcRenderer.invoke('capture-target', which),
   onDl: cb => ipcRenderer.on('dl-event', (_e, m) => cb(m)),
   startLink: () => ipcRenderer.invoke('start-link'),
+  startFiles: () => ipcRenderer.invoke('start-files'),
+  onFiles: cb => ipcRenderer.on('open-files', (_e, f) => cb(f)),
   linkWatch: on => ipcRenderer.invoke('link-watch', !!on),
   linkNotify: (title, body, text) => ipcRenderer.invoke('link-notify', title, body, text),
   spotifyLinks: on => ipcRenderer.invoke('spotify-links', !!on),

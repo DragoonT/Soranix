@@ -167,10 +167,10 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin }) {
     const l = String(text).split('\n').map(x => x.trim()).filter(Boolean);
     return (l.filter(x => /^ERROR:/.test(x)).pop() || l.pop() || 'it failed').replace(/^ERROR:\s*(\[[^\]]+\]\s*)?([\w-]{11}:\s*)?/, '').slice(0, 300);
   };
-  async function getCover(url, dest) {
+  async function getCover(url, dest, own = false) {   // (own: from your own server)
     if (!/^https:\/\//i.test(String(url || ''))) return false;
     try {
-      const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(15000) });
+      const r = await (own ? require('./server-trust.js').serverFetch : fetch)(url, { headers: UA, signal: AbortSignal.timeout(15000) });
       if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) return false;
       const b = Buffer.from(await r.arrayBuffer());
       if (b.length < 500 || b.length > 15 * 1048576) return false;
@@ -192,7 +192,7 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin }) {
     const final = path.join(job.dir, file);
     if (fs.existsSync(final)) { job.files[i] = { file, it }; return say({ state: 'exists' }); }
     say({ state: 'downloading', pct: 0 });
-    const r = await fetch(f.url, { signal: AbortSignal.timeout(30 * 60000) }).catch(() => { throw new Error('could not reach your server'); });
+    const r = await require('./server-trust.js').serverFetch(f.url, { signal: AbortSignal.timeout(30 * 60000) }).catch(() => { throw new Error('could not reach your server'); });
     if (!r.ok || !r.body) throw new Error(`your server answered ${r.status}`);
     const total = Number(r.headers.get('content-length')) || f.size || 0;
     fs.mkdirSync(job.dir, { recursive: true });
@@ -260,7 +260,7 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin }) {
       fs.mkdirSync(job.dir, { recursive: true });
       say({ state: 'tagging' });
       const cover = path.join(work, 'cover.img');
-      const hasCover = await getCover(it.cover, cover)
+      const hasCover = await getCover(it.cover, cover, !!(it.nd || it.jf))
         || (await getCover(`https://i.ytimg.com/vi/${it.id}/maxresdefault.jpg`, cover) || await getCover(`https://i.ytimg.com/vi/${it.id}/hqdefault.jpg`, cover));
       const year = it.year || String(info.upload_date || '').slice(0, 4);
       const meta = [['title', it.title], ['artist', it.artist], ['album_artist', it.albumArtist || it.artist], ['album', it.album || job.name || ''],

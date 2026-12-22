@@ -61,7 +61,22 @@ dmg:
 linux:
   icon: icons/icon-512.png
   category: AudioVideo
-  mimeTypes: [x-scheme-handler/soranix]
+  # (audio: "Open with" in the file manager. It never makes itself the default player)
+  mimeTypes:
+    - x-scheme-handler/soranix
+    - audio/mpeg
+    - audio/mp4
+    - audio/x-m4a
+    - audio/aac
+    - audio/flac
+    - audio/x-flac
+    - audio/ogg
+    - audio/x-vorbis+ogg
+    - audio/opus
+    - audio/x-opus+ogg
+    - audio/wav
+    - audio/x-wav
+    - audio/webm
   executableName: soranix
   # the see-through, click-through windows need X11 (XWayland on Wayland desktops)
   executableArgs: ["--ozone-platform=x11"]

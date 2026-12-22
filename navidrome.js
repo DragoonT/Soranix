@@ -65,6 +65,19 @@ function ndLink(r) {
 
 // connect: the server's address, your user name and password (the password only makes the login
 // token and isn't kept)
+/* log in to your own server (Navidrome, Jellyfin). A certificate no known authority signed: shown
+   first, and only your yes lets it through (server-trust.js) */
+async function ownServerLogin(api, url, user, pass) {
+  let a = await api('setLogin', url, user, pass);
+  if (!a?.cert) return a;
+  const c = a.cert;
+  const yes = await winConfirm(`Soranix can't confirm that this is really your server: no known authority signed its certificate. That's normal for a server at home with its own certificate.\n\nServer: ${c.host}\nCertificate for: ${c.subject}\nSigned by: ${c.issuer}\nSHA-256: ${c.fingerprint}\n\nTrust it only if this is your own server. Your yes counts for this server and this certificate only, until you log out.`,
+    { title: 'UNKNOWN CERTIFICATE', ok: 'Trust this server', wide: true, danger: true });
+  if (!yes) throw new Error('the certificate was not trusted');
+  a = await api('setLogin', url, user, pass, c.fingerprint);
+  if (a?.cert) throw new Error('the server sent another certificate');
+  return a;
+}
 async function ndConnect() {
   const r = await winDialog({ title: 'CONNECT TO NAVIDROME', wide: true, ok: 'Connect',
     message: 'Your Navidrome server (any Subsonic server works too).\n\nThe address is the one you open Navidrome with in your browser, for example http://192.168.1.10:4533 or https://music.example.com.\n\nYour password makes a login token and is not saved.',
@@ -77,7 +90,7 @@ async function ndConnect() {
   LS.set('ndLastUrl', url.trim()); LS.set('ndLastUser', user.trim());
   libStatus('Connecting to ' + url.trim() + '...');
   try {
-    const a = await ndApi('setLogin', url, user, pass);
+    const a = await ownServerLogin(ndApi, url, user, pass);
     ND.base = a.base || '';
     YT.signedIn = true; YT.account = a.handle || a.name;
     for (const k of await DB.keys()) if (k.startsWith('nd:')) await DB.del(k);   // (another server or user: nothing old shows)

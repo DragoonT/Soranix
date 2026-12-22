@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { safeStorage } = require('electron');
+const TRUST = require('./server-trust.js');
 
 const CLIENT = 'Soranix', TICKS = 10000;   // (Jellyfin times are in 100 ns ticks: ms * 10000)
 let fileFor = async () => { throw new Error('Jellyfin is not connected'); };   // (set by register)
@@ -58,10 +59,10 @@ function register(ipcMain, app) {
     const s = query(params);
     let r;
     try {
-      r = await fetch(`${l.base}${p}${s.size ? '?' + s : ''}`, { method,
+      r = await TRUST.serverFetch(`${l.base}${p}${s.size ? '?' + s : ''}`, { method,
         headers: { Authorization: authHeader(l.deviceId, l.token), ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
-    } catch { throw new Error(`Could not reach the server at ${l.base}.`); }
+    } catch (e) { if (e.certificate) throw e; throw new Error(`Could not reach the server at ${l.base}.`); }
     if (r.status === 401) throw new Error(l.token ? 'Your Jellyfin login is no longer valid: connect again.' : 'Wrong user name or password.');
     if (r.status === 403) throw new Error('Your Jellyfin user is not allowed to do this.');
     if (r.status === 404) throw new Error('The server could not find this.');
@@ -119,9 +120,11 @@ function register(ipcMain, app) {
     // the server address for links to its own web page
     async base() { return load()?.base || ''; },
     // connect: checked with the server right away; nothing is kept if it says no
-    async setLogin(url, user, pass) {
+    // (yes: the fingerprint of the server's own certificate you said yes to)
+    async setLogin(url, user, pass, yes) {
       const base = cleanBase(url), u = String(user || '').trim(), p = String(pass || '');
       if (!u) throw new Error('give the user name');
+      const cert = await TRUST.look(base, String(yes || '')); if (cert) return { cert };
       const deviceId = load()?.deviceId || crypto.randomBytes(16).toString('hex');
       const pre = { base, deviceId, token: '' };
       let info;
@@ -132,7 +135,7 @@ function register(ipcMain, app) {
       save({ base, deviceId, user: j.User.Name || u, userId: j.User.Id, token: j.AccessToken, serverVersion: info.Version || '' });
       return { name: j.User.Name || u, handle: (j.User.Name || u) + '@' + new URL(base).host, base };
     },
-    async logout() { const l = load(); if (l) await call('POST', '/Sessions/Logout').catch(() => {}); forget(); return true; },
+    async logout() { const l = load(); if (l) { await call('POST', '/Sessions/Logout').catch(() => {}); TRUST.forget(l.base); } forget(); return true; },
     async account() { const l = load(); return l ? { name: l.user, handle: l.user + '@' + new URL(l.base).host, base: l.base } : null; },
     async ping() { await get(`/Users/${load()?.userId}`); return true; },
 

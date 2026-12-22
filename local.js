@@ -528,6 +528,42 @@ async function lfSongInfo(t) {
   if (open && window.desktop?.lf) window.desktop.lf('show-in-folder', meta.id);
 }
 
+/* Files from outside: Soranix started with them, or "Open with" while it runs (open-files.js) */
+const FILES_IN = { play: null, asked: false };
+async function filesAdded(paths) {
+  const res = await window.desktop.lf('add-paths', paths).catch(() => null);
+  if (!res?.added?.length) { showMsg('NO MUSIC FOUND THERE', 2500); return []; }
+  lfApplyList(res);
+  if (locOn()) { lfRenderTree(); lfOpenNode('lf:all', false); }
+  return res.added.map(lfToRow);
+}
+function filesToPl(rows) {   // (into the playlist window, or Up Next when that's what it shows)
+  if (plUp() && locOn()) plAdd(rows, false); else { S.pl.push(...rows); renderPL(); }
+  showMsg(`ADDED ${rows.length} LOCAL SONG${rows.length === 1 ? '' : 'S'} TO PLAYLIST`, 2200);
+}
+// asked before Choose your music: true when there's something to play
+async function filesAtStart() {
+  const kept = LS.get('filesResume'); LS.del('filesResume');
+  const f = (kept && Date.now() - kept.at < 60000 ? kept : null) || await window.desktop?.startFiles?.().catch(() => null);
+  FILES_IN.asked = true;
+  if (!f?.paths?.length) return false;
+  if (f.add) { filesAdded(f.paths).then(r => r.length && filesToPl(r)); return false; }
+  FILES_IN.play = f.paths;
+  return true;
+}
+window.desktop?.onFiles?.(async f => {
+  if (f.add) { const rows = await filesAdded(f.paths); if (rows.length) filesToPl(rows); return; }
+  // another service, or none chosen yet: the Local player starts with them
+  if (!locOn() || !FILES_IN.asked) {
+    LS.set('filesResume', { paths: f.paths, at: Date.now() });
+    if (!FILES_IN.asked || !S.player) { LS.set('serviceNow', 'lf'); return location.reload(); }
+    showMsg('PLAYING YOUR FILES - SWITCHING TO LOCAL PLAYER...', 3000);
+    return switchService('lf');
+  }
+  const rows = await filesAdded(f.paths);
+  if (rows.length) playList(rows, 0);
+});
+
 async function lfStart() {
   YT.on = true; YT.svc = 'lf'; YT.ready = true; YT.signedIn = true;
   QU.items = LS.get(W().queue, []);
@@ -542,6 +578,7 @@ async function lfStart() {
   await lfRefresh(false);
   switchDone('Local player');
   mixResume();
+  if (FILES_IN.play) { const rows = await filesAdded(FILES_IN.play); FILES_IN.play = null; if (rows.length) playList(rows, 0); }
 }
 
 /* ------------------------------------------------------------------ Drag & drop audio files/folders */

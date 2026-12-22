@@ -239,6 +239,8 @@ function pickServices() {
 async function chooseService() {
   if (!window.desktop?.ytm) return 'spotify';       // browser copy: Spotify only
   // just switched with the logo or Settings: no need to ask again
+  // started with music files: they play, in the Local player
+  if (await filesAtStart()) { LS.del('serviceNow'); return 'lf'; }
   const now = LS.get('serviceNow', '');
   if (now) { LS.del('serviceNow'); return now; }
   if (LS.get('svcPicked', '') !== svcAllKeys()) await pickServices();
