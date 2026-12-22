@@ -7056,7 +7056,7 @@ async function filterView(q) {
     const hay = norm(`${r.name} ${r.artist} ${r.album}`);
     return words.every(w => hay.includes(w));
   });
-  L.sel.clear();
+  L.sel.clear(); L.anchor = -1;
   renderView();
   if (kept.unused.length) libStatus(SEARCHCMD.NOTE);
   if (q && !v.rows.length) {
