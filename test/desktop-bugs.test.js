@@ -45,3 +45,12 @@ test('a folder removed while the folders are read: its songs are not in the answ
   await until(() => m.scans.length > 1); m.scans[1].done([[a, null], [alone, null]]);
   assert.deepEqual((await removed).tracks.map(x => x.title), ['a', 'alone']);
 });
+
+test('a folder added or removed is saved before the folders are read (Soranix may be closed meanwhile)', async t => {
+  const A = folder('A'), B = folder('B'), C = folder('C');
+  const m = musicFolders(t, { folders: [A, B], files: [] });
+  m.call('remove-folder', B);
+  assert.ok(await until(() => m.saved().folders.length === 1, 1500), 'removed'); assert.deepEqual(m.saved().folders, [A]);
+  m.call('add-paths', [C]);
+  assert.ok(await until(() => m.saved().folders.length === 2, 1500), 'added'); assert.deepEqual(m.saved().folders, [A, C]);
+});
