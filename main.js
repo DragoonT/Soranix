@@ -73,7 +73,7 @@ const TYPES = {
   '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp', '.ttf': 'font/ttf',
 };
 // only the app's own files are served (never node_modules or anything else in the folder)
-const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'viz-more.js', 'list-sort.js', 'settings-win.js', 'search-commands.js', 'ytm.js', 'spf.js', 'local.js', 'chat.js', 'navidrome.js', 'plex.js', 'jellyfin.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'services.js', 'remote.js', 'api.js']);
+const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'viz-more.js', 'list-sort.js', 'skin-windows.js', 'settings-win.js', 'search-commands.js', 'ytm.js', 'spf.js', 'local.js', 'chat.js', 'navidrome.js', 'plex.js', 'jellyfin.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'services.js', 'remote.js', 'api.js']);
 const isPublic = rel => PUBLIC.has(rel) || /^icons\/[\w.-]+\.(png|ico|webp)$/.test(rel) || /^vendor\/[\w.-]+\.(js|ttf)$/.test(rel) || /^locales\/[a-z]{2,3}(?:-[a-z0-9]{2,8})*\.json$/i.test(rel);
 // where updates come from (GitHub releases of this repository, nothing else)
 const REPO = 'mixooo/Soranix';
@@ -1049,7 +1049,7 @@ app.whenReady().then(async () => {
   });
   const YTM_URL = 'https://music.youtube.com/';
   const YTM_BRIDGE = fs.readFileSync(path.join(ROOT, 'ytm-bridge.js'), 'utf8');
-  const YTM_CALLS = new Set(['hello', 'state', 'play', 'pause', 'seek', 'vol', 'next', 'prev', 'load', 'search', 'liked', 'playlists', 'playlist', 'frame', 'videoFor', 'songFor', 'account', 'find', 'findPage', 'album', 'artist', 'home', 'shelfMore', 'history', 'cue', 'like', 'unlike', 'addToPlaylist', 'song', 'page']);
+  const YTM_CALLS = new Set(['hello', 'state', 'play', 'pause', 'seek', 'vol', 'next', 'prev', 'load', 'hold', 'search', 'liked', 'playlists', 'playlist', 'frame', 'videoFor', 'songFor', 'account', 'find', 'findPage', 'album', 'artist', 'home', 'shelfMore', 'history', 'cue', 'like', 'unlike', 'addToPlaylist', 'song', 'page']);
   function ytmWindow() {
     if (ytm && !ytm.isDestroyed()) return ytm;
     const ses = session.fromPartition('persist:ytm');

@@ -22,7 +22,8 @@ function settingsGroups() {
     ...(YT.on && typeof chatThemeItems === 'function' ? [{ label: 'Comments theme', sub: chatThemeItems }] : []),
     { label: 'Visualizer window', check: isShown('vz'), fn: () => toggleVizWin() },
     { label: 'Visualizer look', sub: vzLookItems },
-    { label: 'New look with every song', check: VZ.auto, fn: vzToggleAuto });
+    { label: 'New look with every song', check: VZ.auto, fn: vzToggleAuto },
+    { label: "The skin's colours", check: vzSkinOn(), disabled: !SKIN.on, fn: vzToggleSkin });
   return SET_GROUPS.map(([k]) => [k, by[k]]);
 }
 function toggleSettingsWin(on = !isShown('set')) {

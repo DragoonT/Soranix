@@ -1,0 +1,334 @@
+/* ---------- Skins on Soranix's own windows ----------
+   Winamp's extra windows (its media library, for one) drew their buttons, scrollbars and title letters from
+   genex.bmp and gen.bmp. Soranix's library, Settings, Now Playing, lists, dialogs... use the same pictures here.
+   A skin without them gets ones drawn in its own colours, so every skin dresses every window.
+   Loaded before skin.js, which calls skinWinPieces (the pictures), skinWinColors (colours that can be read on
+   them) and skinTitles (the title letters), and adds SKIN_WIN_CSS after its own styles. */
+
+/* genex.bmp's layout (Winamp 5's own): a button 47 x 15, up and pressed; the scroll arrows 14 x 14, up and pressed;
+   the scroll thumbs, 14 x 28 (vertical) and 28 x 14 (horizontal), up and pressed */
+const SKIN_GX = {
+  btn: [0, 0, 47, 15], btnD: [0, 15, 47, 15],
+  arU: [0, 31, 14, 14], arD: [14, 31, 14, 14], arL: [0, 45, 14, 14], arR: [14, 45, 14, 14],
+  arUd: [28, 31, 14, 14], arDd: [42, 31, 14, 14], arLd: [28, 45, 14, 14], arRd: [42, 45, 14, 14],
+  thV: [56, 31, 14, 28], thVd: [70, 31, 14, 28], thH: [84, 31, 28, 14], thHd: [84, 45, 28, 14],
+};
+
+const skinRgb = c => /^#[0-9a-f]{6}/i.test(c) ? [1, 3, 5].map(k => parseInt(c.slice(k, k + 2), 16)) : (String(c).match(/\d+/g) || [0, 0, 0]).slice(0, 3).map(Number);
+const skinMix = (a, b, t) => { const x = skinRgb(a), y = skinRgb(b); return `rgb(${x.map((v, i) => Math.round(v + (y[i] - v) * t)).join(',')})`; };
+// the first of these colours that can be read on bg (its contrast at least min); if none can, white or black, whichever reads better
+function skinReadable(bg, min, ...want) {
+  const c = want.find(x => x && skinContrast(x, bg) >= min);
+  return c || (skinContrast('#ffffff', bg) >= skinContrast('#000000', bg) ? '#ffffff' : '#000000');
+}
+// a colour, lighter or darker until it can be read on bg
+function skinToned(c, bg, min) {
+  const to = skinContrast('#ffffff', bg) >= skinContrast('#000000', bg) ? '#ffffff' : '#000000';
+  let o = c; for (let i = 1; i <= 10 && skinContrast(o, bg) < min; i++) o = skinMix(c, to, i / 10);
+  return o;
+}
+// the services' colours in mixed lists (style.css), kept, but made readable on the skin's lists
+const SKIN_SVC = { sp: '#2fd52f', yt: '#ff3b3b', sc: '#ff9f27', lf: '#4cc9f0', nd: '#b07cff', px: '#e5a00d', jf: '#00a4dc', rb: '#2ee6a8', pd: '#4f7bff', ti: '#14d8cc' };
+// the colours the windows need besides the skin's own: text that can be read on each background (a skin's colours were
+// meant for places Soranix doesn't always have), and the light and dark edges of a raised or sunken box
+function skinWinColors(col, face) {
+  const o = {};
+  o.itemFg = skinReadable(col.itemBg, 3, col.itemFg, col.plNormal, col.winText);
+  o.winText = skinReadable(col.winBg, 3.5, col.winText, col.itemFg, col.btnText);
+  o.winDim = skinReadable(col.winBg, 3, skinMix(o.winText, col.winBg, .3), o.winText);
+  o.itemDim = skinReadable(col.itemBg, 3, skinMix(o.itemFg, col.itemBg, .35), o.itemFg);
+  // (a selection the colour of the list itself can't be seen: the text's colour, thinned)
+  o.selBg = skinContrast(col.selBg, col.itemBg) >= 1.15 ? col.selBg : skinMix(col.itemBg, o.itemFg, .3);
+  o.selText = skinReadable(o.selBg, 3.5, o.itemFg, col.plCurrent, col.winText);
+  o.headText = skinReadable(col.headBg, 3.5, col.headText, o.itemFg, o.winText);
+  // the song playing now: the playlist's colour for it, if it stands apart from the others in this list
+  o.curText = [col.plCurrent, col.text, o.winText].find(c => c && skinContrast(c, col.itemBg) >= 4 && skinRgb(c).some((v, i) => Math.abs(v - skinRgb(o.itemFg)[i]) > 40)) || o.itemFg;
+  o.lcdBg = col.plBg;
+  o.lcdText = skinReadable(col.plBg, 3.5, col.plNormal, col.text, col.plCurrent);
+  o.lcdDim = skinReadable(col.plBg, 3, skinMix(o.lcdText, col.plBg, .35), o.lcdText);
+  o.lcdOn = skinReadable(col.plBg, 4, col.plCurrent, o.lcdText);
+  o.btnText = skinReadable(face.btn, 4, col.btnText, col.headText, o.winText);
+  o.btnDText = skinReadable(face.btnD, 4, o.btnText, col.btnText);
+  o.btnOnText = skinReadable(face.btnOn, 4.5, col.plCurrent, col.itemFg, o.btnText);
+  o.btnBad = skinToned('#c02020', face.btn, 4);
+  o.edgeLight = skinMix(col.winBg, '#ffffff', .28); o.edgeDark = skinMix(col.winBg, '#000000', .55);
+  o.headLight = skinMix(col.headBg, '#ffffff', .3); o.headDark = skinMix(col.headBg, '#000000', .5);
+  for (const [k, c] of Object.entries(SKIN_SVC)) { o['svc_' + k] = skinToned(c, col.itemBg, 3.5); o['svcp_' + k] = skinToned(c, col.plBg, 3.5); }
+  return o;
+}
+
+function skinCanvas(w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingEnabled = false; return [c, g];
+}
+// a box as Winamp draws one: a dark outline, light and dark edges inside it (turned round when pressed)
+function skinBox(w, h, face, down, draw) {
+  const [c, g] = skinCanvas(w, h), light = skinMix(face, '#ffffff', .45), dark = skinMix(face, '#000000', .45);
+  g.fillStyle = skinMix(face, '#000000', .8); g.fillRect(0, 0, w, h);
+  g.fillStyle = down ? skinMix(face, '#000000', .25) : face; g.fillRect(1, 1, w - 2, h - 2);
+  g.fillStyle = down ? dark : light; g.fillRect(1, 1, w - 2, 1); g.fillRect(1, 1, 1, h - 2);
+  g.fillStyle = down ? light : dark; g.fillRect(1, h - 2, w - 2, 1); g.fillRect(w - 2, 1, 1, h - 2);
+  if (draw) { g.fillStyle = skinReadable(face, 4, dark); draw(g); }
+  return c;
+}
+const SKIN_ARROWS = { arU: g => [0, 1, 2, 3].forEach(i => g.fillRect(6 - i, 5 + i, 2 + i * 2, 1)), arD: g => [0, 1, 2, 3].forEach(i => g.fillRect(6 - i, 8 - i, 2 + i * 2, 1)),
+  arL: g => [0, 1, 2, 3].forEach(i => g.fillRect(5 + i, 6 - i, 1, 2 + i * 2)), arR: g => [0, 1, 2, 3].forEach(i => g.fillRect(8 - i, 6 - i, 1, 2 + i * 2)) };
+// the average colour of a picture's middle
+function skinFace(c) {
+  const [, g] = skinCanvas(1, 1); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+  const [t, h] = skinCanvas(c.width, c.height); h.drawImage(c, 0, 0);
+  const d = h.getImageData(4, 3, t.width - 8, t.height - 6).data, s = [0, 0, 0];
+  for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) s[k] += d[i + k];
+  return `rgb(${s.map(v => Math.round(v / (d.length / 4))).join(',')})`;
+}
+/* the buttons, scrollbars and arrows: from genex.bmp, or drawn. Returns { cut (as in skin.js), face (the buttons' colours) } */
+function skinWinPieces(img, col) {
+  const gx = img.genex, has = gx && gx.width >= 112 && gx.height >= 59, pic = {};
+  if (has) for (const [k, [x, y, w, h]] of Object.entries(SKIN_GX)) { const [c, g] = skinCanvas(w, h); g.drawImage(gx, x, y, w, h, 0, 0, w, h); pic[k] = c; }
+  else {
+    // the commonest colour of the playlist's bottom bar: the skin's metal (a black one gets lighter, or the edges can't be seen)
+    const n = skinColors(img.pledit, 179, 4, 25, 30)[0] || skinColors(img.main, 16, 74, 220, 30)[0];
+    let face = n ? `rgb(${n[0]})` : col.headBg; if (skinRgb(face).every(v => v < 45)) face = skinMix(face, '#ffffff', .2);
+    const grip = (x, y, dx, dy, w, h) => g => { for (let i = 0; i < 3; i++) g.fillRect(x + dx * i, y + dy * i, w, h); };
+    for (const [k, [, , w, h]] of Object.entries(SKIN_GX)) {
+      const down = /D$|d$/.test(k) && k !== 'arD', base = k.replace(/d$/, '');
+      pic[k] = skinBox(w, h, face, down, SKIN_ARROWS[base] || (base === 'thV' ? grip(4, 11, 0, 3, 6, 1) : base === 'thH' ? grip(11, 4, 3, 0, 1, 6) : null));
+    }
+  }
+  // the button that is on (the tab you're on, the main button of a dialog): the pressed one, in the selection's colour
+  const on = skinCanvas(47, 15), sel = col.selBg || col.plSel; on[1].drawImage(pic.btnD, 0, 0);
+  on[1].globalCompositeOperation = 'color'; on[1].fillStyle = sel; on[1].fillRect(2, 2, 43, 11);
+  on[1].globalCompositeOperation = 'source-over'; on[1].globalAlpha = .55; on[1].fillRect(2, 2, 43, 11); on[1].globalAlpha = 1;
+  pic.btnOn = on[0];
+  if (skinContrast(skinFace(pic.btnOn), skinFace(pic.btn)) < 1.35) {   // too close to the others
+    on[1].globalAlpha = .45; on[1].fillStyle = skinContrast('#000000', skinFace(pic.btn)) > 4 ? '#000' : '#fff'; on[1].fillRect(2, 2, 43, 11); on[1].globalAlpha = 1;
+  }
+  // a thumb is as long as its list needs: its two ends, its grip in the middle, and a row of it repeated between them
+  const part = (k, x, y, w, h) => { const [c, g] = skinCanvas(w, h); g.drawImage(pic[k], x, y, w, h, 0, 0, w, h); return c; };
+  for (const [k, u] of [['thV', ''], ['thVd', 'd']]) Object.assign(pic, { ['tvA' + u]: part(k, 0, 0, 14, 4), ['tvM' + u]: part(k, 0, 6, 14, 16), ['tvR' + u]: part(k, 0, 5, 14, 1), ['tvZ' + u]: part(k, 0, 24, 14, 4) });
+  for (const [k, u] of [['thH', ''], ['thHd', 'd']]) Object.assign(pic, { ['thA' + u]: part(k, 0, 0, 4, 14), ['thM' + u]: part(k, 6, 0, 16, 14), ['thR' + u]: part(k, 5, 0, 1, 14), ['thZ' + u]: part(k, 24, 0, 4, 14) });
+  const cut = {}; for (const [k, c] of Object.entries(pic)) cut['w_' + k] = c.toDataURL();
+  return { cut, face: { btn: skinFace(pic.btn), btnD: skinFace(pic.btnD), btnOn: skinFace(pic.btnOn) } };
+}
+
+/* gen.bmp's letters, A to Z: row 88 for the window in front, row 96 for the others, 7 rows tall, each as wide as it is, with a column in
+   the background's colour (the row's first pixel) between two. at(x, y) gives a pixel as a number; returns [[x, width], ...] or null */
+function skinLetters(at, width, y) {
+  const sep = at(0, y), out = []; let x = 1;
+  for (let i = 0; i < 26; i++) {
+    const from = x; while (x < width && at(x, y) !== sep) x++;
+    if (x === from || x - from > 14) return null;   // (no letters here, or not Winamp's)
+    out.push([from, x - from]); x++;
+  }
+  return out;
+}
+function skinReadLetters(bm) {
+  if (!bm || bm.height < 103) return null;
+  const [, g] = skinCanvas(bm.width, bm.height); g.drawImage(bm, 0, 0);
+  const d = new Uint32Array(g.getImageData(0, 0, bm.width, bm.height).data.buffer), at = (x, y) => d[y * bm.width + x];
+  const on = skinLetters(at, bm.width, 88), off = skinLetters(at, bm.width, 96);
+  if (!on || !off) return null;
+  // Z has nothing after it to end it: the plain columns after it aren't part of it
+  const plain = (x, y) => { for (let r = 1; r < 7; r++) if (at(x, y + r) !== at(x, y)) return false; return true; };
+  for (const [z, y] of [[on[25], 88], [off[25], 96]]) while (z[1] > 4 && plain(z[0] + z[1] - 1, y) && plain(z[0] + z[1] - 2, y)) z[1]--;
+  // what is behind the letters, row by row (a space is made of it): the last column of L above its foot, and of F below its arms.
+  // A sheet whose cells are empty has no letters
+  const rgb = v => `rgb(${v & 255},${v >> 8 & 255},${v >> 16 & 255})`;
+  const back = (rows, y) => [0, 1, 2, 3, 4, 5, 6].map(r => { const [x, w] = rows[r < 5 ? 11 : 5]; return at(x + w - 1, y + r); });
+  const bOn = back(on, 88), bOff = back(off, 96);
+  const drawn = on.filter(([x, w]) => { for (let r = 0; r < 7; r++) for (let i = 0; i < w; i++) if (skinContrast(rgb(at(x + i, 88 + r)), rgb(bOn[r])) >= 1.8) return true; return false; }).length;
+  return drawn >= 24 ? { on, off, bOn: bOn.map(rgb), bOff: bOff.map(rgb) } : null;
+}
+const SKIN_TITLED = '.win.lib > .title .tname,.win.dlg > .title .tname,#w-eq .title .tname,#w-qu .title .tname,#w-vz .title .tname';
+let skinTitleWatch = null;
+// the windows' titles in the skin's own letters; one with anything but A to Z (other alphabets, numbers) keeps the page's
+function skinTitle(el) {
+  const L = SKIN.letters, st = el.style, text = ((el.closest('.dlg') ? el.textContent : el.dataset.txt) || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+  const ok = !!L && /^[A-Z ]+$/.test(text); el.classList.toggle('sk-ltr', ok);
+  if (!ok) { for (const p of ['--sk-tw', '--sk-t1', '--sk-t0']) st.removeProperty(p); return; }
+  const make = (rows, y, back) => {
+    let w = 0; const at = [...text].map(ch => { const r = ch === ' ' ? null : rows[ch.charCodeAt(0) - 65], x = w; w += r ? r[1] : 5; return [r, x]; });
+    const [c, g] = skinCanvas(w, 7); back.forEach((b, i) => { g.fillStyle = b; g.fillRect(0, i, w, 1); });
+    for (const [r, x] of at) if (r) g.drawImage(SKIN.img.gen, r[0], y, r[1], 7, x, 0, r[1], 7);
+    return [c.toDataURL(), w];
+  };
+  const [on, w] = make(L.on, 88, L.bOn), [off] = make(L.off, 96, L.bOff);
+  st.setProperty('--sk-tw', w + 'px'); st.setProperty('--sk-t1', `url(${on})`); st.setProperty('--sk-t0', `url(${off})`);
+}
+function skinTitles() {
+  skinTitleWatch?.disconnect(); skinTitleWatch = null;
+  SKIN.letters = SKIN.on ? skinReadLetters(SKIN.img.gen) : null;
+  const all = $$(SKIN_TITLED); all.forEach(skinTitle);
+  if (!SKIN.on) return;
+  // (an artist's name, another language; and dialogs, made when they open)
+  const look = el => { skinTitle(el); skinTitleWatch.observe(el, el.closest('.dlg') ? { childList: true, characterData: true, subtree: true } : { attributes: true, attributeFilter: ['data-txt'] }); };
+  skinTitleWatch = new MutationObserver(m => {
+    const again = new Set();
+    for (const x of m) {
+      const own = (x.target.nodeType === 3 ? x.target.parentElement : x.target)?.closest?.('.tname');
+      if (own) again.add(own);
+      else for (const n of x.addedNodes) if (n.querySelectorAll) for (const w of n.querySelectorAll('.win.dlg')) {
+        w.querySelectorAll(':scope > .title .tname').forEach(look);
+        // (centred, it can start at half a pixel, and the frame's repeated pieces then show a seam)
+        const r = w.getBoundingClientRect(), dx = Math.round(r.x) - r.x, dy = Math.round(r.y) - r.y; if (dx || dy) w.style.translate = `${dx}px ${dy}px`;
+      }
+    }
+    again.forEach(skinTitle);
+  });
+  all.forEach(look);
+  for (const el of [document.body, $('#desktop')]) if (el) skinTitleWatch.observe(el, { childList: true });
+}
+
+/* the visualizer's looks in the skin's own colours (viscolor.txt: 2 to 17, the bars from top to bottom): each look keeps its light and
+   shade. The looks already drawn in the skin's colours, and a skin without viscolor.txt, stay as they are. */
+const vzSkinOn = () => LS.get('vzSkin', true);
+let vzSkinGrad = null;
+function vzSkinTint(c, W, H) {
+  if (!SKIN.on || !vzSkinOn() || !(SKIN.vis?.length >= 24)) return;
+  const key = SKIN.name + W + 'x' + H;
+  if (vzSkinGrad?.key !== key || vzSkinGrad.c !== c) {
+    const g = c.createLinearGradient(0, 0, 0, H); for (let i = 2; i <= 17; i++) g.addColorStop((i - 2) / 15, SKIN.vis[i]);
+    vzSkinGrad = { key, c, g };
+  }
+  c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.shadowBlur = 0; c.globalCompositeOperation = 'color'; c.fillStyle = vzSkinGrad.g; c.fillRect(0, 0, W, H); c.restore();
+}
+
+/* ---- the styles. S: "body.skinned" said three times, so these come before the page's own and the service's colours */
+const SKIN_WIN_CSS = (() => {
+  const S = 'body.skinned.skinned.skinned', W = `${S} :is(.win.lib,.win.dlg)`, C = `${S} .classic:is(#w-eq,#w-qu,#w-vz)`;
+  const v = n => `var(--sk-c-${n})`, p = n => `var(--sc-w_${n})`;
+  const mix = (a, n, b) => `color-mix(in srgb,${v(a)} ${n}%,${b})`;
+  const bar = (s, w) => `
+${s}::-webkit-scrollbar{width:${w}px;height:${w}px;background:${v('scrollBg')}}
+${s}::-webkit-scrollbar-track,${s}::-webkit-scrollbar-track:horizontal{background:${v('scrollBg')};border:none;box-shadow:inset 1px 1px 0 ${v('edgeDark')}}
+${s}::-webkit-scrollbar-corner{background:${v('winBg')}}
+${s}::-webkit-scrollbar-thumb{border:none;border-radius:0;min-height:28px;min-width:28px;image-rendering:pixelated;background:${p('tvA')} top/${w}px 4px no-repeat,${p('tvZ')} bottom/${w}px 4px no-repeat,${p('tvM')} center/${w}px 16px no-repeat,${p('tvR')} top/${w}px 1px repeat-y}
+${s}::-webkit-scrollbar-thumb:active{background:${p('tvAd')} top/${w}px 4px no-repeat,${p('tvZd')} bottom/${w}px 4px no-repeat,${p('tvMd')} center/${w}px 16px no-repeat,${p('tvRd')} top/${w}px 1px repeat-y}
+${s}::-webkit-scrollbar-thumb:horizontal{background:${p('thA')} left/4px ${w}px no-repeat,${p('thZ')} right/4px ${w}px no-repeat,${p('thM')} center/16px ${w}px no-repeat,${p('thR')} left/1px ${w}px repeat-x}
+${s}::-webkit-scrollbar-thumb:horizontal:active{background:${p('thAd')} left/4px ${w}px no-repeat,${p('thZd')} right/4px ${w}px no-repeat,${p('thMd')} center/16px ${w}px no-repeat,${p('thRd')} left/1px ${w}px repeat-x}
+${s}::-webkit-scrollbar-button:single-button{display:block;width:${w}px;height:${w}px;background-size:${w}px ${w}px;image-rendering:pixelated}
+${s}::-webkit-scrollbar-button:single-button:vertical:decrement{background-image:${p('arU')}} ${s}::-webkit-scrollbar-button:single-button:vertical:decrement:active{background-image:${p('arUd')}}
+${s}::-webkit-scrollbar-button:single-button:vertical:increment{background-image:${p('arD')}} ${s}::-webkit-scrollbar-button:single-button:vertical:increment:active{background-image:${p('arDd')}}
+${s}::-webkit-scrollbar-button:single-button:horizontal:decrement{background-image:${p('arL')}} ${s}::-webkit-scrollbar-button:single-button:horizontal:decrement:active{background-image:${p('arLd')}}
+${s}::-webkit-scrollbar-button:single-button:horizontal:increment{background-image:${p('arR')}} ${s}::-webkit-scrollbar-button:single-button:horizontal:increment:active{background-image:${p('arRd')}}`;
+  const face = (k, w) => `border-image:${p(k)} ${w} fill/${w}px stretch`;
+  const BTN = ':is(.btn,.npbtn,.np-dl,.chip,.th-tog,.about-tab)';
+  const well = `border:1px solid;border-color:${v('edgeDark')} ${v('edgeLight')} ${v('edgeLight')} ${v('edgeDark')};box-shadow:none`;
+  const lyr = ':is(.lyrth-green,:not([class*="lyrth-"]))';   // (a lyrics or comments theme has colours of its own)
+  return `
+/* what the page draws with its own accents (green, or the service's colour) takes the skin's */
+${W}{--g:${v('itemFg')};--hi:${v('edgeLight')};--ico:${v('btnText')};--btn1:${v('headLight')};--btn2:${v('headBg')}}
+/* buttons */
+${W} ${BTN}{color:${v('btnText')};background:none;border:2px solid transparent;${face('btn', 4)};box-shadow:none;text-shadow:none;image-rendering:pixelated;border-radius:0}
+${W} ${BTN}:hover{filter:brightness(1.08)}
+${W} ${BTN}:active{color:${v('btnDText')};${face('btnD', 4)};filter:none}
+${W} :is(.tabs .btn.on,.chip.on,.art-actions .btn.on,.btn.yellow,.about-tab.on,.login-tab.on){color:${v('btnOnText')};${face('btnOn', 4)};text-shadow:none}
+${W} .btn.danger{color:${v('btnBad')}}
+${W} .md-fav.on{color:${v('btnOnText')};${face('btnOn', 4)};text-shadow:none}
+/* (their small lights: off, and lit in the skin's display colour) */
+${W} :is(.npbtn,.th-tog) i{background:${v('lcdBg')};border:1px solid ${v('edgeDark')};box-shadow:none}
+${W} :is(.npbtn,.th-tog).on i{background:${v('lcdOn')};box-shadow:0 0 3px ${v('lcdOn')}}
+${C} .pb{color:${v('btnText')};background:none;border:none;${face('btn', 2)};box-shadow:none;image-rendering:pixelated}
+${C} .pb:active{color:${v('btnDText')};${face('btnD', 2)}}
+${C} .pb .pxs{fill:currentColor}
+/* scrollbars */
+${bar(`${W} `, 14)}
+${bar(`${C} `, 8)}
+${S} .classic:is(#w-eq,#w-qu) ::-webkit-scrollbar-button:single-button{display:none}
+${W} ${BTN}:focus-visible{outline:1px dotted ${v('btnText')};outline-offset:-5px}
+/* title letters: the skin's own (gen.bmp) */
+${S}.sk-gen:not(.sk-genfill) .win.dlg > .title .tname{line-height:14px}
+${S}.sk-gen:not(.sk-genfill) .win.dlg > .title{padding:0 14px;background-clip:border-box,border-box,content-box}   /* (the bar's stripes stop under its ends) */
+${S}.sk-gen .win.dlg > .title .tname.sk-ltr{font-size:0}
+${S}.sk-gen .win.dlg > .title .tname.sk-ltr::after{content:"";display:inline-block;width:var(--sk-tw);height:7px;background:var(--sk-t1) 0 0 no-repeat;vertical-align:middle;image-rendering:pixelated}
+${S}.sk-gen .win.lib > .title .tname.sk-ltr::after,${S}.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname.sk-ltr::after{content:"";display:inline-block;width:var(--sk-tw);height:7px;background:var(--sk-t1) 0 0 no-repeat;opacity:1;filter:none;top:0;vertical-align:middle;image-rendering:pixelated}
+${S}.sk-gen .win.lib:not(.active) > .title .tname.sk-ltr::after,${S}.sk-gen .classic:is(#w-eq,#w-qu,#w-vz):not(.active) .title .tname.sk-ltr::after{background-image:var(--sk-t0)}
+/* lists: sunken into the window, a faint stripe on every other row, the skin's selection */
+${W} :is(.tree,.tablewrap,.mx-lists,.mx-songs,.art-body,.login,.dlg-msg,.lyrs-list,.about-box,.lyru-text,#set-list,.np-art,.md-stage),${W} ${lyr} .lyr-text,${W}${lyr} .lyr-text,${C} .upn-list,${C} #vz-cv{${well}}
+${W} :is(.tree,.tablewrap,.mx-lists,.mx-songs,.art-body,.login,#set-list,.set-sub){background-color:${v('itemBg')};color:${v('itemFg')}}
+${C} .upn-list{background:${v('lcdBg')};color:${v('lcdText')}}
+${C} .upn-row:first-child{color:${v('lcdOn')}} ${C} .upn-row.sel{background:var(--sk-c-plSel)} ${C} .upn-empty{color:${v('lcdDim')}} ${C} .upn-row :is(.d,.a){color:inherit}
+${C} .upn-count{color:${v('winText')}} ${C} .upn-count .pxs{fill:currentColor}
+${W} .grid{color:${v('itemFg')}}
+${W} .grid tbody tr:nth-child(even) td{background:${mix('itemFg', 5, 'transparent')}}
+${W} .grid tbody tr[data-i]:hover td{background:${mix('selBg', 35, 'transparent')}}
+${W} .grid tbody tr.cur:not([class*="svc-"]) td{color:${v('curText')};font-weight:bold}
+${W} .grid tbody tr.sel td{background:${v('selBg')};color:${v('selText')}}
+${W} .grid .msg td{color:${v('itemDim')};background:none}
+${W} .grid th{background:${v('headBg')};color:${v('headText')};border-color:${v('headDark')};box-shadow:inset 1px 1px 0 ${v('headLight')},inset -1px -1px 0 ${v('headDark')}}
+${W} .grid th[data-sort]:active{box-shadow:inset 1px 1px 0 ${v('headDark')}}
+${W} .grid th .colrz:hover{background:linear-gradient(90deg,transparent 4px,${v('headText')} 4px 6px,transparent 6px)}
+/* the library: the sidebar's head and the line over the list are displays, like the player's */
+${W} .treehead{background:${v('lcdBg')};color:${v('lcdText')};${well}}
+${W} .th-title{color:${v('lcdText')}}
+${W} .tree .node:not(.grp){color:${v('itemFg')}}
+${W} .tree .node:hover{background:${mix('selBg', 45, 'transparent')}}
+${W} .tree .node.sel{background:${v('selBg')};color:${v('selText')}}
+${W} .tree .grp{color:${v('headText')};background:${v('headBg')};box-shadow:inset 0 1px 0 ${v('headLight')},inset 0 -1px 0 ${v('headDark')}}
+${W} .tree .grp:hover{background:${v('headBg')}} ${W} .tree .grp.dim{color:${v('itemDim')};background:none;box-shadow:none}
+${W} .tree .node[data-id="plrefresh"]{color:${v('itemDim')}} ${W} .tree .node[data-id="plrefresh"]:hover{color:${v('itemFg')}}
+${W} .libsplit:hover{background:${mix('selBg', 60, 'transparent')}}
+${W} .viewhead:not(:empty){background:${v('lcdBg')};color:${v('lcdText')};padding:3px 6px;${well}}
+${W} .viewhead .sub{color:${v('lcdDim')}}
+${W} .viewhead img{border-color:${v('edgeDark')}}
+${W} .libstatus{color:${v('winText')}}
+${W} .libstatus:not(:empty){background:${v('lcdBg')};color:${v('lcdText')};padding:3px 6px;${well}}
+/* covers and cards */
+${W} .ytcard .t{color:${v('itemFg')}} ${W} .ytcard .s{color:${v('itemDim')}}
+${W} .ytcard .art:not(.tile){background:${v('lcdBg')};border:2px solid;border-color:${v('edgeLight')} ${v('edgeDark')} ${v('edgeDark')} ${v('edgeLight')}}
+${W} .ytcard:hover .art{outline:1px solid ${v('selBg')}} ${W} .ytcard:hover .t{color:${v('curText')}}
+${W} .ytcards > :not(.ytcard){color:${v('itemDim')}}
+/* songs of several services in one list: each service's colour, readable here */
+${Object.keys(SKIN_SVC).map(k => `${W} :is(.grid tbody tr.svc-${k}:not(.sel) td,.mx-song.svc-${k}:not(.sel),.mx-list:not(.sel) .c .svc-${k}){color:${v('svc_' + k)}} ${W} .grid tbody tr.cur.svc-${k}:not(.sel) td{color:${mix('svc_' + k, 55, v('curText'))};font-weight:bold} ${S} #w-pl .plrow.svc-${k}:not(.sel):not(.cur) :is(.t,.d){color:${v('svcp_' + k)}}`).join('\n')}
+${W} .mx-list.sel .c b{color:${v('selText')}}
+/* boxes to type in */
+${W} :is(input:not([type]),input[type=text],input[type=search],textarea,select,.chat-in){background:${v('itemBg')};color:${v('itemFg')};${well};caret-color:${v('itemFg')}}
+${W} :is(input:not([type]),input[type=text],input[type=search],textarea,.chat-in):focus{outline:1px solid ${v('selBg')};outline-offset:-2px;box-shadow:none}
+${W} :is(input,textarea)::placeholder{color:${v('itemDim')};opacity:1}
+${W} :is(input,textarea)::selection{background:${v('selBg')};color:${v('selText')}}
+${W} input:is([type=checkbox],[type=radio],[type=range]){accent-color:${v('selBg')}}
+/* my playlists and Settings */
+${W} .mx-list{color:${v('itemFg')}} ${W} .mx-list:hover{background:${mix('selBg', 40, 'transparent')}}
+${W} :is(.mx-list,.mx-song).sel{background:${v('selBg')};color:${v('selText')}}
+${W} .mx-head{background:${v('lcdBg')};color:${v('lcdText')};padding:1px 6px;${well}} ${W} .mx-empty{color:${v('itemDim')}} ${W} .mx-note{color:${v('winDim')}}
+${W} .set-head{color:${v('headText')};background:${v('headBg')};box-shadow:inset 0 1px 0 ${v('headLight')},inset 0 -1px 0 ${v('headDark')}}
+${W} .set-row{color:${v('itemFg')}} ${W} .set-val{color:${v('curText')}}
+${W} .set-row:is(:hover,:focus-visible){background:${mix('selBg', 45, 'transparent')}}
+${W} .set-row.open{background:${v('selBg')};color:${v('selText')}} ${W} .set-row.open :is(.set-val,.set-ar){color:inherit}
+${W} .set-sub{border-color:${v('divider')}} ${W} #set-list hr{border-top-color:${mix('divider', 60, 'transparent')}}
+${W} .set-led{background:${v('lcdBg')};border:1px solid ${v('itemDim')};box-shadow:none}
+${W} .set-led.on{background:${v('lcdOn')};box-shadow:0 0 4px ${v('lcdOn')};border-color:${v('edgeDark')}}
+/* Now Playing, comments, artist, MilkDrop */
+${W} .np-art,${W} .np-art.empty{background:${v('lcdBg')}}
+${W} .np-info{background:${v('lcdBg')};padding:3px 6px;${well}}
+${W} .np-title{color:${v('lcdOn')}} ${W} .np-artist{color:${v('lcdText')}} ${W} .art-name-link:hover{color:${v('lcdOn')}}
+${W} .lcdtag{background:${v('lcdBg')};color:${v('lcdText')};${well}}
+${W} :is(.lyr-src,.md-name){color:${v('winDim')}} ${W} .lyr-song{color:${v('winText')}}
+${W} .lyrth-skin .lyr-text{border-radius:0;${well};background:${v('lcdBg')}} ${W} .lyrth-skin :is(.lyr-line,.lyr-plain){color:${v('lcdText')}} ${W} .lyrth-skin .lyr-msg{color:${v('lcdDim')}}
+${W} .lyrth-skin .lyr-line.on,${W} .lyrth-skin .lyr-line.on span,${W} .lyrth-skin .lyr-line.on.words :is(.w,.w.ar){color:${v('lcdOn')}}
+${W} .chat-my-ts{color:${v('winDim')}}
+${W} .chat-body.lyrth-skin .chat-log{background:${v('lcdBg')};color:${v('lcdText')};${well}} ${W} .chat-body.lyrth-skin .chat-topic{background:${v('headBg')};color:${v('headText')};${well}}
+${W} .chat-body.lyrth-skin :is(.chat-ts,.chat-sys,.ytc-time,.ytc-like-btn){color:${v('lcdDim')}} ${W} .chat-body.lyrth-skin :is(.ytc-user,.ytc-head,.chat-jump){color:${v('lcdOn')}} ${W} .chat-body.lyrth-skin .ytc-text{color:${v('lcdText')}}
+${W} .art-hname{color:#fff} ${W} .art-hero{background-color:${v('lcdBg')}}
+${W} .art-shade{background:linear-gradient(180deg,transparent 40%,#000a 75%,${v('itemBg')} 100%)}
+${W} .art-h{color:${v('headText')};background:${v('headBg')};padding:1px 6px;box-shadow:inset 1px 1px 0 ${v('headLight')},inset -1px -1px 0 ${v('headDark')}}
+${W} :is(.art-about,.art-rel .t){color:${v('itemFg')}} ${W} :is(.art-msg,.art-src,.art-rel .y){color:${v('itemDim')}}
+${W} :is(.art-about,.art-facts,.login,.about-box,.dlg-msg) a{color:${v('curText')};text-decoration:underline}
+${W} .art-facts{background:${mix('itemFg', 8, 'transparent')};border-color:${v('divider')};border-radius:0;color:${v('itemFg')}}
+${W} .art-genres span{background:${v('lcdBg')};color:${v('lcdText')};border-color:${v('divider')};border-radius:0}
+${W} .art-rel img,${W} .art-rel .noimg{border-color:${v('edgeDark')};background:${v('lcdBg')};color:${v('lcdDim')}} ${W} .art-rel:hover img{box-shadow:0 0 0 1px ${v('selBg')}}
+/* signing in, dialogs, song search, downloads, About */
+${W} .login :is(h2,b){color:${v('itemFg')}} ${W} .login .note{color:${v('itemDim')}} ${W} .login code{background:${v('lcdBg')};color:${v('lcdText')}}
+${W} :is(.dlg-f,.dlg-note,.svc-remember){color:${v('winText')}} ${W} .dlg-msg{background:${v('itemBg')};color:${v('itemFg')}}
+${W} .dlg-img{background:${v('lcdBg')};${well}}
+${W} :is(.spf-pick-t,.lyrs-t){color:${v('itemFg')}} ${W} :is(.spf-pick-s,.spf-pick-d){color:${v('itemDim')}} ${W} .spf-pick-row img{background:${v('lcdBg')}}
+${W} .svc-btn{color:${v('btnText')}} ${W} .svc-btn:focus{outline-color:${v('btnText')}}
+/* menus: the window's colours, raised, the selection for the line under the mouse */
+${S} .menu{background:${v('winBg')};color:${v('winText')};border:1px solid;border-color:${v('edgeLight')} ${v('edgeDark')} ${v('edgeDark')} ${v('edgeLight')};outline:1px solid #000;box-shadow:3px 3px 0 #0006}
+${S} .menu.cols{column-rule-color:${v('divider')}}
+${S} .menu .mi.hot{background:${v('selBg')};color:${v('selText')}}
+${S} .menu .mi.dis,${S} .menu .mi.dis.hot{color:${mix('winText', 50, v('winBg'))};background:none;text-shadow:none}
+${S} .menu hr{border-top:1px solid ${v('edgeDark')};border-bottom:1px solid ${v('edgeLight')}}
+${S} .menu .ms{background:${v('winBg')};border-color:${v('divider')}} ${S} .menu .ms.off{color:${mix('winText', 45, v('winBg'))}}
+`;
+})();

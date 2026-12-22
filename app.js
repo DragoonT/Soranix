@@ -6113,6 +6113,7 @@ function vzDraw() {
   // (sizes in the looks are in the window's drawn pixels: screen pixels per drawn pixel)
   const px = Math.max(1, d * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z')) || 1));
   VZ_DRAW[VZ_STYLES[VZ.style][0]](c, W, H, px, fresh);
+  if (VZ_STYLES[VZ.style][0] !== 'classic') vzSkinTint(c, W, H);   // (the skin's colours: skin-windows.js)
 }
 const vzRandom = () => { let k; do k = Math.floor(Math.random() * VZ_STYLES.length); while (k === VZ.style && VZ_STYLES.length > 1); return k; };
 function vzSet(k) {
@@ -6131,6 +6132,7 @@ function vzLookItems() {
   const items = VZ_STYLES.map(([, name], i) => ({ label: name, check: i === VZ.style, fn: () => vzSet(i) }));
   items.cols = true; return items;
 }
+function vzToggleSkin() { LS.set('vzSkin', !vzSkinOn()); VZ.key = ''; }
 function vzToggleAuto() { VZ.auto = !VZ.auto; LS.set('vzAuto', VZ.auto); }
 function setupVisualizer() {
   setPx($('#vz-name'), tr(VZ_STYLES[VZ.style][1].toUpperCase()));
@@ -6142,6 +6144,7 @@ function setupVisualizer() {
     ...vzLookItems(),
     '-',
     { label: 'New look with every song', check: VZ.auto, fn: vzToggleAuto },
+    SKIN.on && { label: "The skin's colours", check: vzSkinOn(), fn: vzToggleSkin },
     { label: 'Close', fn: () => toggleVizWin(false) },
   ], { cols: true }));
   // was open last time: opened again once the monitors are known

@@ -198,6 +198,8 @@ async function skinApply(name) {
   if (col.headBg && !(skinContrast(col.btnText, col.headBg) >= 3))
     col.btnText = [col.headText, '#ffffff', '#000000'].find(t => t && skinContrast(t, col.headBg) >= 4.5) || col.headText;
   Object.assign(col, skinTabOn(col));
+  const win = skinWinPieces(img, col);   // (buttons, scrollbars: skin-windows.js)
+  Object.assign(col, skinWinColors(col, win.face));
   const eq = img.eqmain;
   col.eqLine = skinPixel(eq, 115, 294 + 9) || '#f0d020';
   const g = img.gen, p = img.pledit;
@@ -215,6 +217,7 @@ async function skinApply(name) {
       gBL: skinCut(g, 0, 42, 125, 14), gBR: skinCut(g, 0, 57, 125, 14), gB: skinCut(g, 127, 72, 25, 14),
       gL: skinCut(g, 127, 42, 11, 29), gR: skinCut(g, 139, 42, 8, 29), gClose: skinCut(g, 148, 42, 9, 9),
     } : fromPl ? fromPl.cut : {}),
+    ...win.cut,
   };
   Object.assign(SKIN, { on: true, name, img, url, cut, colors: col, vis: skinVisColors(skinText(files['viscolor.txt'])) });
   const r = document.documentElement.style;
@@ -223,14 +226,14 @@ async function skinApply(name) {
   for (const [k, c] of Object.entries(col)) if (c) r.setProperty('--sk-c-' + k, c);
   if (fromPl) r.setProperty('--sk-gfb', fromPl.rows);   // (the bottom's height, in the skin's pixels)
   let st = $('#skin-css'); if (!st) { st = document.createElement('style'); st.id = 'skin-css'; document.head.appendChild(st); }
-  st.textContent = SKIN_CSS;
+  st.textContent = SKIN_CSS + SKIN_WIN_CSS;
   document.body.classList.add('skinned');
   document.body.classList.toggle('sk-gen', !!cut.gTL);
   document.body.classList.toggle('sk-genfill', !!fromPl);   // (the frame is made from the playlist's: skinGenFromPlaylist)
   document.body.classList.toggle('sk-pl', !!p && !!cut.plTL);
   document.body.classList.toggle('sk-eq', !!eq);
   document.body.classList.toggle('sk-ownlogo', !LS.get('skinBadge', false));
-  skinRefresh();
+  skinTitles(); skinRefresh();
   LS.set('skin', name);
   // the lyrics take the skin's colours too (unless another lyrics theme was picked)
   if (typeof setLyricsTheme === 'function') { const t = LS.get('lyrTheme', 'green'); setLyricsTheme(t === 'green' ? 'skin' : t, true); }
@@ -257,6 +260,7 @@ function skinOff(keepName) {
   $('#skin-css')?.remove();
   document.body.classList.remove('skinned', 'sk-gen', 'sk-genfill', 'sk-pl', 'sk-eq', 'sk-ownlogo');
   Object.assign(SKIN, { on: false, name: '', img: {}, url: {}, cut: {}, colors: {}, vis: [] });
+  skinTitles();
   if (typeof setLyricsTheme === 'function' && LS.get('lyrTheme', 'green') === 'skin') setLyricsTheme('skin', true);   // (shows Default)
   if (typeof setChatTheme === 'function' && (LS.get('chatTheme') || LS.get('lyrTheme', 'green')) === 'skin') setChatTheme('skin', true);
   if (!keepName) { LS.set('skin', ''); skinRefresh(); }
