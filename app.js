@@ -998,9 +998,8 @@ function renderMyLists() {
     : l.songs.map((s, i) => `<div class="mx-song svc-${svcOfRow(s)}${i === MXV.song ? ' sel' : ''}" data-i="${i}" title="${esc(s.artist)} - ${esc(s.name)}">` +
       `<span class="t">${i + 1}. ${esc(s.artist)} - ${esc(s.name)}</span><span class="d">${fmt(s.dur)}</span></div>`).join('');
   for (const id of ['mx-play', 'mx-add', 'mx-ren', 'mx-del']) $('#' + id).disabled = !l;
-  const hasRemote = !!l?.songs.some(s => svcOfRow(s) !== 'lf');
-  if ($('#mx-dlico')) { $('#mx-dlico').disabled = !hasRemote; $('#mx-dlico').style.display = l && !hasRemote && l.songs.length ? 'none' : ''; }
-  if ($('#mx-dl')) $('#mx-dl').disabled = !hasRemote;
+  const hasDl = !!l?.songs.some(canDl), noDl = l && !hasDl && l.songs.length ? 'none' : '';
+  for (const b of [$('#mx-dlico'), $('#mx-dl')]) if (b) { b.disabled = !hasDl; b.style.display = noDl; }
   $('#mx-save').disabled = !plRows().length;
 }
 function mixToPlaylist(l, play, from = 0) {
@@ -1421,8 +1420,8 @@ function renderView() {
   $('#viewhead').innerHTML = (v.img ? `<img src="${esc(v.img)}" alt="">` : '') +
     `<div>${esc(v.title || '')}${v.sub ? `<div class="sub">${esc(v.sub)}</div>` : ''}</div>` +
     (v.actions || []).map((a, i) => `<button class="btn sm" data-a="${i}">${esc(a[0])}</button>`).join('') +
-    // download every song of this list into a folder named after it (import-dl.js; hidden for local-only lists)
-    (window.desktop?.dl && !(typeof locOn === 'function' && locOn()) && v.kind !== 'cards' && v.rows?.some(r => r?.type === 'track' && !['lf', 'ti'].includes(svcOfRow(r))) ? `<button class="np-dl lib-dl" id="lib-dl" title="Download all the songs in this list into a folder named after it">&#x2913;</button>` : '') +
+    // download every song of this list into a folder named after it (import-dl.js; hidden when none of them can be: canDl)
+    (window.desktop?.dl && !(typeof locOn === 'function' && locOn()) && v.kind !== 'cards' && v.rows?.some(r => r?.type === 'track' && canDl(r)) ? `<button class="np-dl lib-dl" id="lib-dl" title="Download all the songs in this list into a folder named after it">&#x2913;</button>` : '') +
     `<button class="btn sm yellow lyr-btn" id="lyr-open" title="Cover art and lyrics for the playing song">Now Playing</button>`;
   $$('#viewhead button[data-a]').forEach(b => b.onclick = () => v.actions[+b.dataset.a][1]());
   $('#lyr-open').onclick = () => toggleLyrics();
@@ -2556,8 +2555,8 @@ async function songMenu(e, tracks, src) {
       one && svcOfRow(one) === 'sp' && { label: 'Copy Spotify URI', fn: () => copyText(one.uri, 'URI') },
       { label: tracks.length > 1 ? 'Copy "Artist - Title" (all)' : 'Copy "Artist - Title"', fn: () => copyText(tracks.map(t => `${t.artist} - ${t.name}`).join('\n'), 'TITLE') },
     ].filter(Boolean) },
-    // save as audio files (import-dl.js; hidden when only local songs are selected)
-    window.desktop?.dl && tracks.some(t => !/^(lf|sc)$/.test(svcOfRow(t))) && { label: tracks.length > 1 ? `Download ${songs(tracks.length)}...` : 'Download...', fn: () => downloadSongs(tracks.filter(t => svcOfRow(t) !== 'lf'), src.playlist?.name || (L.view?.mixId ? L.view.title : '')) },
+    // save as audio files (import-dl.js; hidden when none of the selected songs can be: canDl)
+    window.desktop?.dl && tracks.some(canDl) && { label: tracks.length > 1 ? `Download ${songs(tracks.length)}...` : 'Download...', fn: () => downloadSongs(tracks.filter(canDl), src.playlist?.name || (L.view?.mixId ? L.view.title : '')) },
   ].filter(Boolean);
   openMenu(pos, items);
   // open instantly, then flip the Like item once Spotify answers
@@ -3792,6 +3791,7 @@ document.addEventListener('error', e => {
 function renderNowInfo() {
   const t = S.track;
   $('#np-title').textContent = t ? t.name : 'Nothing playing';
+  if ($('#np-dl')) $('#np-dl').style.display = t && !canDl(t) ? 'none' : '';
   $('#np-artist').innerHTML = t
     ? t.artists.map(a => `<a class="art-name-link" data-id="${esc(idOf(a.uri))}" data-name="${esc(a.name)}" title="About ${esc(a.name)}">${esc(a.name)}</a>`).join(', ')
     : 'Pick a song and press play';

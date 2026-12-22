@@ -169,6 +169,8 @@ const webCall = (svc, fn, ...args) => (svc === 'sc' ? scRoute(fn, args) : svc ==
 const ytCall = (fn, ...args) => webCall(YT.svc, fn, ...args);
 // the service a row belongs to ('sp' Spotify, 'yt' YouTube Music, 'sc' SoundCloud, 'lf' Local player, 'nd' Navidrome, 'px' Plex, 'jf' Jellyfin, 'ym' Yandex Music, 'rb' Radio, 'pd' Pandora, 'ti' TuneIn), and the one playing
 const svcOfRow = t => { const u = t?.uri || ''; return /^ytm:/.test(u) ? 'yt' : /^sc:/.test(u) ? 'sc' : /^file:/.test(u) ? 'lf' : /^nd:/.test(u) ? 'nd' : /^px:/.test(u) ? 'px' : /^jf:/.test(u) ? 'jf' : /^ym:/.test(u) ? 'ym' : /^rb:/.test(u) ? 'rb' : /^pd:/.test(u) ? 'pd' : /^ti:/.test(u) ? 'ti' : 'sp'; };
+// songs that can be downloaded: not your own files, TuneIn's radio, or SoundCloud's (its rules for apps don't allow it)
+const canDl = t => !['lf', 'ti', 'sc'].includes(svcOfRow(t));
 const curRow = () => (YT.on ? W().row : 'sp');
 const ROW_SVC = { sp: 'spotify', yt: 'ytm', sc: 'sc', lf: 'lf', nd: 'nd', px: 'px', jf: 'jf', ym: 'ym', rb: 'rb', pd: 'pd', ti: 'ti' }, SVC_NAME = { spotify: 'Spotify', ytm: 'YouTube Music', sc: 'SoundCloud', lf: 'Local player', nd: 'Navidrome', px: 'Plex', jf: 'Jellyfin', ym: 'Yandex Music', rb: 'Radio', pd: 'Pandora', ti: 'TuneIn' };
 

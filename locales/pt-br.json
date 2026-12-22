@@ -1553,7 +1553,7 @@
   "Make a .m3u8 playlist": "Criar uma Playlist .m3u8",
   "Cover:": "Capa:",
   "Album cover from Spotify": "Capa do álbum do Spotify",
-  "YouTube / SoundCloud picture": "Imagem do YouTube / SoundCloud",
+  "YouTube picture": "Imagem do YouTube",
   "For your own personal use. You're responsible for following YouTube's and SoundCloud's terms and the copyright law where you live.": "Para uso pessoal. Você é responsável por seguir os termos do YouTube e do SoundCloud e a lei de direitos autorais onde mora.",
   "Update yt-dlp": "Atualizar o yt-dlp",
   "ffmpeg is needed: install it with Homebrew (brew install ffmpeg), then open this window again.": "o ffmpeg é necessário: instale-o com o Homebrew (brew install ffmpeg) e depois abra esta janela novamente.",

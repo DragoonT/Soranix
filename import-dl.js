@@ -339,7 +339,7 @@ async function downloadSongs(tracks, name = '', link = false) {
     `<label><input type="radio" name="idlfmt" value="mp3"> MP3 (plays everywhere)</label>` +
     `<label ${name ? '' : 'hidden'}><input type="checkbox" data-m3u> Make a .m3u8 playlist</label></div>` +
     `<div class="idl-opts"><span>Cover:</span><label title="The album's cover, found on Spotify (for songs not from Spotify: one search each, kept for 30 days)"><input type="radio" name="idlcov" value="spotify"> Album cover from Spotify</label>` +
-    `<label title="The video's thumbnail picture (its middle square); for SoundCloud songs, their SoundCloud artwork"><input type="radio" name="idlcov" value="youtube"> YouTube / SoundCloud picture</label></div>` +
+    `<label title="The video's thumbnail picture (its middle square)"><input type="radio" name="idlcov" value="youtube"> YouTube picture</label></div>` +
     `<div class="dlg-note idl-tool"></div>` +
     `<label class="idl-all"><input type="checkbox" data-all checked> <span>All</span></label>` +
     `<div class="idl-list"></div>` +

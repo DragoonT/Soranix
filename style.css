@@ -875,7 +875,7 @@ body.txtfont .mini-marq span.pxfallback{bottom:0;display:flex;align-items:center
 #np-video,#np-chat{display:none}
 body.svc-ytm #np-video{display:flex}
 body.svc-ytm #np-chat,body.svc-sc #np-chat{display:flex}
-body.svc-lf #np-dl{display:none}
+body.svc-lf #np-dl,body.svc-sc #np-dl{display:none}
 #np-vid{display:none;width:100%;height:100%;object-fit:contain;background:#000}
 .show-video #np-img{display:none!important}
 .show-video #np-vid{display:block}

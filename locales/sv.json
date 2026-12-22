@@ -1553,7 +1553,7 @@
   "Make a .m3u8 playlist": "Skapa en .m3u8-spellista",
   "Cover:": "Omslag:",
   "Album cover from Spotify": "Albumomslag från Spotify",
-  "YouTube / SoundCloud picture": "Bild från YouTube / SoundCloud",
+  "YouTube picture": "Bild från YouTube",
   "For your own personal use. You're responsible for following YouTube's and SoundCloud's terms and the copyright law where you live.": "Endast för personligt bruk. Du ansvarar för att följa YouTubes och SoundClouds villkor och upphovsrättslagen där du bor.",
   "Update yt-dlp": "Uppdatera yt-dlp",
   "ffmpeg is needed: install it with Homebrew (brew install ffmpeg), then open this window again.": "ffmpeg behövs: installera det med Homebrew (brew install ffmpeg) och öppna sedan fönstret igen.",
