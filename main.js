@@ -536,7 +536,8 @@ app.whenReady().then(async () => {
   });
   if (!NO_HOST) host.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
     '<!DOCTYPE html><html><head><title>Soranix</title><style>html,body{margin:0;background:transparent;overflow:hidden}' +
-    'img{display:block;width:100vw;height:100vh;visibility:hidden}img.on{visibility:visible}</style></head>' +
+    // (only a picture: never dragged away as a "download.png", #38)
+    'img{display:block;width:100vw;height:100vh;visibility:hidden;pointer-events:none;-webkit-user-drag:none}img.on{visibility:visible}</style></head>' +
     "<body><img id=\"i\" alt=\"\" onload=\"this.classList.add('on')\" onerror=\"this.classList.remove('on')\"></body></html>"));
   if (WIN_LAYER) host.setAppDetails({
     appId: 'Soranix', appIconPath: ICON, appIconIndex: 0,

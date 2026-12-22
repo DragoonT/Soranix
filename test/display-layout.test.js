@@ -167,15 +167,15 @@ test('dragging up stops at the page\'s top edge, or at the top of a monitor abov
 test('main.js: mouse, taskbar window and monitors agree on every monitor', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r/g, '');
   const cut = re => { const m = re.exec(src); assert.ok(m, String(re)); return m[0]; };
-  const code = [/^  let layerAt = null[\s\S]*?\n  const layerTake = .*\n/m, /^  function cursorOverShape\(p\) \{[\s\S]*?\n  \}/m, /^  ipcMain\.on\('player-rect'[\s\S]*?\n  \}\);/m, /^  const fit = \(\) => \{[\s\S]*?\n  \};/m, /^  if \(IS_WIN\) \{\n    \/\/ Windows gave[\s\S]*?\n  \}\n  ipcMain\.handle\('get-displays'.*/m].map(cut).join('\n');
+  const code = [/^  let layerAt = null[\s\S]*?\n  const layerTake = .*\n/m, /^  function cursorOverShape\(p\) \{[\s\S]*?\n  \}/m, /^  ipcMain\.on\('player-rect'[\s\S]*?\n  \}\);/m, /^  const fit = \(\) => \{[\s\S]*?\n  \};/m, /^  if \(WIN_LAYER\) \{\n    \/\/ Windows gave[\s\S]*?\n  \}\n  ipcMain\.handle\('get-displays'.*/m].map(cut).join('\n');
   for (const [name, mons] of Object.entries(SETUPS)) {
     const D = desktop(mons), sent = [], ipc = {}, on = {}, w = Object.assign(D.make(), { isDestroyed: () => false, on: (ev, fn) => { on[ev] = fn; }, webContents: { send: (ch, d) => sent.push([ch, d]) } });
     let hostAt = null;
     const host = { isDestroyed: () => false, isMinimized: () => false, setBounds: b => { hostAt = b; } };
     D.screen.dipToScreenPoint = p => { const m = nearest(D.ms, { ...p, width: 1, height: 1 }, m => m.dip); return { x: Math.round(m.px.x + (p.x - m.dip.x) * m.scale), y: Math.round(m.px.y + (p.y - m.dip.y) * m.scale) }; };
-    const M = new Function('LAYOUT', 'IS_WIN', 'screen', 'win', 'host', 'ipcMain', 'span', 'setTimeout', `let layerDisplay = null, shapeKey = '', shapeRects = [], player, dragging = false, shotTimer = 0, lastShot; const setShape = () => {}, blank = () => {}, snap = () => {};
+    const M = new Function('LAYOUT', 'IS_WIN', 'WIN_LAYER', 'NO_HOST', 'ONE_WINDOW', 'screen', 'win', 'host', 'ipcMain', 'span', 'setTimeout', `let layerDisplay = null, shapeKey = '', shapeRects = [], player, dragging = false, shotTimer = 0, lastShot; const setShape = () => {}, blank = () => {}, snap = () => {};
 ${code}
-return { fit, over: (p, r) => { shapeRects = [r]; return cursorOverShape(p); } };`)(L, true, D.screen, w, host, { on: (n, f) => { ipc[n] = f; }, handle: (n, f) => { ipc[n] = f; } }, () => assert.fail('not on Windows'), fn => { fn(); return 0; });
+return { fit, over: (p, r) => { shapeRects = [r]; return cursorOverShape(p); } };`)(L, true, true, false, false, D.screen, w, host, { on: (n, f) => { ipc[n] = f; }, handle: (n, f) => { ipc[n] = f; } }, () => assert.fail('not on Windows'), fn => { fn(); return 0; });
     M.fit();
     const displays = ipc['get-displays']();
     assert.deepEqual(sent, [['displays', displays]], name);

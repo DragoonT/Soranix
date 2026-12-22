@@ -610,7 +610,8 @@ async function ytVersion(t) {
   const self = { videoId: t.id, dur: t.dur };
   if (YT.svc !== 'ytm') return self;   // (SoundCloud: songs only, played as they are)
   if (YT.video && isShown('lyr')) return isVideoRow(t) ? self : (await ytVideoId(t)) || self;
-  return isVideoRow(t) ? (await ytAudioId(t)) || self : self;
+  // (asIs: a link you pasted plays exactly what it leads to: #106)
+  return isVideoRow(t) && !t.asIs ? (await ytAudioId(t)) || self : self;
 }
 // SoundCloud Go+ songs (marked in the list) don't play here: the next song that does, from i on
 const playableFrom = i => { while (S.now[i] && svcOfRow(S.now[i]) === 'sc' && S.now[i].mvt === 'SNIP') i++; return i; };
@@ -1633,7 +1634,7 @@ async function playLink(lk) {
     if (lk.svc === 'yt') {
       if (lk.kind === 'song') {
         const s = await ytCached('song:' + lk.id, YT_KEEP.lookup, () => ytCall('song', lk.id)).catch(() => null);
-        return playList([ytRow(s || { videoId: lk.id, title: 'YouTube Music', artists: [], dur: 0 })], 0);
+        return playList([{ ...ytRow(s || { videoId: lk.id, title: 'YouTube Music', artists: [], dur: 0 }), asIs: true }], 0);
       }
       if (lk.kind === 'artist') return linkPlayView(async () => {
         await ytOpenItem({ type: 'artist', id: lk.id, name: 'Artist' }, true);

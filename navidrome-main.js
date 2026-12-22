@@ -125,7 +125,7 @@ function register(ipcMain, app) {
       save({ ...l, server: j.type || 'subsonic', serverVersion: j.serverVersion || j.version || '' });
       return { name: u, handle: u + '@' + new URL(base).host, base };
     },
-    async logout() { const l = load(); if (l) TRUST.forget(l.base); forget(); return true; },
+    async logout() { forget(); return true; },
     async account() { const l = load(); return l ? { name: l.user, handle: l.user + '@' + new URL(l.base).host, base: l.base } : null; },
     async ping() { await call('ping'); return true; },
 

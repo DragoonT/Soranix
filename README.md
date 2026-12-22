@@ -109,6 +109,8 @@ Download the `.msi` and run it.
   ./Soranix-<version>-x86_64.AppImage --no-sandbox
   ```
 - On Wayland desktops Soranix runs through XWayland, because its see-through windows need X11.
+- **Tiling desktops** (Hyprland, niri, Sway): Soranix is one normal window there, with its windows inside, and runs on Wayland itself. **Settings > Look and windows > Everything in one window** turns it on or off on any Linux desktop.
+- **Open with Soranix** in the file manager plays music files. In a terminal: `soranix song.mp3 ~/Music/Album` plays them, `soranix --enqueue song.mp3` adds them to the playlist window.
 
 ### Portable mode
 
@@ -184,7 +186,7 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 
 **Radio and TuneIn need no setup:** pick **Radio** or **TuneIn**. No account needed.
 
-**Navidrome:** pick **Navidrome**, then enter your server's address, your user name and password. Works with any Subsonic / OpenSubsonic server. The password is never saved: Soranix keeps only a login token, encrypted on your PC.
+**Navidrome:** pick **Navidrome**, then enter your server's address, your user name and password. Works with any Subsonic / OpenSubsonic server. A server with a certificate of its own (self-signed, or Caddy's): Soranix shows the certificate and asks once. The password is never saved: Soranix keeps only a login token, encrypted on your PC.
 
 **Plex:** pick **Plex**, then **Sign in with Plex.tv** in the library. Plex's own page opens in your browser, and Soranix finds your server by itself. You need a Plex Media Server with a Music library. If it isn't found, use **Connect with Server URL & Token** instead.
 
@@ -348,9 +350,9 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 - Shows in the taskbar and Alt-Tab like any app.
 
 **Light on your PC**
-- When Soranix is minimized or in the tray, nothing is drawn, so it barely uses the processor while the music plays (about 0.5% of one core in our test).
+- When Soranix is minimized or in the tray, nothing is drawn and the visualizers stop listening. In our test (Local player, all of Soranix's processes together) it then used about 5 to 8% of **one** processor core while music played, and between 8 and 32% of one core with the player and library open.
 - The hidden Spotify web page skips Google's sign-in check and trackers, and closes after a minute without use.
-- Memory, measured on Windows with 1.0.347: about 260 MB with the Local player, about 310 MB with SoundCloud and about 450 MB while YouTube Music plays.
+- Memory, all of Soranix's processes together, on Windows: about 280 to 300 MB with the Local player. Services that run a web page behind the scenes need more: with 1.0.347 we measured about 310 MB with SoundCloud and about 450 MB while YouTube Music plays. MilkDrop, big libraries and more open windows add to it.
 
 **About**
 - **About** has tabs for Soranix, Credits, Keyboard shortcuts and Version history.
@@ -468,6 +470,8 @@ lipo -create voice-arm64 voice-x86_64 -output helpers/voice-mac && rm voice-arm6
 | `spf.js`, `spw-preload.js` | Spotify Free: the library through the hidden open.spotify.com web session, sound from YouTube Music |
 | `local.js`, `local-tags.js` | Local player: My music, playback of your files, and the tag / cover / lyrics reader |
 | `navidrome.js`, `navidrome-main.js` | Navidrome: the player side, and the Subsonic client in the main process |
+| `server-trust.js` | Your own server's certificate (Navidrome, Jellyfin): asks before trusting one no authority signed |
+| `open-files.js` | Music files and folders Soranix is started with |
 | `plex.js`, `plex-main.js` | Plex: the player side, and the Plex client in the main process |
 | `pandora.js`, `pandora-main.js` | Pandora: stations in the player, and Pandora's JSON API (login, Blowfish, playlists) in the main process |
 | `tunein.js`, `tunein-main.js` | TuneIn: stations and podcasts in the player, and TuneIn's directory in the main process |

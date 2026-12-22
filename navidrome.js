@@ -71,7 +71,7 @@ async function ownServerLogin(api, url, user, pass) {
   let a = await api('setLogin', url, user, pass);
   if (!a?.cert) return a;
   const c = a.cert;
-  const yes = await winConfirm(`Soranix can't confirm that this is really your server: no known authority signed its certificate. That's normal for a server at home with its own certificate.\n\nServer: ${c.host}\nCertificate for: ${c.subject}\nSigned by: ${c.issuer}\nSHA-256: ${c.fingerprint}\n\nTrust it only if this is your own server. Your yes counts for this server and this certificate only, until you log out.`,
+  const yes = await winConfirm(`Soranix can't confirm that this is really your server: no known authority signed its certificate. That's normal for a server at home with its own certificate.\n\nServer: ${c.host}\nCertificate for: ${c.subject}\nSigned by: ${c.issuer}\nSHA-256: ${c.fingerprint}\n\nTrust it only if this is your own server. Your yes counts for this server and this certificate only.`,
     { title: 'UNKNOWN CERTIFICATE', ok: 'Trust this server', wide: true, danger: true });
   if (!yes) throw new Error('the certificate was not trusted');
   a = await api('setLogin', url, user, pass, c.fingerprint);

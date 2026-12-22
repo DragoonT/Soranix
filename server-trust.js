@@ -4,7 +4,8 @@
    server name and that certificate only (server-certificates.json in the settings folder); another
    certificate there, or the same one anywhere else, is refused as before.
    What's kept is the certificate that signed the server's own, when the server sends it along, so
-   renewing the server's own doesn't ask again; otherwise the server's own one.
+   renewing the server's own doesn't ask again; otherwise the server's own one. It stays after a log
+   out: covers of its songs in your lists still load at the next start, before a login could ask.
    The page's songs and covers come through Chromium, so https answers are asked through Chromium
    here too (net.fetch): one check for both, and certificates you added to the system count. */
 const fs = require('fs');
@@ -90,7 +91,6 @@ async function look(url, yes = '') {
   if (refused.has(host + ' ' + leafOf(bad))) throw new Error('The new certificate is trusted now. Close Soranix completely and start it again to use it.');
   return null;
 }
-function forget(url) { try { const host = hostOf(url); if (pins[host]) { delete pins[host]; save(); } } catch {} }
 
 // fetch for your own server
 async function serverFetch(url, opts = {}) {
@@ -102,4 +102,4 @@ async function serverFetch(url, opts = {}) {
   }
 }
 
-module.exports = { start, look, forget, serverFetch, accepts, describe, print };
+module.exports = { start, look, serverFetch, accepts, describe, print };

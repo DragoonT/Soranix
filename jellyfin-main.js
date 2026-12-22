@@ -135,7 +135,7 @@ function register(ipcMain, app) {
       save({ base, deviceId, user: j.User.Name || u, userId: j.User.Id, token: j.AccessToken, serverVersion: info.Version || '' });
       return { name: j.User.Name || u, handle: (j.User.Name || u) + '@' + new URL(base).host, base };
     },
-    async logout() { const l = load(); if (l) { await call('POST', '/Sessions/Logout').catch(() => {}); TRUST.forget(l.base); } forget(); return true; },
+    async logout() { const l = load(); if (l) await call('POST', '/Sessions/Logout').catch(() => {}); forget(); return true; },
     async account() { const l = load(); return l ? { name: l.user, handle: l.user + '@' + new URL(l.base).host, base: l.base } : null; },
     async ping() { await get(`/Users/${load()?.userId}`); return true; },
 
