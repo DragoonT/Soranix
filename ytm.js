@@ -551,9 +551,9 @@ const ytPlayer = {
     // after a queued song: the playlist goes on after the song that played before it
     if (S.now[S.plCur + 1]) return playIndex(S.plCur + 1);
     if (S.repeat === 1 && S.now.length) return playIndex(0);
-    return ytCall('next');
+    return YT.svc === 'ytm' ? ytAutoNext() : ytCall('next');
   },
-  previousTrack: () => ytCall('prev'),
+  previousTrack: () => (YT.svc === 'ytm' ? ytAutoPrev() : ytCall('prev')),
   async getCurrentState() {
     const st = await ytCall('state').catch(() => null);
     if (!st || !st.id) return null;
@@ -753,6 +753,40 @@ function ytStoppedByItself(st, cur, sid) {
   showMsg('YOUTUBE MUSIC PAUSED BY ITSELF - PLAYING ON', 2500);
   ytCall('play').catch(() => {});
 }
+/* ---------- YouTube Music's autoplay in Up Next (#102) ----------
+   When your own songs are done, YouTube Music goes on with songs it picks. Up Next then shows the ones
+   coming up, read from its page (no request), and the ones it played since Soranix started. */
+const AUTO = { played: [] };
+const ytAutoOn = () => YT.on && YT.svc === 'ytm' && !S.repeat && !S.shuffle;
+async function ytAutoComing() {
+  if (!ytAutoOn()) return [];
+  const l = await ytCall('coming').catch(() => null);
+  return (l || []).map(ytRow).map(t => ({ ...t, auto: true }));
+}
+function ytAutoPlayed(id) {
+  const t = S.track; if (t?.id !== id || AUTO.played.some(x => x.id === id)) return;   // (played again: it keeps its place, so Previous goes on back)
+  const art = (t.album?.images || [])[0]?.url || '', artists = (t.artists || []).map(a => ({ id: '', name: a.name }));
+  AUTO.played = [...AUTO.played, { type: 'track', uri: t.uri, id, name: t.name, artist: artists.map(a => a.name).join(', '), artists,
+    album: t.album?.name || '', albumId: '', dur: t.duration_ms || 0, img: art, imgLarge: art, ctx: null, auto: true }].slice(-50);
+}
+// the ones played before the song that plays now
+const ytAutoOld = () => (ytAutoOn() ? AUTO.played.filter(t => t.id !== S.track?.id) : []);
+async function ytAutoPlay(t) {
+  if (!t) return;
+  YT.queuedId = null; YT.endOfOurs = 0; YT.advancing = Date.now();
+  showMsg('SKIPPING TO ' + t.name.toUpperCase(), 2000);
+  await ytCall('jump', t.id);
+}
+async function ytAutoNext() {
+  const t = (await ytAutoComing())[0];
+  return t ? ytAutoPlay(t) : ytCall('next');
+}
+// back: the autoplay song before this one, else the last song of your own list
+function ytAutoPrev() {
+  const i = AUTO.played.findIndex(t => t.id === S.track?.id), cur = S.now[S.plCur];
+  if (i > 0) return ytAutoPlay(AUTO.played[i - 1]);
+  return cur && cur.id !== S.track?.id && svcOfRow(cur) === 'yt' ? playIndex(S.plCur) : ytCall('prev');
+}
 function ytWatch() {
   const st = YT.st;
   if (!st) return;
@@ -788,6 +822,7 @@ function ytWatch() {
   if (YT.svc === 'ytm' && ours && atEnd && more && st.ps === 1 && !S.sleepEnd && (YT.held !== st.id || Date.now() - YT.heldAt > 8000)) {
     YT.held = st.id; YT.heldAt = Date.now(); ytCall('hold', st.id).catch(() => {});
   }
+  if (YT.svc === 'ytm' && !ours && !tookOver && sid && st.ps === 1 && st.pos > 2500) ytAutoPlayed(sid);
   if (ours && atEnd) { YT.endOfOurs = Date.now(); YT.endedId = sid; } else if (tookOver) YT.endOfOurs = 0;
   // a song of ours ended (from the playlist, or one you queued): next one
   if ((st.ps === 0 && ours) || tookOver) {

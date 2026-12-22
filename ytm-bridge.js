@@ -155,6 +155,26 @@ if (!window.__sx) window.__sx = (() => {
     }, 40);
   };
 
+  // a song of YouTube Music's queue (its own page's, or its answer about one)
+  const panelSong = (p, id) => {
+    const by = p.longBylineText?.runs || [], thumbs = p.thumbnail?.thumbnails || [];
+    const who = by.filter(x => /ARTIST|USER_CHANNEL|PODCAST/.test(pageType(x))).map(x => x.text);
+    return { videoId: p.videoId || String(id), type: p.navigationEndpoint?.watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType || '',
+      title: txt(p.title), artists: who.length ? who : [txt(p.shortBylineText)].filter(Boolean), album: albumRun(by)?.text || '', albumId: albumIdOf(by),
+      dur: toMs(txt(p.lengthText)), img: thumbs[0]?.url || '', imgLarge: big(thumbs.at(-1)?.url) };
+  };
+  // What YouTube Music's autoplay plays next, from its page's queue: what follows the song it's at
+  // there, then the songs autoplay adds. A song Soranix loaded isn't in that queue: it goes on
+  // from where it was (#102)
+  const comingUp = (q, playing) => {
+    if (!q) return [];
+    const row = x => x?.playlistPanelVideoRenderer || x?.playlistPanelVideoWrapperRenderer?.primaryRenderer?.playlistPanelVideoRenderer;
+    const all = [...(q.items || []), ...(q.autoplay ? q.automixItems || [] : [])].map(row), sel = q.selectedItemIndex ?? -1;
+    const at = all.findIndex((p, i) => i > sel && p?.videoId === playing);
+    return all.slice((at < 0 ? sel : at) + 1).filter(p => p?.videoId && txt(p.title)).slice(0, 50);
+  };
+  const pageQueue = () => { const s = document.querySelector('ytmusic-player-queue')?.queue?.store; return (s?.getState || s?.store?.getState)?.call(s?.getState ? s : s?.store)?.queue; };
+
   // your thumb on a song, in YouTube Music's answer about it: LIKE, DISLIKE or '' (none)
   const thumbOf = (j, id) => { const s = walk(j, 'likeButtonRenderer').find(b => b.target?.videoId === id)?.likeStatus; return s === 'LIKE' || s === 'DISLIKE' ? s : ''; };
 
@@ -263,6 +283,14 @@ if (!window.__sx) window.__sx = (() => {
     },
     next() { P()?.nextVideo(); }, prev() { P()?.previousVideo(); },
     load(id, startMs) { unhold(); P()?.loadVideoById(String(id), (Number(startMs) || 0) / 1000); },
+    coming() { return comingUp(pageQueue(), P()?.getVideoData?.()?.video_id).map(p => panelSong(p)); },
+    // play a song of the page's queue there, so autoplay goes on from it (one that's gone: just that song)
+    jump(id) {
+      unhold();
+      const el = [...document.querySelectorAll('ytmusic-player-queue-item')].filter(x => x.data?.videoId === String(id)).pop()?.querySelector('ytmusic-play-button-renderer');
+      if (el) el.click(); else P()?.loadVideoById(String(id));
+      return !!el;
+    },
     // this song is about to end and Soranix has the next one: YouTube Music's own pick isn't heard
     hold(id) { hold(String(id)); return true; },
     // get a song ready without playing it (a mixed playlist switching over in a moment)
@@ -388,11 +416,7 @@ if (!window.__sx) window.__sx = (() => {
       const p = walk(await call('music/get_queue', { videoIds: [String(id)] }).catch(() => null), 'playlistPanelVideoRenderer')[0];
       // (a video that isn't music has no place in YouTube Music's queue: its own details)
       if (!txt(p?.title)) return videoOf((await call('player', { videoId: String(id) }))?.videoDetails);
-      const by = p.longBylineText?.runs || [], thumbs = p.thumbnail?.thumbnails || [];
-      const who = by.filter(x => /ARTIST|USER_CHANNEL|PODCAST/.test(pageType(x))).map(x => x.text);
-      return { videoId: p.videoId || String(id), type: p.navigationEndpoint?.watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType || '',
-        title: txt(p.title), artists: who.length ? who : [txt(p.shortBylineText)].filter(Boolean), album: albumRun(by)?.text || '', albumId: albumIdOf(by),
-        dur: toMs(txt(p.lengthText)), img: thumbs[0]?.url || '', imgLarge: big(thumbs.at(-1)?.url) };
+      return panelSong(p, id);
     },
     async playlists() {
       return browseAll('FEmusic_liked_playlists', j => walk(j, 'musicTwoRowItemRenderer').map(r => {

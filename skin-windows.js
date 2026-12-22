@@ -402,7 +402,7 @@ ${W} :is(.tree,.tablewrap,.mx-lists,.mx-songs,.art-body,.login,.dlg-msg,.lyrs-li
 ${C} #vz-cv{border:none;box-shadow:none}
 ${W} :is(.tree,.tablewrap,.mx-lists,.mx-songs,.art-body,.login,.lyrs-list,.spf-list,.about-box,#set-list,.set-sub){background-color:${v('itemBg')};color:${v('itemFg')}}
 ${C} .upn-list{background:${v('lcdBg')};color:${v('lcdText')}}
-${C} .upn-row:first-child{color:${v('lcdOn')}} ${C} .upn-row.sel{background:var(--sk-c-plSel)} ${C} .upn-empty{color:${v('lcdDim')}} ${C} .upn-row :is(.d,.a){color:inherit}
+${C} .upn-row:is(:first-child,.nx){color:${v('lcdOn')}} ${C} .upn-hd{color:${v('lcdDim')}} ${C} .upn-row.sel{background:var(--sk-c-plSel)} ${C} .upn-empty{color:${v('lcdDim')}} ${C} .upn-row :is(.d,.a){color:inherit}
 ${C} .upn-count{color:${v('winText')}} ${C} .upn-count .pxs{fill:currentColor}
 ${W} .grid{color:${v('itemFg')}}
 ${W} .grid tbody tr:nth-child(even) td{background:${mix('itemFg', 5, 'transparent')}}
@@ -430,7 +430,7 @@ ${W} .libstatus{color:${v('winText')}}
 ${W} .libstatus:not(:empty){background:${v('lcdBg')};color:${v('lcdText')};padding:3px 6px;${well}}
 /* the skin's light. A dark display glows in its own colour (sk-glow); one lit by lamps gets them in every window (sk-lamp).
    Plain shadows and gradients that never move, so they cost nothing while you listen */
-${S}.sk-glow :is(.win.lib,.win.dlg) :is(.th-title,.viewhead b,.viewhead .vt,.libstatus,.grid tr.cur td),${S}.sk-glow .classic:is(#w-eq,#w-qu,#w-vz) .upn-row:first-child{text-shadow:0 0 6px ${mix('lcdOn', 45, 'transparent')}}
+${S}.sk-glow :is(.win.lib,.win.dlg) :is(.th-title,.viewhead b,.viewhead .vt,.libstatus,.grid tr.cur td),${S}.sk-glow .classic:is(#w-eq,#w-qu,#w-vz) .upn-row:is(:first-child,.nx){text-shadow:0 0 6px ${mix('lcdOn', 45, 'transparent')}}
 ${S}.sk-glow :is(.win.lib,.win.dlg) :is(.npbtn,.th-tog).on i{box-shadow:0 0 6px 1px ${v('lcdOn')}}
 ${S}.sk-lamp :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz)) .title::after,${S}.sk-lamp :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz)) .title::before{content:"";position:absolute;top:calc(100% - 2px);left:6px;right:6px;height:30px;z-index:2;pointer-events:none;mix-blend-mode:${v('lampMix')};background:${[18, 50, 82].map(x => `radial-gradient(ellipse 14% 24px at ${x}% 0,${mix('lamp2', 75, 'transparent')},transparent)`).join()}}
 ${S}.sk-lamp :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz)) .title::before{height:14px;z-index:3;mix-blend-mode:normal;background:${[18, 50, 82].map(x => `radial-gradient(ellipse 10% 11px at ${x}% 0,${v('lamp')} 25%,transparent)`).join()}}

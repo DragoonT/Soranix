@@ -85,3 +85,20 @@ test('thumbs: up, down, none, and never another song\'s', () => {
   assert.equal(thumbOf(about('b', 'LIKE'), 'a'), '');
   assert.equal(thumbOf({}, 'a'), '');
 });
+
+// what autoplay plays next (issue #102), in the shape of the page's own queue
+const comingUp = new Function((/^  const txt = .*$/m.exec(src) || [''])[0] + '\n' + /^  const comingUp = [\s\S]*?\n  \};/m.exec(src)[0] + '\nreturn comingUp;')();
+const q1 = id => ({ playlistPanelVideoRenderer: { videoId: id, title: { runs: [{ text: id }] } } });
+const ids = (q, playing) => comingUp(q, playing).map(p => p.videoId).join();
+const queue = (items, mix, sel, autoplay = true) => ({ items: items.map(q1), automixItems: mix.map(q1), selectedItemIndex: sel, autoplay });
+test('autoplay: the songs after the one that plays', () => {
+  assert.equal(ids(queue(['a'], ['b', 'c'], 0), 'a'), 'b,c');
+  assert.equal(ids(queue(['a', 'b', 'c'], ['d'], 1), 'b'), 'c,d');
+  assert.equal(ids(queue(['a', 'b'], ['c'], 0), 'b'), 'c');            // joined already, the page isn't there yet
+});
+test('autoplay: a song Soranix loaded, one played before, autoplay off, no queue', () => {
+  assert.equal(ids(queue(['a', 'b'], ['c'], 1), 'x'), 'c');
+  assert.equal(ids(queue(['a', 'b'], ['c'], 1), 'a'), 'c');
+  assert.equal(ids(queue(['a', 'b'], ['c'], 0, false), 'a'), 'b');
+  assert.equal(ids(undefined, 'a'), '');
+});

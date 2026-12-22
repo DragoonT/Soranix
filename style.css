@@ -584,7 +584,9 @@ body.txtfont .marquee span.pxfallback{top:0;bottom:0;display:flex;align-items:ce
 .upn-row img,.upn-noimg{width:9px;height:9px;flex:none;object-fit:cover;background:#111;color:#2a5a2a;font-size:7px;line-height:9px;text-align:center}
 .upn-row .t{flex:1;overflow:hidden;text-overflow:ellipsis}
 .upn-row .d{padding-left:4px}
-.upn-row:first-child{color:#fff}
+.upn-row:is(:first-child,.nx){color:#fff}
+.upn-hd{padding:1px 3px;color:#8a8db0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.upn-row.old{opacity:.6}
 .upn-row.sel{background:#0000c6}
 .upn-empty{color:#00a800;text-align:center;padding:14px 6px;line-height:11px}
 .upn-foot{display:flex;align-items:center;gap:3px;height:13px}

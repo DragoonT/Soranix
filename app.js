@@ -336,7 +336,10 @@ function plIndexOfCurrent() {
   // YouTube Music / Spotify Free / Local player: a song from your queue doesn't move the playlist, even if it's in it too
   if ((YT.on && YT.queuedId && S.track.id === YT.queuedId) || (typeof SPF !== 'undefined' && SPF.queuedId && S.track.id === SPF.queuedId) || (typeof LF_AUDIO !== 'undefined' && LF_AUDIO.queuedId && S.track.id === LF_AUDIO.queuedId)) return -1;
   if (sameTrack(S.now[S.plCur], S.track)) return S.plCur;
-  return (S.plCur = S.now.findIndex(x => sameTrack(x, S.track)));
+  const i = S.now.findIndex(x => sameTrack(x, S.track));
+  // (a song YouTube Music's autoplay picked: your list keeps its place, so it isn't started over)
+  if (i < 0 && YT.on && YT.svc === 'ytm') return -1;
+  return (S.plCur = i);
 }
 function playIndex(i) {
   console.log('[play] index', i, new Error().stack.split(String.fromCharCode(10)).slice(2, 4).join(' | '));
@@ -786,7 +789,8 @@ function setupPL() {
    (not from your own list). Spotify Premium plays its own queue, which apps can't take songs from. */
 function plUpRemove() {
   const own = YT.on || (typeof spfOn === 'function' && spfOn());
-  const gone = new Set([...S.plSel].map(i => UPN.items[i]?.uri).filter(Boolean)); if (!gone.size) return;
+  const picked = [...S.plSel].map(i => UPN.items[i]).filter(Boolean), gone = new Set(picked.filter(t => !t.auto).map(t => t.uri));
+  if (!gone.size) { if (picked.length) showMsg('YOUTUBE MUSIC PICKS THESE SONGS', 2500); return; }
   if (!own) return showMsg("SPOTIFY DOESN'T LET APPS REMOVE SONGS FROM ITS QUEUE", 3000);
   // one copy of each: the queued one, else the next one in the list, else one before it (repeat)
   const queue = QU.items.slice(), rows = S.now.slice(); let at = S.plCur;
@@ -1028,7 +1032,7 @@ function setupMyLists() {
   const pickDrag = e => {
     // (a song in Up Next or the Queue window)
     const ur = e.target.closest('#upn-list .upn-row, #qu-list .upn-row');
-    if (ur) { const t = (ur.closest('#qu-list') ? QU.items : UPN.items)[+ur.dataset.i]; return t?.uri && !t.episode ? [{ type: 'track', ...t }] : null; }
+    if (ur) { const t = (ur.closest('#qu-list') ? QU.items[+ur.dataset.i] : upnRow(ur)); return t?.uri && !t.episode ? [{ type: 'track', ...t }] : null; }
     const tr = e.target.closest('#grid tbody tr[data-i]'), card = e.target.closest('#cards .ytcard');
     const i = +(tr || card)?.dataset.i; if (Number.isNaN(i)) return null;
     const v = L.view; if (!v) return null;
@@ -2465,7 +2469,7 @@ async function songMenu(e, tracks, src) {
   const items = [
     { label: tracks.length > 1 ? `Play ${songs(tracks.length)}` : 'Play', key: 'Enter', fn: () => {
       if (src.from === 'pl') return playFromPl(src.indices[0]);
-      if (src.from === 'up') return upPlay(UPN.items.findIndex(t => t.uri === tracks[0].uri));   // (it may have moved up meanwhile)
+      if (src.from === 'up') { const i = UPN.items.findIndex(t => t.uri === tracks[0].uri); return i < 0 && tracks[0].auto ? ytAutoPlay(tracks[0]) : upPlay(i); }   // (it may have moved up meanwhile)
       if (src.from === 'queue') return jumpQueue(QU.items.findIndex(t => t.uri === tracks[0].uri));
       playList(tracks, 0);
     } },
@@ -5737,7 +5741,7 @@ function setOnTop(on) {
 /* ------------------------------------------------------------------ Up Next (Spotify's queue)
    Loaded once per song change (and when the window opens or you press RELOAD), so it costs
    Spotify's rate limits almost nothing. */
-const UPN = { items: [], timer: 0, loading: false, at: 0, loadTimer: 0, loadStep: 0 };
+const UPN = { items: [], old: [], timer: 0, loading: false, at: 0, loadTimer: 0, loadStep: 0 };
 const UPN_LOAD_FRAMES = ['Loading.', 'Loading. .', 'Loading. . .'];
 function upnStopAnim() { if (UPN.loadTimer) { clearInterval(UPN.loadTimer); UPN.loadTimer = 0; } }
 function upnStartAnim() {
@@ -5774,6 +5778,14 @@ async function loadUpNext(fromSpotify = false) {
   if (local) {
     const seen = new Set([S.track?.uri, songKey({ name: S.track?.name, artist: S.track?.artists?.[0]?.name })]);
     UPN.items = local.filter(t => { if (!t?.uri) return false; const k = songKey(t); if (seen.has(t.uri) || seen.has(k)) return false; seen.add(t.uri); seen.add(k); return true; });
+    // (after your own songs, YouTube Music's autoplay goes on with its picks)
+    UPN.old = [];
+    if (YT.on && YT.svc === 'ytm' && S.track && !UPN.items.some(t => !QU.items.includes(t))) {
+      const was = S.track.uri, more = await ytAutoComing();
+      if (S.track?.uri !== was || !YT.on) return upNextSoon(200);
+      UPN.items = [...UPN.items, ...more.filter(t => { if (seen.has(t.uri)) return false; seen.add(t.uri); return true; })];
+      UPN.old = ytAutoOld();
+    }
     UPN.at = Date.now();
     renderUpNext(); renderQueue();
     return;
@@ -5803,6 +5815,8 @@ async function loadUpNext(fromSpotify = false) {
   UPN.loading = false;
   renderUpNext(); renderQueue();
 }
+// a row of the window: one that's coming up, or one autoplay played already
+const upnRow = r => (r.dataset.o != null ? UPN.old[+r.dataset.o] : UPN.items[+r.dataset.i]);
 function renderUpNext() {
   if (plUp()) {   // the same songs in the playlist window; what was selected stays selected
     const now = UPN.items.map(t => t.uri), was = UPN.plShown || [];
@@ -5819,17 +5833,25 @@ function renderUpNext() {
     return;
   }
   upnStopAnim();
-  if (!UPN.items.length) { box.innerHTML = '<div class="upn-empty">Nothing coming up yet.<br>Play something, or right-click a song &gt; Add to queue.</div>'; setPx($('#upn-count'), tr('0 NEXT')); return; }
-  box.innerHTML = UPN.items.map((t, i) =>
-    `<div class="upn-row" draggable="true" data-i="${i}" title="${esc(t.artist)} - ${esc(t.name)}">` +
+  const old = UPN.old || [];
+  if (!UPN.items.length && !old.length) { box.innerHTML = '<div class="upn-empty">Nothing coming up yet.<br>Play something, or right-click a song &gt; Add to queue.</div>'; setPx($('#upn-count'), tr('0 NEXT')); return; }
+  const row = (t, i, o) =>
+    `<div class="upn-row${o ? ' old' : i ? '' : ' nx'}" draggable="true" data-${o ? 'o' : 'i'}="${i}" title="${esc(t.artist)} - ${esc(t.name)}">` +
     (t.img ? `<img src="${esc(t.img)}" alt="" loading="lazy">` : '<span class="upn-noimg">\u266A</span>') +
-    `<span class="t">${i + 1}. ${esc(t.artist)} - ${esc(t.name)}</span><span class="d">${fmtLen(t.dur, t.uri)}</span></div>`).join('');
+    `<span class="t">${o ? '' : i + 1 + '. '}${esc(t.artist)} - ${esc(t.name)}</span><span class="d">${fmtLen(t.dur, t.uri)}</span></div>`;
+  const auto = UPN.items.findIndex(t => t.auto), head = (cls, s) => `<div class="upn-hd ${cls}">${esc(tr(s))}</div>`;
+  box.innerHTML = (old.length ? head('was', 'Played by autoplay') + old.map((t, i) => row(t, i, true)).join('') : '') +
+    UPN.items.map((t, i) => (i === auto ? head('next', 'Autoplay: coming up') : '') + row(t, i)).join('');
+  // a new song played: the list opens at what's coming, the played ones are above it
+  const key = old.map(t => t.id).join();
+  if (key !== UPN.oldKey) { UPN.oldKey = key; const at = $('.upn-hd.next', box) || $('.upn-row.nx', box); if (at && old.length) box.scrollTop = at.offsetTop - box.offsetTop - box.clientTop; }
   setPx($('#upn-count'), tr(`${UPN.items.length} NEXT`));
 }
 /* Jump to a queued song: if it's in the Soranix playlist, play it from there (keeps the
    order); otherwise skip forward to it. */
 async function jumpUpNext(i) {
   const t = UPN.items[i]; if (!t || !ready()) return;
+  if (t.auto) return ytAutoPlay(t);
   const k = S.now.findIndex(x => x.uri === t.uri);
   if (k >= 0) return playIndex(k);
   showMsg('SKIPPING TO ' + t.name.toUpperCase(), 2000);
@@ -5837,18 +5859,16 @@ async function jumpUpNext(i) {
 }
 function setupUpNext() {
   const box = $('#upn-list');
-  let sel = -1;
   box.onclick = e => {
     const r = e.target.closest('.upn-row'); if (!r) return;
-    sel = +r.dataset.i;
-    $$('.upn-row', box).forEach(x => x.classList.toggle('sel', +x.dataset.i === sel));
+    $$('.upn-row', box).forEach(x => x.classList.toggle('sel', x === r));
   };
-  box.ondblclick = e => { const r = e.target.closest('.upn-row'); if (r) upPlay(+r.dataset.i); };
+  box.ondblclick = e => { const r = e.target.closest('.upn-row'); if (r) r.dataset.o != null ? ytAutoPlay(upnRow(r)) : upPlay(+r.dataset.i); };
   box.addEventListener('contextmenu', e => {
     const r = e.target.closest('.upn-row'); if (!r) return;
-    songMenu(e, [UPN.items[+r.dataset.i]], { from: 'up' });
+    songMenu(e, [upnRow(r)], { from: 'up' });
   });
-  $('#upn-refresh').onclick = () => { showMsg('RELOADING UP NEXT FROM SPOTIFY', 1000); loadUpNext(true); };
+  $('#upn-refresh').onclick = () => { if (YT.on) return loadUpNext(); showMsg('RELOADING UP NEXT FROM SPOTIFY', 1000); loadUpNext(true); };
   $('#upn-add').onclick = () => { showWin('lib', true); if (S.me) $('#q').focus(); };
   $('#upn-queue').onclick = () => toggleQueueWin(true);
   // load when the window is opened
