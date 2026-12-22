@@ -63,8 +63,10 @@ function lfAudio() {
   return a;
 }
 
+// where the files are served: Soranix's own server (the desktop), or the Android app's relay
+const lfBase = () => window.LF_BASE || location.origin;
 function lfToRow(t) {
-  const art = t.hasCover ? `${location.origin}/lf-art/${t.id}` : '';
+  const art = t.hasCover ? `${lfBase()}/lf-art/${t.id}` : '';
   return {
     type: 'track',
     uri: 'file:' + t.id,
@@ -137,7 +139,7 @@ async function lfPlayRow(row, isQueued = false) {
   S.pos = 0; S.ts = performance.now(); S.paused = false; S.stopped = false;
   S.kbps = meta.kbps || 0;
   S.khz = meta.khz || 0;
-  a.src = `${location.origin}/lf/${meta.id}`;
+  a.src = `${lfBase()}/lf/${meta.id}`;
   a.volume = Math.max(0, Math.min(1, S.vol / 100));
   renderStatus(); renderNowInfo(); renderPL(false); markLibCurrent(); lyricsForCurrent(); upNextSoon(200);
   audioListen('page');

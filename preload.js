@@ -46,9 +46,11 @@ contextBridge.exposeInMainWorld('desktop', {
   // YouTube Music (test): controls the hidden YouTube Music window
   ytm: (fn, args) => ipcRenderer.invoke('ytm', fn, args || []),
   onYtm: cb => ipcRenderer.on('ytm-event', (_e, m) => cb(m)),
+  scOfficial: true,   // (SoundCloud's official API: the Android app hasn't got it yet)
   scapi: (fn, args) => ipcRenderer.invoke('scapi', fn, args || []),
   // Navidrome / Subsonic server (navidrome-main.js)
   ndapi: (fn, args) => ipcRenderer.invoke('ndapi', fn, args || []),
+  ymapi: (fn, args) => ipcRenderer.invoke('ymapi', fn, args),
   // Plex Media Server (plex-main.js)
   pxapi: (fn, args) => ipcRenderer.invoke('pxapi', fn, args || []),
   // Jellyfin server (jellyfin-main.js)

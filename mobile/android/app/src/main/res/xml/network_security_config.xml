@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- plain http: the app's own audio relay (AudioRelay.java), and your own music server on your
+     home network (Navidrome, Plex), which often has no https -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

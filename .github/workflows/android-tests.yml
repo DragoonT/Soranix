@@ -1,0 +1,142 @@
+name: Android tests
+
+# Soranix for Android (mobile/): its tests, and the app built, whenever something it uses
+# changes. The JavaScript tests (mobile/test) need nothing installed; the Java ones (the audio
+# relay and others, mobile/android/app/src/test, with Robolectric) run with Gradle. Coverage of
+# both, the total and the patch (the changed lines; under 80% fails the check), goes in the
+# run's summary and as a note on its checks (a pull request from a fork can't comment). The
+# debug app and the Java coverage report are kept as artifacts of each run.
+on:
+  push:
+    paths:
+      - 'mobile/**'
+      - '*.js'
+      - '*.html'
+      - '*.css'
+      - 'locales/**'
+      - 'vendor/**'
+      - 'package.json'
+      - '.github/workflows/android-tests.yml'
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - '*.js'
+      - '*.html'
+      - '*.css'
+      - 'locales/**'
+      - 'vendor/**'
+      - 'package.json'
+      - '.github/workflows/android-tests.yml'
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      js: ${{ steps.coverage.outputs.js }}
+      java: ${{ steps.coverage.outputs.java }}
+      patch: ${{ steps.coverage.outputs.patch }}
+      patch_lines: ${{ steps.coverage.outputs.patch_lines }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # (the history, to compare a change with what it changed)
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle   # (Gradle's downloads kept between runs)
+
+      # Robolectric's Android (android-all, ~150 MB a version), downloaded from Maven Central on
+      # first use: kept between runs, so a run seldom depends on that download
+      - uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('mobile/android/app/build.gradle') }}
+          restore-keys: robolectric-
+
+      - name: JavaScript tests (with coverage)
+        working-directory: mobile
+        run: |
+          set -o pipefail
+          node --test --experimental-test-coverage --test-coverage-include="web/**" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination=lcov.info "test/*.test.js"
+
+      - name: The page into the Android project
+        working-directory: mobile
+        run: node sync-web.js
+
+      - name: Java tests, and the app built
+        working-directory: mobile/android
+        # (once more if Robolectric's download from Maven Central failed, and only then: a test
+        #  that fails is never run again)
+        run: |
+          set -o pipefail
+          run() { ./gradlew --no-daemon testDebugUnitTest createDebugUnitTestCoverageReport assembleDebug 2>&1 | tee gradle.log; }
+          if ! run; then
+            grep -q 'MavenArtifactFetcher' gradle.log || exit 1
+            echo "::warning title=Robolectric's download::Android's classes couldn't be downloaded from Maven Central; trying once more"
+            sleep 20
+            run
+          fi
+
+      # The total, and the patch: the lines this change added or changed (since the pull
+      # request's base, or the push's previous commit), at least 80% of them run by a test
+      - name: Coverage (total and patch; the run's summary and a note on the checks)
+        id: coverage
+        working-directory: mobile
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            BASE=$(git merge-base HEAD origin/main 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -1)
+          fi
+          node coverage-report.js --lcov lcov.info --jacoco android/app/build/reports/coverage/test/debug/report.xml --base "$BASE"
+
+      - name: Java coverage report
+        uses: actions/upload-artifact@v7
+        with:
+          name: java-coverage
+          path: mobile/android/app/build/reports/coverage/test/debug/
+          retention-days: 14
+
+      - name: Java test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: java-test-reports
+          path: mobile/android/app/build/reports/tests/
+
+      - name: The debug app
+        uses: actions/upload-artifact@v7
+        with:
+          name: soranix-android-debug
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+  # The coverage as a check of its own, its numbers in its name (what shows in a pull request's
+  # checks list: a pull request from a fork can't comment or write checks' text); it fails when
+  # less than 80% of the changed lines are run by a test
+  coverage:
+    needs: test
+    if: ${{ needs.test.outputs.js != '' }}
+    name: "Coverage: JavaScript ${{ needs.test.outputs.js }}% · Java ${{ needs.test.outputs.java }}% · patch ${{ needs.test.outputs.patch }}%"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Patch at least 80% run by a test
+        env:
+          PATCH: ${{ needs.test.outputs.patch }}
+          LINES: ${{ needs.test.outputs.patch_lines }}
+        run: |
+          echo "Patch: $PATCH% ($LINES changed lines run by a test); the lines not run are listed in the Android tests run's summary."
+          if [ "$PATCH" != "-" ] && awk "BEGIN { exit !($PATCH < 80) }"; then
+            echo "::error title=Patch coverage::$PATCH% of the changed lines run by a test, under 80%"
+            exit 1
+          fi

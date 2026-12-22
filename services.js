@@ -12,6 +12,7 @@
     sc: { name: 'SoundCloud', kind: 'ondemand', liked: 'Likes', buttons: ['favorite', 'shuffle', 'like', 'repeat'] },
     lf: { name: 'Local player', kind: 'library', liked: 'All songs', buttons: ['favorite', 'shuffle', 'repeat', 'like'] },
     nd: { name: 'Navidrome', kind: 'library', liked: 'Starred songs', buttons: ['favorite', 'shuffle', 'like', 'repeat'] },
+    ym: { name: 'Yandex Music', kind: 'ondemand', liked: 'Liked songs', buttons: ['favorite', 'shuffle', 'like', 'repeat'] },
     px: { name: 'Plex', kind: 'library', liked: 'Top rated songs', buttons: ['favorite', 'shuffle', 'like', 'repeat'] },
     jf: { name: 'Jellyfin', kind: 'library', liked: 'Favorite songs', buttons: ['favorite', 'shuffle', 'like', 'repeat'] },
     rb: { name: 'Radio', kind: 'live', liked: 'Favorite stations', buttons: ['favorite', 'like'] },

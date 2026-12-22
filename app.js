@@ -257,7 +257,9 @@ function loadSDK() {
   document.head.appendChild(s);
 }
 function initPlayer() {
-  if (S.player) return;
+  // (Spotify Free plays through YouTube Music: Spotify's own player can't play for it, and would
+  //  take its place if it finished loading after a switch to Free)
+  if (S.player || (typeof spfOn === 'function' && spfOn())) return;
   const p = new Spotify.Player({ name: 'Soranix', getOAuthToken: cb => getToken().then(cb).catch(() => {}), volume: S.vol / 100 });
   S.player = p;
   p.addListener('ready', ({ device_id }) => { S.deviceId = device_id; showMsg('SORANIX READY - PRESS PLAY', 2500); switchDone('Spotify'); mixResume(); if (typeof remoteResume === 'function') remoteResume(); });
@@ -980,9 +982,9 @@ function toggleMyLists(on = !isShown('mx')) {
 function renderMyLists() {
   const box = $('#mx-lists'); if (!box) return;
   box.innerHTML = MIX.lists.length ? MIX.lists.map(l => {
-    const n = { sp: 0, yt: 0, sc: 0, lf: 0, nd: 0, px: 0, jf: 0, rb: 0, pd: 0, ti: 0 }; l.songs.forEach(s => n[svcOfRow(s)]++);
+    const n = { sp: 0, yt: 0, sc: 0, lf: 0, nd: 0, px: 0, jf: 0, ym: 0, rb: 0, pd: 0, ti: 0 }; l.songs.forEach(s => n[svcOfRow(s)]++);
     return `<div class="mx-list${l.id === MXV.sel ? ' sel' : ''}" data-id="${esc(l.id)}" title="${esc(l.name)}">` +
-      `<span class="n">${esc(l.name)}</span><span class="c"><b class="svc-sp" title="Spotify songs">${n.sp}</b> <b class="svc-yt" title="YouTube Music songs">${n.yt}</b> <b class="svc-sc" title="SoundCloud songs">${n.sc}</b> <b class="svc-lf" title="Local songs">${n.lf}</b>${n.nd ? ` <b class="svc-nd" title="Navidrome songs">${n.nd}</b>` : ''}${n.px ? ` <b class="svc-px" title="Plex songs">${n.px}</b>` : ''}${n.jf ? ` <b class="svc-jf" title="Jellyfin songs">${n.jf}</b>` : ''}${n.rb ? ` <b class="svc-rb" title="Radio stations">${n.rb}</b>` : ''}${n.pd ? ` <b class="svc-pd" title="Pandora songs">${n.pd}</b>` : ''}${n.ti ? ` <b class="svc-ti" title="TuneIn stations">${n.ti}</b>` : ''}</span></div>`;
+      `<span class="n">${esc(l.name)}</span><span class="c"><b class="svc-sp" title="Spotify songs">${n.sp}</b> <b class="svc-yt" title="YouTube Music songs">${n.yt}</b> <b class="svc-sc" title="SoundCloud songs">${n.sc}</b> <b class="svc-lf" title="Local songs">${n.lf}</b>${n.nd ? ` <b class="svc-nd" title="Navidrome songs">${n.nd}</b>` : ''}${n.ym ? ` <b class="svc-ym" title="Yandex Music songs">${n.ym}</b>` : ''}${n.px ? ` <b class="svc-px" title="Plex songs">${n.px}</b>` : ''}${n.jf ? ` <b class="svc-jf" title="Jellyfin songs">${n.jf}</b>` : ''}${n.rb ? ` <b class="svc-rb" title="Radio stations">${n.rb}</b>` : ''}${n.pd ? ` <b class="svc-pd" title="Pandora songs">${n.pd}</b>` : ''}${n.ti ? ` <b class="svc-ti" title="TuneIn stations">${n.ti}</b>` : ''}</span></div>`;
   }).join('') : '<div class="mx-empty">No lists yet.<br>Press New, or Save playlist window.</div>';
   const l = mixById(MXV.sel);
   $('#mx-head').textContent = l ? `${l.name}  \u00B7  ${songs(l.songs.length)}` : '';
@@ -2787,6 +2789,10 @@ async function boot() {
   startupSound();      // Settings > Startup sound
   requestAnimationFrame(frame);
   const p = new URLSearchParams(location.search);
+  // the page's other scripts first (spf.js, local.js... load after this file): without them
+  // Spotify Free isn't known yet and Spotify's own player was started for it. (The desktop's
+  // wait for the monitor list below used to give them the time; the Android app has none.)
+  if (document.readyState === 'loading') await new Promise(r => addEventListener('DOMContentLoaded', r, { once: true }));
   // Spotify or YouTube Music (coming back from Spotify's login page: Spotify, of course)
   // (Choose your music opens on the player's monitor: the monitors must be known first)
   await Promise.race([S.displaysReady, sleep(1500)]);
@@ -2905,7 +2911,8 @@ function lyrLookup(t, info) {
     // a song from your own files: its own lyrics (.lrc next to it, or in its tags) first
     const loc = svcOfRow(t) === 'lf' && typeof lfLyrics === 'function' ? await lfLyrics(t) : null;
     // (a Navidrome, Plex or Jellyfin song: the server's own timed lyrics first)
-    const j = loc || await withNdLyrics(t, () => withPxLyrics(t, () => withJfLyrics(t, () => (smart ? smartLyrics(t, info) : YT.on && !(typeof locOn === 'function' && locOn()) ? ytLyrics(t, info) : fetchLyrics(info)))));
+    let j = loc || await withNdLyrics(t, () => withPxLyrics(t, () => withJfLyrics(t, () => (smart ? smartLyrics(t, info) : YT.on && !(typeof locOn === 'function' && locOn()) ? ytLyrics(t, info) : fetchLyrics(info)))));
+    if (!j && svcOfRow(t) === 'ym') j = await ymFallbackLyrics(t);   // (a Yandex Music song: Yandex's own lyrics last)
     // (Smart lyrics switched while this ran: its answer is for the other setting, not kept)
     if (smart === lyrSmartOn()) LYR.cache.set(key, j);
     return j;
@@ -2934,7 +2941,7 @@ async function lyricsForCurrent() {
   lyrUseOffset(key, j, info);
   // where these lyrics came from (YouTube Music mode tries lyrics timed to the exact song first)
   const smart = j?.smart ? ' (smart)' : '';
-  $('.lyr-src').textContent = j?.limusic ? 'lyrics: synced to this song' + smart : j?.picked ? 'lyrics: lrclib.net (your pick)' : j?.source === 'netease' ? 'lyrics: netease' + smart : j?.source === 'navidrome' || j?.source === 'plex' || j?.source === 'jellyfin' ? 'lyrics: your server' : j?.localSource === 'local .lrc' ? 'lyrics: local .lrc' : j?.localSource ? 'lyrics: in the file' : j ? 'lyrics: lrclib.net' + smart : 'lyrics: none found';
+  $('.lyr-src').textContent = j?.limusic ? 'lyrics: synced to this song' + smart : j?.picked ? 'lyrics: lrclib.net (your pick)' : j?.source === 'netease' ? 'lyrics: netease' + smart : j?.source === 'yandex' ? 'lyrics: Yandex Music' : j?.source === 'navidrome' || j?.source === 'plex' || j?.source === 'jellyfin' ? 'lyrics: your server' : j?.localSource === 'local .lrc' ? 'lyrics: local .lrc' : j?.localSource ? 'lyrics: in the file' : j ? 'lyrics: lrclib.net' + smart : 'lyrics: none found';
   $('.lyr-src').title = j?.limusic ? 'Lyrics timed to this exact song on YouTube Music'
     : j?.picked ? 'From LRCLIB (lrclib.net), picked by you with Search'
     : j?.localSource === 'local .lrc' ? 'From the .lrc file next to the song'
@@ -4714,7 +4721,7 @@ const ABOUT_CREDITS = [
   'CONTRIBUTORS',
   // (everyone whose work is in Soranix, by their GitHub name; the README's Credits has the same list: test/credits.test.js)
   'mixooo: made Soranix',
-  'jasonkemm: Pandora, TuneIn, Favorites and Recent, startup sound, skinned window frames, and many fixes',
+  'jasonkemm: Soranix for Android, Pandora, TuneIn, Favorites and Recent, startup sound, skinned window frames, and many fixes',
   'brandonpierce: Mac fixes, the Windows build on GitHub, FLAC and download fixes, skin colours',
   'zubir2k: Plex, Radio, portable mode, Bahasa Melayu, Local API additions',
   'UsefAyman: the first Mac and Linux builds',
@@ -4725,7 +4732,7 @@ const ABOUT_CREDITS = [
   'yeager: Swedish, and the translation system',
   'csekri: Jellyfin',
   'Breakerz: the Local API, and MCP for AI agents',
-  'Yodalus: Russian',
+  'Yodalus: Yandex Music, Russian',
   'SDNick484: support for Linux distribution packages',
   'ktxed: sharp sizes on Retina screens',
   'nowimhere3: MilkDrop fullscreen across two screens',

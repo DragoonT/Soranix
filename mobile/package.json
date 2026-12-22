@@ -1,0 +1,14 @@
+{
+  "name": "soranix-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Soranix for Android: the Soranix player in an Android app",
+  "scripts": {
+    "web": "node sync-web.js",
+    "apk": "node sync-web.js && cd android && ./gradlew assembleDebug",
+    "test": "node --test \"test/*.test.js\"",
+    "test:java": "cd android && ./gradlew testDebugUnitTest",
+    "test:all": "npm test && npm run test:java",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"web/**\" --test-reporter=dot --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=lcov.info \"test/*.test.js\" && cd android && ./gradlew -q testDebugUnitTest createDebugUnitTestCoverageReport && cd .. && node coverage-report.js --lcov lcov.info --jacoco android/app/build/reports/coverage/test/debug/report.xml --base \"$(git merge-base HEAD origin/main)\""
+  }
+}

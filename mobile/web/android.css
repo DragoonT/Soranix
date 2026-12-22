@@ -1,0 +1,108 @@
+/* Soranix for Android: the phone layout.
+   - player, equalizer and playlist stacked from the top, scaled to the screen's width
+     (their --z zoom is set by android.js), the playlist taking the rest of the height;
+   - every other window (library, lyrics, MilkDrop, artist...) opens over the whole screen and
+     its close button (x) brings you back to the player. */
+html.android, html.android body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+html.android body { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+html.android #desktop { position: relative; display: flex; flex-direction: column; height: 100%; overflow-x: hidden; overflow-y: auto; }
+html.android .win.classic { position: relative !important; left: 0 !important; top: 0 !important; flex: none; margin: 0 auto; }
+/* (the windows' order in the stack: android.js, which keeps the one you choose) */
+/* the big ones (library, Now Playing, Artist, MilkDrop...) are in the stack too (android.js): a column wide,
+   a height of their own (--sx-w, --sx-h) */
+html.android #desktop > .win.lib:not(.md-full) {
+  position: relative !important; left: 0 !important; top: 0 !important; flex: none;
+  width: var(--sx-w, 100%) !important; height: var(--sx-h, 480px) !important; max-width: none !important; margin: 0 auto;
+}
+/* MilkDrop full screen is the one that isn't: it covers everything */
+html.android .win.lib.md-full { position: fixed !important; left: 0 !important; top: 0 !important; width: 100vw !important; height: 100% !important; max-width: none !important; z-index: 99990 !important; }
+/* nothing to drag or resize with a finger */
+html.android .rz, html.android .plgrip { display: none !important; }
+/* a long-press opens Soranix's menu, not the browser's text selection */
+html.android body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+html.android input, html.android textarea { -webkit-user-select: text; user-select: text; }
+/* the library, phone style: the list of sections (Search, Discover, your stations...) first;
+   tapping one opens it over the whole width; ◀ or Back goes back to the list */
+html.android .libmain { position: relative; }
+html.android .libmain .libsplit { display: none !important; }
+html.android .libmain .treecol { width: 100% !important; flex: 1 1 auto !important; }
+html.android .libmain .pane { display: none !important; }
+html.android .libmain.sx-pane:not(.sx-split) .treecol { display: none !important; }
+html.android .libmain.sx-pane:not(.sx-split) .pane { display: flex !important; width: 100% !important; }
+/* room for both (android.js): the desktop's layout, the sections left, their contents right */
+html.android .libmain.sx-split .treecol { width: 260px !important; flex: none !important; }
+html.android .libmain.sx-split .pane { display: flex !important; flex: 1 1 auto; min-width: 0; }
+html.android #tree .node { min-height: 40px; display: flex; align-items: center; }
+/* MilkDrop full screen (double-tap it; double-tap again or Back to leave): over everything */
+html.android #w-md.md-full { top: 0 !important; height: 100% !important; z-index: 99990 !important; }
+/* the stack scrolls with a finger when it's taller than the screen (equalizer, visualizer and
+   playlist open): no scrollbar down the right edge (it covered the windows' corner buttons) */
+html.android #desktop { scrollbar-width: none; }
+html.android #desktop::-webkit-scrollbar { display: none; width: 0; height: 0; }
+/* the Local player: on a phone Android lists all the music already (android-local.js), so the
+   desktop's folder and file pickers and its downloads shortcut aren't shown */
+html.android .chips:has(#th-open-folder),
+html.android #tree .node[data-id="lf:add-dl"],
+html.android #tree .node.grp:has(+ .node[data-id="lf:add-dl"]) { display: none !important; }
+
+/* landscape: two halves, each a stack (android.js halves: each window's place); the page scrolls
+   as one; the big windows over the right half */
+html.android.sx-wide #desktop { display: block; }
+html.android.sx-wide #desktop > .win.classic { position: absolute !important; left: var(--sx-x, 0px) !important; top: var(--sx-y, 0px) !important; margin: 0; }
+html.android.sx-wide #w-pl .zoom { zoom: var(--pz, var(--z)); }
+html.android.sx-wide #desktop > .win.lib:not(.md-full) { position: absolute !important; left: var(--sx-x, 0px) !important; top: var(--sx-y, 0px) !important; margin: 0; }
+/* the grab bar under Up Next, the visualizer and the queue: drag it to set their height */
+/* the resize handle is Winamp's own: the little triangle at a window's bottom right (the skin's picture); a finger-sized area over it, drag
+   up and down for the height (a panel, in landscape: right or left for the whole width or half) */
+html.android .win > .sx-grip { position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; margin: 0; z-index: 6; touch-action: none; }
+html.android .win.hidden .sx-grip { display: none; }
+/* a window being moved in the stack (its title bar dragged): it follows the finger */
+html.android .win.sx-moving { z-index: 60 !important; opacity: .85; box-shadow: 0 6px 18px #000a; }
+html.android .win .title { touch-action: none; }
+/* the logo's service switch: one long row of 8 services was far wider than the screen (Spotify,
+   the first, was off its left edge): here two rows of four, as wide as the player, and the
+   service playing now lit up in place of the sliding knob (which only works in one row) */
+html.android .svc-toggle { display: grid; grid-template-columns: repeat(4, 1fr); width: 263px !important; height: auto; }
+html.android .svc-toggle span { line-height: 22px; }
+html.android .svc-toggle .knob { display: none; }
+html.android .svc-toggle.on-spotify span[data-s=spotify], html.android .svc-toggle.on-ytm span[data-s=ytm],
+html.android .svc-toggle.on-sc span[data-s=sc], html.android .svc-toggle.on-lf span[data-s=lf],
+html.android .svc-toggle.on-nd span[data-s=nd], html.android .svc-toggle.on-px span[data-s=px],
+html.android .svc-toggle.on-rb span[data-s=rb], html.android .svc-toggle.on-pd span[data-s=pd] { background: #2c2e4a; box-shadow: inset 0 0 0 1px #7a7d96; }
+/* the sliders (volume, balance, position, the equalizer's): a finger dragging one moves the slider,
+   never the page under it */
+html.android #vol, html.android #bal, html.android #seek, html.android #mvol, html.android #mseek, html.android #eqz-body .vs { touch-action: none; }
+
+/* the library, for fingers: Play / Enqueue / More one bar across the bottom, at the left; bigger buttons,
+   rows and tabs (a tap on a row plays it: it has to be easy to hit the right one) */
+html.android #w-lib .lib-body { flex-direction: column; }
+html.android #w-lib .lib-body > .libfoot { flex: none; gap: 8px; padding-top: 4px; }
+html.android #w-lib .libfoot .btn { min-height: 44px; min-width: 88px; padding: 0 16px; font-size: 15px; }
+html.android #w-lib .libstatus { font-size: 13px; }
+html.android #w-lib .libmain:not(.sx-pane):not(.sx-split) ~ .libfoot { display: none; }
+html.android #w-lib .searchbar .btn, html.android #w-lib .searchbar input { min-height: 40px; font-size: 14px; }
+html.android #w-lib .searchbar .btn { min-width: 40px; }
+html.android #w-lib .tabs .btn, html.android #w-lib .viewhead .btn { min-height: 36px; font-size: 13px; }
+html.android #w-lib .grid td { height: 40px; }
+html.android #w-lib .tree { font-size: 14px; }
+/* the sections' indents: a heading flush left, what's under it indented, each level a step deeper
+   (the page's own indent has headings and their items at the same edge, so nothing reads as inside) */
+html.android #w-lib .tree .node.grp { padding-left: 8px; }
+/* (the page counts a heading as a level: stations under 'Stations (55)' are --lvl 1 but sit where any item under a heading does) */
+html.android #w-lib .tree .node:not(.grp) { padding-left: calc(24px + max(0px, (var(--lvl, 0) - 1) * 16px)); }
+
+/* every window's title bar the same height: the title bars' sizes and letters are the page's (skin.js; the panels' titles in the pixel
+   font: index.html). Unskinned, the panels' (20 px) are scaled by --z like the classic windows' (14 px), as the skin's are */
+html.android .win.lib > .title { zoom: calc(var(--z, 1) * .7); }
+/* the skin brightens the title bar of the window that has the focus; in the stack nothing overlaps, so a focus highlight tells nothing
+   (and made the library, the one you've just used, the odd one out): every title bar, and the plate round its text, the dim one, as
+   Winamp's and the Equalizer's are */
+html.android body.skinned.sk-gen .win.lib > .title, html.android body.skinned.sk-gen .classic:is(#w-eq, #w-qu, #w-vz) .title {
+  background: var(--sc-gTLi) left top no-repeat, var(--sc-gTRi) right top no-repeat, var(--sc-gTFi) 0 0 repeat-x; }
+html.android body.skinned.sk-gen .win.lib > .title .tname, html.android body.skinned.sk-gen .classic:is(#w-eq, #w-qu, #w-vz) .title .tname {
+  background: var(--sc-gTLEi) left top no-repeat, var(--sc-gTREi) right top no-repeat, var(--sc-gTCi) 0 0 repeat-x; }
+
+/* The player's size is the layout's: half the screen's width in landscape, the full width otherwise (android.js, fit).
+   The corner grip that resizes the player on the desktop would only leave it small beside the windows, saved as the
+   zoom, until the next layout */
+html.android .maingrip { display: none !important; }

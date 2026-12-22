@@ -41,9 +41,13 @@ test('nothing guessed: a genre with no category, "music" and "new" alone match n
 //  silent; the desktop now allows it before a song plays, as for Radio's stations)
 test('a Pandora song lets the page read its sound first (the equalizer hears it)', () => {
   const fs = require('fs'), path = require('path');
+  // (what Pandora is asked is in pandora-core.js, shared with Android; the desktop's part in pandora-main.js)
+  const core = fs.readFileSync(path.join(__dirname, '..', 'pandora-core.js'), 'utf8');
   const src = fs.readFileSync(path.join(__dirname, '..', 'pandora-main.js'), 'utf8');
-  const stream = /async stream\(id\) \{[\s\S]*?\n {4}\},/.exec(src)[0];
+  const stream = /async stream\(id\) \{[\s\S]*?\n {4}\},/.exec(core)[0];
   assert.match(stream, /onStream\(\);\s*return \{ url: t\.url/, 'just before the song\'s address is given');
+  assert.match(core, /function create\(\{ post: httpPost, blowfish, store, onStream = \(\) => \{\} \}\)/);
+  assert.match(src, /create\(\{ post, blowfish, store, onStream \}\)/);
   assert.match(src, /function register\(ipcMain, app, \{ onStream = \(\) => \{\} \} = \{\}\)/);
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8'), /require\('\.\/pandora-main'\)\.register\(ipcMain, app, \{ onStream: allowRadioSound \}\)/);
 });

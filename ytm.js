@@ -19,6 +19,8 @@ const WEB = {
   px: { name: 'Plex', up: 'PLEX', pre: 'px:', row: 'px', cls: 'svc-px', color: '#E5A00D', snap: true, logo: 'pxLogo4', logoColor: '#E5A00D', logoColor2: '#1A1A1A', queue: 'myQueuePX', liked: 'Top rated songs', edit: true, likeOn: 'Rate 5 stars on Plex', likeOff: 'Clear Plex rating' },
   // Jellyfin (jellyfin.js), blue; its logo purple and blue
   jf: { name: 'Jellyfin', up: 'JELLYFIN', pre: 'jf:', row: 'jf', cls: 'svc-jf', color: '#00A4DC', snap: true, logo: 'jfLogo1', logoColor: '#AA5CC3', logoColor2: '#00A4DC', queue: 'myQueueJF', liked: 'Favorite songs', edit: true, likeOn: 'Add to Jellyfin favorites', likeOff: 'Remove from favorites' },
+  // Yandex Music (yandex.js), yellow
+  ym: { name: 'Yandex Music', up: 'YANDEX MUSIC', pre: 'ym:', row: 'ym', cls: 'svc-ym', color: '#FFCC00', snap: true, logo: 'ndLogo2', logoColor: '#FFCC00', queue: 'myQueueYM', liked: 'Liked songs', edit: false, likeOn: 'Like on Yandex Music', likeOff: 'Remove from Likes' },
   // Radio Browser (radio.js), mint-teal
   rb: { name: 'Radio', up: 'RADIO', pre: 'rb:', row: 'rb', cls: 'svc-rb', color: '#2EE6A8', snap: true, logo: 'rbLogo1', logoColor: '#2EE6A8', queue: 'myQueueRB', liked: 'Favorite stations', edit: false, likeOn: 'Save to Favorite stations', likeOff: 'Remove from Favorite stations' },
   // Pandora (stations, USA only: pandora.js), blue
@@ -42,6 +44,7 @@ WEB.nd.volFrom = WEB.nd.hue; WEB.nd.volTo = 300;   // (Navidrome: violet to mage
 WEB.rb.volFrom = WEB.rb.hue; WEB.rb.volTo = 195;   // (Radio: mint to cyan)
 WEB.px.volFrom = WEB.px.hue; WEB.px.volTo = 22;    // (Plex: gold to amber)
 WEB.jf.volFrom = WEB.jf.hue; WEB.jf.volTo = 285;   // (Jellyfin: blue to purple)
+WEB.ym.volFrom = WEB.ym.hue; WEB.ym.volTo = 28;    // (Yandex Music: yellow to orange)
 WEB.pd.volFrom = WEB.pd.hue; WEB.pd.volTo = 190;   // (Pandora: blue to cyan)
 WEB.ti.volFrom = WEB.ti.hue; WEB.ti.volTo = 205;   // (TuneIn: teal to sky blue)
 const W = () => WEB[YT.svc];
@@ -156,7 +159,7 @@ const SC_LOCAL = {
   async cue(id) { try { SCP.cued = { id: String(id), at: Date.now(), s: await scApi('stream', String(id)) }; } catch {} return true; },
 };
 const scRoute = (fn, args) => (fn in SC_LOCAL ? Promise.resolve().then(() => SC_LOCAL[fn](...args)) : window.desktop.scapi(fn, args));
-const webCall = (svc, fn, ...args) => (svc === 'sc' ? scRoute(fn, args) : svc === 'nd' ? ndRoute(fn, args) : svc === 'px' ? pxRoute(fn, args) : svc === 'jf' ? jfRoute(fn, args) : svc === 'rb' ? rbRoute(fn, args) : svc === 'pd' ? pdRoute(fn, args) : svc === 'ti' ? tiRoute(fn, args) : window.desktop.ytm(fn, args))
+const webCall = (svc, fn, ...args) => (svc === 'sc' ? scRoute(fn, args) : svc === 'nd' ? ndRoute(fn, args) : svc === 'px' ? pxRoute(fn, args) : svc === 'jf' ? jfRoute(fn, args) : svc === 'ym' ? ymRoute(fn, args) : svc === 'rb' ? rbRoute(fn, args) : svc === 'pd' ? pdRoute(fn, args) : svc === 'ti' ? tiRoute(fn, args) : window.desktop.ytm(fn, args))
   .catch(e => {
     // switching service: the old one's window closes with a question still open, and this page restarts. Nobody's waiting
     if (YT.leaving) return new Promise(() => {});
@@ -164,10 +167,10 @@ const webCall = (svc, fn, ...args) => (svc === 'sc' ? scRoute(fn, args) : svc ==
     throw new Error(msg);
   });
 const ytCall = (fn, ...args) => webCall(YT.svc, fn, ...args);
-// the service a row belongs to ('sp' Spotify, 'yt' YouTube Music, 'sc' SoundCloud, 'lf' Local player, 'nd' Navidrome, 'px' Plex, 'jf' Jellyfin, 'rb' Radio, 'pd' Pandora, 'ti' TuneIn), and the one playing
-const svcOfRow = t => { const u = t?.uri || ''; return /^ytm:/.test(u) ? 'yt' : /^sc:/.test(u) ? 'sc' : /^file:/.test(u) ? 'lf' : /^nd:/.test(u) ? 'nd' : /^px:/.test(u) ? 'px' : /^jf:/.test(u) ? 'jf' : /^rb:/.test(u) ? 'rb' : /^pd:/.test(u) ? 'pd' : /^ti:/.test(u) ? 'ti' : 'sp'; };
+// the service a row belongs to ('sp' Spotify, 'yt' YouTube Music, 'sc' SoundCloud, 'lf' Local player, 'nd' Navidrome, 'px' Plex, 'jf' Jellyfin, 'ym' Yandex Music, 'rb' Radio, 'pd' Pandora, 'ti' TuneIn), and the one playing
+const svcOfRow = t => { const u = t?.uri || ''; return /^ytm:/.test(u) ? 'yt' : /^sc:/.test(u) ? 'sc' : /^file:/.test(u) ? 'lf' : /^nd:/.test(u) ? 'nd' : /^px:/.test(u) ? 'px' : /^jf:/.test(u) ? 'jf' : /^ym:/.test(u) ? 'ym' : /^rb:/.test(u) ? 'rb' : /^pd:/.test(u) ? 'pd' : /^ti:/.test(u) ? 'ti' : 'sp'; };
 const curRow = () => (YT.on ? W().row : 'sp');
-const ROW_SVC = { sp: 'spotify', yt: 'ytm', sc: 'sc', lf: 'lf', nd: 'nd', px: 'px', jf: 'jf', rb: 'rb', pd: 'pd', ti: 'ti' }, SVC_NAME = { spotify: 'Spotify', ytm: 'YouTube Music', sc: 'SoundCloud', lf: 'Local player', nd: 'Navidrome', px: 'Plex', jf: 'Jellyfin', rb: 'Radio', pd: 'Pandora', ti: 'TuneIn' };
+const ROW_SVC = { sp: 'spotify', yt: 'ytm', sc: 'sc', lf: 'lf', nd: 'nd', px: 'px', jf: 'jf', ym: 'ym', rb: 'rb', pd: 'pd', ti: 'ti' }, SVC_NAME = { spotify: 'Spotify', ytm: 'YouTube Music', sc: 'SoundCloud', lf: 'Local player', nd: 'Navidrome', px: 'Plex', jf: 'Jellyfin', ym: 'Yandex Music', rb: 'Radio', pd: 'Pandora', ti: 'TuneIn' };
 
 /* ---------- choosing the service ---------- */
 // how long a switch took, from the click until the new service can play (in the log)
@@ -201,7 +204,7 @@ function svcDialog(title, body) {
   for (const k of Object.keys(SVC_CLS)) if (WEB[k]) redLogoUrl(url => { const i = back.querySelector(`[data-s="${k}"] .svc-logo`); if (i) i.style.backgroundImage = `url(${url})`; }, k);
   return { back, close: () => { others.forEach(el => el.inert = false); back.remove(); } };
 }
-const SVC_CLS = { spotify: 'svc-sp', ytm: 'svc-yt', sc: 'svc-sc', nd: 'svc-nd', px: 'svc-px', jf: 'svc-jf', rb: 'svc-rb', pd: 'svc-pd', ti: 'svc-ti', lf: 'svc-lf' };   // in the questions' order
+const SVC_CLS = { spotify: 'svc-sp', ytm: 'svc-yt', sc: 'svc-sc', nd: 'svc-nd', px: 'svc-px', jf: 'svc-jf', ym: 'svc-ym', rb: 'svc-rb', pd: 'svc-pd', ti: 'svc-ti', lf: 'svc-lf' };   // in the questions' order
 const svcName = k => SVC_SWITCH.find(x => x[0] === k)[2];
 const svcSave = list => { LS.set('svcShow', list); LS.set('svcKnown', SVC_SWITCH.map(x => x[0])); };
 /* "Which services do you use?": once after installing or updating Soranix, and again only when an
@@ -237,6 +240,12 @@ function pickServices() {
   });
 }
 async function chooseService() {
+  // Android app: the services it has (window.desktop.services), the last one used or the first
+  const have = window.desktop?.services;
+  if (have) {
+    const now = LS.get('serviceNow', ''); LS.del('serviceNow');
+    return [now, LS.get('service', '')].find(x => have.includes(x)) || have[0];
+  }
   if (!window.desktop?.ytm) return 'spotify';       // browser copy: Spotify only
   // just switched with the logo or Settings: no need to ask again
   // started with music files: they play, in the Local player
@@ -313,6 +322,7 @@ function serviceMenu() {
     { label: 'SoundCloud (test)', check: cur === 'sc', disabled: !window.desktop?.scapi, fn: () => cur !== 'sc' && switchService('sc') },
     { label: 'Local player (your PC)', check: cur === 'lf', disabled: !window.desktop?.lf, fn: () => cur !== 'lf' && switchService('lf') },
     { label: 'Navidrome (your server)', check: cur === 'nd', disabled: !window.desktop?.ndapi, fn: () => cur !== 'nd' && switchService('nd') },
+    { label: 'Yandex Music', check: cur === 'ym', disabled: !window.desktop?.ymapi, fn: () => cur !== 'ym' && switchService('ym') },
     { label: 'Plex (your server)', check: cur === 'px', disabled: !window.desktop?.pxapi, fn: () => cur !== 'px' && switchService('px') },
     { label: 'Jellyfin (your server)', check: cur === 'jf', disabled: !window.desktop?.jfapi, fn: () => cur !== 'jf' && switchService('jf') },
     { label: 'Radio (radio-browser.info)', check: cur === 'rb', disabled: !window.desktop?.rbapi, fn: () => cur !== 'rb' && switchService('rb') },
@@ -334,10 +344,13 @@ const SVC_SWITCH = [
   ['spotify', 'SPOTIFY', 'Spotify', 'Play Spotify'],
   ['ytm', 'YT MUSIC', 'YouTube Music', 'Play YouTube Music (test)'],
   ['sc', 'SOUNDCLOUD', 'SoundCloud', 'Play SoundCloud (test)'],
+  ['ym', 'YANDEX', 'Yandex Music', 'Play Yandex Music and My Wave (test)'],
   ['pd', 'PANDORA', 'Pandora', 'Play Pandora stations (USA only)'],
   ['ti', 'TUNEIN', 'TuneIn', 'Play TuneIn radio stations and podcasts'],
   ['lf', 'LOCAL', 'Local player', 'Play local music files from your PC'],
 ];
+// (the Android app has no Jellyfin or Yandex Music yet, and not SoundCloud's official API: they aren't offered there)
+for (const [k, api] of [['jf', 'jfapi'], ['ym', 'ymapi'], ['sc', 'scOfficial']]) if (window.desktop && !window.desktop[api]) { SVC_SWITCH.splice(SVC_SWITCH.findIndex(x => x[0] === k), 1); delete SVC_CLS[k]; }
 // (a service added after you chose shows too: only the ones you unticked stay hidden)
 const svcShown = () => {
   const v = LS.get('svcShow', null), all = SVC_SWITCH.map(x => x[0]);
@@ -353,7 +366,8 @@ function serviceSwitch() {
   const old = $('.svcfly'); if (old) { old.remove(); reportShape(); return; }
   const cur = YT.on ? YT.svc : 'spotify';
   // only the services chosen in Settings (the one playing now always shows)
-  const shown = svcShown(), list = SVC_SWITCH.filter(([k]) => k === cur || shown.includes(k));
+  const shown = svcShown(), have = window.desktop?.services,
+    list = SVC_SWITCH.filter(([k]) => k === cur || (shown.includes(k) && (!have || have.includes(k))));
   const knobAt = k => { const i = Math.max(0, list.findIndex(x => x[0] === k)), n = list.length;
     Object.assign(el.querySelector('.knob').style, { left: `calc(${i * 100 / n}% + 1px)`, width: `calc(${100 / n}% - 2px)` }); };
   const el = document.createElement('div');
@@ -878,13 +892,14 @@ function ytRenderTree() {
     // (TuneIn: no playlists or account, its directory to browse instead)
     ...(YT.svc === 'rb' ? [['ytliked', W().liked]]
       : YT.svc === 'ti' ? [['ytliked', W().liked], ...tiTreeNodes()]
-      : YT.signedIn ? [['ytliked', W().liked], ...(YT.svc === 'nd' ? ndTreeNodes() : YT.svc === 'px' ? pxTreeNodes() : YT.svc === 'jf' ? jfTreeNodes() : []),
+      : YT.signedIn ? [['ytliked', W().liked], ...(YT.svc === 'nd' ? ndTreeNodes() : YT.svc === 'px' ? pxTreeNodes() : YT.svc === 'jf' ? jfTreeNodes() : YT.svc === 'ym' ? [['ymwave', 'My Wave'], ['ymartists', 'Favorite artists'], ['ymalbums', 'Favorite albums']] : []),
         // (Pandora: your stations, Shuffle above them; sorted as you chose, recently played first at first)
         ...(YT.svc === 'pd' ? (st => [['grp', 'Stations' + (st.length ? ` (${st.length})` : '')], ...pdSorted(st, pdSortNow(), LS.get('pdPlayedAt', {})).map(p => ['ytpl:' + p.id, p.name, 1])])(YT.playlists.filter(p => !p.quickMix))
           : [['grp', 'Playlists' + (YT.playlists.length ? ` (${YT.playlists.length})` : '')], ...YT.playlists.map(p => ['ytpl:' + p.id, p.name, 1])])]
       : YT.svc === 'sc' ? [['scsignin', 'Sign in to SoundCloud']]
         : YT.svc === 'nd' ? [['ndlogin', 'Connect to your server']]
         : YT.svc === 'jf' ? [['jflogin', 'Connect to your server']]
+        : YT.svc === 'ym' ? [['ymlogin', 'Sign in to Yandex Music']]
           : YT.svc === 'px' ? [['pxsignin', 'Sign in with Plex.tv'], ['pxlogin', 'Connect with Server URL & Token']]
             : YT.svc === 'pd' ? [['pdlogin', 'Sign in to Pandora']]
             : [['ytlogin', 'Sign in to ' + W().name]]),
@@ -933,7 +948,10 @@ async function ytOpenNode(id) {
     const p = YT.playlists.find(x => 'ytpl:' + x.id === id);
     return ytList({ node: id, title: p?.name || 'Playlist', sub: p?.sub || W().name, img: p?.img }, () => ytCached('pl:' + id.slice(5), YT_KEEP.list, () => ytCall('playlist', id.slice(5))), { localTabs: true });
   }
+  if (id === 'ymartists') return ymOpenArtists(); if (id === 'ymalbums') return ymOpenAlbums();
   if (id === 'ndlogin') return ndConnect();
+  if (id === 'ymlogin') return ymConnect();
+  if (id === 'ymwave') return ymOpenWave();
   if (id === 'pdlogin') return pdConnect();
   if (id.startsWith('ndstar')) return ndOpenStarred(id);
   if (id === 'jflogin') return jfConnect();
@@ -953,7 +971,7 @@ async function ytOpenNode(id) {
   }
   if (id === 'ytshow') return ytCall('show');
   if (id === 'ytlogout') {
-    if (!(await winConfirm(`Log out of ${W().name}${YT.account ? ' (' + YT.account + ')' : ''}?\n\nYour ${{ sc: 'SoundCloud sign-in', nd: 'Navidrome login', px: 'Plex login', jf: 'Jellyfin login', pd: 'Pandora login' }[YT.svc] || 'Google sign-in'} in Soranix is removed; you can sign in again from the library.`, { title: 'LOG OUT', ok: 'Log out' }))) return;
+    if (!(await winConfirm(`Log out of ${W().name}${YT.account ? ' (' + YT.account + ')' : ''}?\n\nYour ${{ sc: 'SoundCloud sign-in', nd: 'Navidrome login', px: 'Plex login', jf: 'Jellyfin login', ym: 'Yandex Music sign-in', pd: 'Pandora login' }[YT.svc] || 'Google sign-in'} in Soranix is removed; you can sign in again from the library.`, { title: 'LOG OUT', ok: 'Log out' }))) return;
     // (SoundCloud is told to take Soranix's access away as well)
     const told = await ytCall('logout').catch(() => false), scLeft = YT.svc === 'sc' && !told;
     for (const k of await DB.keys()) if (k.startsWith(YT.svc + ':') && /^\w+:(liked|playlists|pl:|account)/.test(k)) await DB.del(k);   // your lists go with the account
@@ -1102,7 +1120,7 @@ function ytOpenItem(r, noInfo = false) {
       .map(s => ({ ...s, img: s.img || r.img, imgLarge: s.imgLarge || r.imgLarge, album: s.album || r.name, artists: s.artists.length ? s.artists : [r.artist].filter(Boolean) })));
   if (r.type === 'artist') {
     // their songs in the library, and who they are (Wikipedia) in the artist window
-    if (!noInfo) openWebArtist({ name: r.name, img: r.imgLarge || r.img, id: r.id });
+    if (!noInfo && YT.svc !== 'ym') openWebArtist({ name: r.name, img: r.imgLarge || r.img, id: r.id });
     return ytList({ node: 'ytsearch', title: r.name, sub: 'Songs', img: r.img }, () => ytCached('artist:' + r.id, YT_KEEP.list, () => ytCall('artist', r.id)), { localTabs: true });
   }
   if (r.type === 'playlist') return ytList({ node: 'ytsearch', title: r.name, sub: r.owner || 'Playlist', img: r.img }, () => ytCached('pl:' + r.id, YT_KEEP.list, () => ytCall('playlist', r.id)), { localTabs: true });
@@ -1137,6 +1155,7 @@ async function ytAccount() {
 /* ---------- start ---------- */
 async function ytStart(svc = 'ytm') {
   YT.on = true; YT.svc = svc;
+  if (svc === 'ym') ymStart();   // (its own buttons, colours and timers: only in Yandex Music)
   QU.items = LS.get(W().queue, []);   // the service's own queue
   // (copies of SoundCloud's answers that older versions kept on this PC go)
   if (svc === 'sc') DB.keys().then(ks => ks.filter(k => /^(sc:|cmt-mine:sc:)/.test(k)).forEach(k => DB.del(k))).catch(() => {});

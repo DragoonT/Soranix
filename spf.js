@@ -666,6 +666,8 @@ const spfPlayer = {
 };
 
 function spfStartPlayer() {
+  // (Spotify's own player, from before signing in to Spotify Free in the same run: let go)
+  if (S.player && S.player !== spfPlayer) { try { S.player.disconnect(); } catch {} }
   S.player = spfPlayer;
   S.deviceId = 'spotify-free';
   S.activated = true;

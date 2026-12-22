@@ -114,16 +114,17 @@
     if (path === g.path) return;
     g.path = path;
     for (const n of [g.src, g.pre, g.lim, ...g.filters]) n.disconnect();
-    if (!s.on) { g.src.connect(speakers()); return; }
+    if (!s.on) { g.src.connect(speakers()); if (EQ.tap) g.src.connect(EQ.tap); return; }
     let at = g.src; at.connect(g.pre); at = g.pre;
     for (const f of live) { at.connect(f); at = f; }
     at.connect(g.lim); g.lim.connect(speakers());
+    if (EQ.tap) g.lim.connect(EQ.tap);
   }
   function apply() {
     const s = EQ.want;
     for (const el of EQ.media) {
       // never touched until the equalizer is used: until then the player plays as it always did
-      if (!s.on && !EQ.mix && !EQ.wired.has(el)) continue;
+      if (!s.on && !EQ.mix && !EQ.tap && !EQ.wired.has(el)) continue;
       try { route(graph(el), s); } catch (e) {
         console.warn('[eq]', e.message);
         // (once caught, the player's sound only goes where it's sent: never left going nowhere)
@@ -155,9 +156,16 @@
     try { navigator.mediaDevices[EQ.sink ? 'addEventListener' : 'removeEventListener']('devicechange', onDevices); } catch {}
     applySink(); return true;
   };
+  // Android app: the visualizers and MilkDrop listen here (what plays, after the equalizer),
+  // since Android lets no app capture its own window's sound. Wires every player from now on.
+  EQ.listen = () => {
+    const ctx = EQ.ctx || (EQ.ctx = new AudioContext({ latencyHint: 'playback' }));
+    if (!EQ.tap) { EQ.tap = ctx.createGain(); for (const g of EQ.media) { const w = EQ.wired.get(g); if (w) w.path = ''; } apply(); }
+    return { ctx, tap: EQ.tap };
+  };
   EQ.set = s => { EQ.want = { on: !!s.on, pre: +s.pre || 0, bands: (s.bands || []).slice(0, 10).map(x => +x || 0) }; apply(); return true; };
   // the player's media elements: caught when the player uses them (they're never on the page)
-  const catchEl = el => { if (el instanceof HTMLMediaElement && !EQ.media.has(el)) { EQ.media.add(el); if (EQ.want.on || EQ.mix) apply(); if (EQ.sink) applySink(); } };
+  const catchEl = el => { if (el instanceof HTMLMediaElement && !EQ.media.has(el)) { EQ.media.add(el); if (EQ.want.on || EQ.mix || EQ.tap) apply(); if (EQ.sink) applySink(); } };
   const P = HTMLMediaElement.prototype, play = P.play;
   P.play = function (...a) { catchEl(this); return play.apply(this, a); };
   for (const k of ['currentTime', 'paused', 'volume']) {

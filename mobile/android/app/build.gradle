@@ -1,0 +1,87 @@
+apply plugin: 'com.android.application'
+
+// The app's version: Soranix's own (its package.json, e.g. 1.0.347), the same as the desktop's.
+// Android's version code must grow with each release: 1.0.347 -> 1000347.
+def soranixVersion = new groovy.json.JsonSlurper().parse(file('../../../package.json')).version
+def soranixCode = { v -> def (a, b, c) = v.tokenize('.').collect { it.replaceAll(/\D.*$/, '') as int }; a * 1000000 + b * 1000 + c }
+
+android {
+    namespace "com.soranix.mobile"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.soranix.mobile"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode soranixCode(soranixVersion)
+        versionName soranixVersion
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    // (BuildConfig.VERSION_NAME: the version in code, for the name Soranix asks stations with)
+    buildFeatures { buildConfig true }
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            all {
+                jvmArgs '-Xmx2g'
+                // (coverage of the Robolectric tests too: Robolectric loads the app's classes
+                //  itself, which JaCoCo leaves out unless told to count them)
+                jacoco {
+                    includeNoLocationClasses = true
+                    excludes = ['jdk.internal.*']
+                }
+            }
+        }
+    }
+    buildTypes {
+        // (unit tests' coverage, JaCoCo: createDebugUnitTestCoverageReport; npm run coverage)
+        debug {
+            enableUnitTestCoverage true
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+// (the Kotlin library has held the old jdk7 and jdk8 add-ons since 1.8: older libraries still ask for them, and they would be there twice)
+configurations.all {
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    // the lock screen / notification player and media buttons (PlaybackService)
+    implementation "androidx.media:media:1.7.0"
+    // the hidden pages' start scripts (HiddenWebs: addDocumentStartJavaScript)
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
+    implementation "androidx.activity:activity:$androidxActivityVersion"
+    implementation "androidx.core:core:$androidxCoreVersion"
+    testImplementation "junit:junit:$junitVersion"
+    // (unit tests of the parts that use Android itself, run with Android's classes on the computer)
+    testImplementation "org.robolectric:robolectric:4.14.1"
+    testImplementation "androidx.test:core:1.6.1"
+    // (stand-ins for Android's own parts in the tests)
+    testImplementation "org.mockito:mockito-core:5.14.2"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+}
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
+
