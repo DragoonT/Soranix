@@ -322,7 +322,7 @@ async function skinItems() {
   return [
     { label: 'Soranix (no skin)', check: !SKIN.on, fn: () => { skinOff(); showMsg('SKIN: SORANIX', 1500); } },
     // the classic one and its colours first, then the rest that come with Soranix
-    ...SKIN_BUILTIN.filter(n => /^Classic\b/i.test(n)).sort((a, b) => (b === SKIN_DEFAULT) - (a === SKIN_DEFAULT)).map(item),
+    ...SKIN_BUILTIN.filter(n => /^Classic\b/i.test(n)).sort((a, b) => (b === 'Classic.wsz') - (a === 'Classic.wsz')).map(item),
     ...SKIN_BUILTIN.filter(n => !/^Classic\b/i.test(n)).map(item),
     ...(mine.length ? ['-', ...mine.map(item)] : []),
     '-',
