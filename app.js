@@ -718,7 +718,10 @@ const plModeItems = () => [
 function plTitle() { setPx($('#w-pl .tname'), tr(plUp() ? 'SORANIX UP NEXT' : 'SORANIX PLAYLIST')); }
 /* a double-click or Enter on a row */
 function plPlay(i) {
-  if (!plUp()) return playFromPl(i);
+  return plUp() ? upPlay(i) : playFromPl(i);
+}
+/* a song of Up Next (the window, or PL showing it) */
+function upPlay(i) {
   const t = UPN.items[i]; if (!t) return;
   // (queued songs come first in Up Next, also ones that are in the playing list too)
   const q = YT.on || (typeof spfOn === 'function' && spfOn()) ? QU.items.findIndex(x => x.uri === t.uri) : -1;
@@ -2449,7 +2452,7 @@ function sleepMenu() {
     { label: S.sleepAt ? `Turn off (${left} min left)` : 'Turn off', fn: () => setSleep(0), disabled: !S.sleepAt && !S.sleepEnd },
   ];
 }
-/* the menu itself. src: { from: 'pl' | 'up' (PL showing Up Next) | 'lib' | 'now', indices?, playlist? } */
+/* the menu itself. src: { from: 'pl' | 'up' (Up Next, also in PL) | 'queue' | 'lib' | 'now', indices?, playlist? } */
 async function songMenu(e, tracks, src) {
   e.preventDefault(); e.stopPropagation();
   if (!tracks.length) return;
@@ -2462,7 +2465,8 @@ async function songMenu(e, tracks, src) {
   const items = [
     { label: tracks.length > 1 ? `Play ${songs(tracks.length)}` : 'Play', key: 'Enter', fn: () => {
       if (src.from === 'pl') return playFromPl(src.indices[0]);
-      if (src.from === 'up') return plPlay(UPN.items.findIndex(t => t.uri === tracks[0].uri));   // (it may have moved up meanwhile)
+      if (src.from === 'up') return upPlay(UPN.items.findIndex(t => t.uri === tracks[0].uri));   // (it may have moved up meanwhile)
+      if (src.from === 'queue') return jumpQueue(QU.items.findIndex(t => t.uri === tracks[0].uri));
       playList(tracks, 0);
     } },
     { label: 'Add to queue', key: 'Q', fn: () => addToQueue(tracks) },
@@ -5828,10 +5832,10 @@ function setupUpNext() {
     sel = +r.dataset.i;
     $$('.upn-row', box).forEach(x => x.classList.toggle('sel', +x.dataset.i === sel));
   };
-  box.ondblclick = e => { const r = e.target.closest('.upn-row'); if (r) jumpUpNext(+r.dataset.i); };
+  box.ondblclick = e => { const r = e.target.closest('.upn-row'); if (r) upPlay(+r.dataset.i); };
   box.addEventListener('contextmenu', e => {
     const r = e.target.closest('.upn-row'); if (!r) return;
-    songMenu(e, [UPN.items[+r.dataset.i]], { from: 'lib' });
+    songMenu(e, [UPN.items[+r.dataset.i]], { from: 'up' });
   });
   $('#upn-refresh').onclick = () => { showMsg('RELOADING UP NEXT FROM SPOTIFY', 1000); loadUpNext(true); };
   $('#upn-add').onclick = () => { showWin('lib', true); if (S.me) $('#q').focus(); };
@@ -5909,7 +5913,7 @@ function setupQueueWin() {
   box.ondblclick = e => { const r = e.target.closest('.upn-row'); if (r) jumpQueue(+r.dataset.i); };
   box.addEventListener('contextmenu', e => {
     const r = e.target.closest('.upn-row'); if (!r) return;
-    songMenu(e, [QU.items[+r.dataset.i]], { from: 'lib' });
+    songMenu(e, [QU.items[+r.dataset.i]], { from: 'queue' });
   });
   $('#qu-add').onclick = () => { showWin('lib', true); if (S.me) $('#q').focus(); };
   $('#qu-clear').onclick = async () => {

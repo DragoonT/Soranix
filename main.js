@@ -3004,7 +3004,7 @@ app.whenReady().then(async () => {
       if (!win || win.isDestroyed()) return;
       if (layerLate) return fit();
       const before = JSON.stringify(pageDisplays);
-      if (layerTake(LAYOUT.readLayer(screen, win)) && JSON.stringify(pageDisplays) !== before) win.webContents.send('displays', pageDisplays);
+      if (layerTake(LAYOUT.readLayer(screen, win)) && JSON.stringify(pageDisplays) !== before) { layerDisplay = null; if (shapeKey) setShape(shapeRects, true); win.webContents.send('displays', pageDisplays); }
     };
     for (const ev of ['resize', 'move', 'restore', 'show']) win.on(ev, () => { clearTimeout(checkTimer); checkTimer = setTimeout(check, 200); });
   }

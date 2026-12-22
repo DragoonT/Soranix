@@ -26,7 +26,8 @@ function walk(dir, found) {
 function scan({ folders, files, known = {}, force = false }, told) {
   const found = new Set(), out = [], covers = new Map();
   for (const f of folders) walk(f, found);
-  for (const f of files) { try { if (isMusic(f) && fs.statSync(f).isFile()) found.add(path.resolve(f)); } catch {} }
+  // (a file that is only locked for now stays in the list)
+  for (const f of files) { try { if (isMusic(f) && fs.statSync(f).isFile()) found.add(path.resolve(f)); } catch (e) { if (e.code !== 'ENOENT' && known[path.resolve(f)]) found.add(path.resolve(f)); } }
   let last = Date.now(), n = 0;
   for (const fp of found) {
     n++;

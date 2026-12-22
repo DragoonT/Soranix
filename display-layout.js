@@ -8,23 +8,27 @@
 // pixels, and turned into the page's pixels with the place and scale the layer really has.
 const SxDisplayLayout = (() => {
   const union = rects => {
+    if (!rects.length) return { x: 0, y: 0, width: 0, height: 0 };   // (no monitor for a moment: asleep, or being switched)
     const x = Math.min(...rects.map(r => r.x)), y = Math.min(...rects.map(r => r.y));
     return { x, y, width: Math.max(...rects.map(r => r.x + r.width)) - x, height: Math.max(...rects.map(r => r.y + r.height)) - y };
   };
   /* What the layer has to cover, and each monitor (x, y, w, h: without its taskbar; fx...: all of
      it) in the page's pixels. layer: { x, y, scale }, where the layer is, in the same units as the
-     monitors; without it, the layer starts at the corner of them all, at scale 1. */
+     monitors; without it, the layer starts at the corner of them all, at scale 1. With its size (width,
+     height), x, y, w, h leave out what it doesn't reach: nothing can be seen or grabbed there. */
   function computeSpan(ds, primaryId, layer) {
     const bounds = union(ds.map(d => d.bounds)), { x: X, y: Y, scale } = layer || { ...bounds, scale: 1 };
     // (the edges are rounded, not the sizes, so monitors side by side leave no gap)
-    const at = r => {
-      const x = Math.round((r.x - X) / scale), y = Math.round((r.y - Y) / scale);
-      return [x, y, Math.round((r.x + r.width - X) / scale) - x, Math.round((r.y + r.height - Y) / scale) - y];
+    const W = layer?.width ? Math.round(layer.width / scale) : Infinity, H = layer?.height ? Math.round(layer.height / scale) : Infinity;
+    const clip = (n, max) => max < Infinity ? Math.min(Math.max(n, 0), max) : n;
+    const at = (r, W, H) => {
+      const x = clip(Math.round((r.x - X) / scale), W), y = clip(Math.round((r.y - Y) / scale), H);
+      return [x, y, clip(Math.round((r.x + r.width - X) / scale), W) - x, clip(Math.round((r.y + r.height - Y) / scale), H) - y];
     };
     return {
       bounds,
       displays: ds.map(d => {
-        const [x, y, w, h] = at(d.workArea), [fx, fy, fw, fh] = at(d.bounds);
+        const [x, y, w, h] = at(d.workArea, W, H), [fx, fy, fw, fh] = at(d.bounds, Infinity, Infinity);
         return { id: d.id, primary: d.id === primaryId, scaleFactor: d.scaleFactor, x, y, w, h, fx, fy, fw, fh };
       }),
     };
@@ -65,7 +69,7 @@ const SxDisplayLayout = (() => {
      size: then it's put right once more (once: never a tug of war with Windows). Answers where it
      ended up and the monitors as the page sees them from there; null while it's minimized. */
   function placeLayer(screen, win) {
-    if (!measureLayer(screen, win)) return null;
+    if (!screen.getAllDisplays().length || !measureLayer(screen, win)) return null;
     const want = union(inPixels(screen).map(d => d.bounds));
     win.setBounds(screen.screenToDipRect(win, want));
     const at = measureLayer(screen, win);

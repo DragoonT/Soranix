@@ -90,13 +90,24 @@ test('the monitors change while the layer is on another scale: put right with on
   assert.ok(w.moves <= 2, `${w.moves} moves`);
 });
 
-test('the layer did not get the size it was asked for: the page still hears where the monitors really are', () => {
+test('the layer did not get the size it was asked for: the page hears where the monitors are, and what of them it can draw on', () => {
   for (const mons of Object.values(SETUPS)) {
     const D = desktop(mons), w = D.make();
     w.setBounds = () => {}; w.px = { ...w.px, x: w.px.x + 60, y: w.px.y + 90 };
     const { displays } = L.placeLayer(D.screen, w);
-    for (const m of D.ms) close(shows(w, displays.find(x => x.id === m.id)), real(D, m), 4, `monitor ${m.id}`);
+    for (const m of D.ms) {
+      const d = displays.find(x => x.id === m.id), a = real(D, m), x = Math.max(a.x, w.px.x), y = Math.max(a.y, w.px.y);
+      close(shows(w, { x: d.fx, y: d.fy, w: d.fw, h: d.fh }), m.px, 4, `monitor ${m.id}`);
+      close(shows(w, d), { x, y, width: Math.min(a.x + a.width, w.px.x + w.px.width) - x, height: Math.min(a.y + a.height, w.px.y + w.px.height) - y }, 4, `monitor ${m.id}'s visible part`);
+    }
+    assert.equal(L.minDisplayY(displays), 0, "a window can't be dragged to where nothing is drawn");
   }
+});
+
+test('no monitor for a moment (asleep, or being switched): nothing is moved, and nothing breaks', () => {
+  const D = desktop(Object.values(SETUPS)[0]), w = D.make();
+  assert.equal(L.placeLayer({ ...D.screen, getAllDisplays: () => [] }, w), null);
+  assert.deepEqual(L.computeSpan([], 1).bounds, { x: 0, y: 0, width: 0, height: 0 });
 });
 
 test('a minimized layer (parked at -32000) is not measured or moved', () => {
