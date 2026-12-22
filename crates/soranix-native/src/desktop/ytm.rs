@@ -202,7 +202,6 @@ fn rows(v: &Value) -> Vec<Track> {
         .chain(all(v, "musicTwoRowItemRenderer"))
         .filter_map(item)
         .filter(|t| seen.insert(t.id.clone()))
-        .take(160)
         .collect()
 }
 fn shelves(v: &Value) -> Shelves {
@@ -219,11 +218,7 @@ fn shelves(v: &Value) -> Shelves {
 pub async fn api(op: &str, mut body: Value) -> Result<Value> {
     body["context"] =
         json!({"client":{"clientName":"WEB_REMIX","clientVersion":"1.20261213.16.00","hl":"en"}});
-    let c = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|_| "Network unavailable")?;
+    let c = catalog::client()?;
     catalog::request(
         c.post(format!(
             "https://music.youtube.com/youtubei/v1/{op}?prettyPrint=false"
@@ -319,7 +314,13 @@ pub(super) async fn enrich(out: &mut [Track]) {
     if ids.is_empty() {
         return;
     }
-    if let Ok(detail) = api("music/get_queue", json!({"videoIds":ids})).await {
+    let ask = json!({"videoIds":ids});
+    let mut detail = api("music/get_queue", ask.clone()).await;
+    if detail.is_err() {
+        // Without it, a song has no name to show.
+        detail = api("music/get_queue", ask).await;
+    }
+    if let Ok(detail) = detail {
         for p in all(&detail, "playlistPanelVideoRenderer") {
             if let Some(t) = out.iter_mut().find(|t| p["videoId"] == t.id) {
                 apply_detail(t, p);
@@ -328,15 +329,94 @@ pub(super) async fn enrich(out: &mut [Track]) {
     }
 }
 
-pub async fn browse(id: String) -> Result<Vec<Track>> {
-    let mut tracks = rows(&api("browse", json!({"browseId":id})).await?);
-    if tracks
-        .iter()
-        .any(|t| t.kind == "track" && missing_artist(t))
-    {
-        enrich(&mut tracks).await;
+/// A list of YouTube Music: its name, its songs and where it goes on.
+pub struct List {
+    pub title: String,
+    pub cover: String,
+    pub rows: Vec<Track>,
+    pub next: Option<String>,
+}
+/// Open an album, a playlist or an artist, or the next page of one.
+pub async fn open(id: &str, next: Option<&str>) -> Result<List> {
+    let body = match next {
+        Some(token) => json!({"continuation": token}),
+        None => json!({"browseId": id}),
+    };
+    let v = api("browse", body).await?;
+    let mut rows = rows(&v);
+    if rows.iter().any(|t| t.kind == "track" && missing_artist(t)) {
+        enrich(&mut rows).await;
     }
-    Ok(tracks)
+    let header = [
+        "musicResponsiveHeaderRenderer",
+        "musicImmersiveHeaderRenderer",
+        "musicDetailHeaderRenderer",
+        "musicVisualHeaderRenderer",
+    ]
+    .into_iter()
+    .map(|k| first(&v, k))
+    .find(|h| h.is_object())
+    .unwrap_or(&Value::Null);
+    Ok(List {
+        title: text(&header["title"]),
+        cover: picture(&header["thumbnail"]),
+        next: goes_on(&v, id),
+        rows,
+    })
+}
+/// The token for a list's next page. Artist pages have none: their shelves are not lists.
+fn goes_on(v: &Value, id: &str) -> Option<String> {
+    if id.starts_with("UC") {
+        return None;
+    }
+    let list = [
+        "musicPlaylistShelfRenderer",
+        "musicPlaylistShelfContinuation",
+        "appendContinuationItemsAction",
+    ]
+    .into_iter()
+    .map(|k| first(v, k))
+    .find(|l| l.is_object())?;
+    let token = first(list, "nextContinuationData")["continuation"].as_str();
+    token
+        .or_else(|| first(list, "continuationCommand")["token"].as_str())
+        .map(String::from)
+}
+/// A song's album and artist.
+pub async fn places(id: &str) -> Result<(Option<Track>, Option<Track>)> {
+    let v = api("music/get_queue", json!({"videoIds": [id]})).await?;
+    let p = first(&v, "playlistPanelVideoRenderer");
+    let (mut album, mut artist) = (None, None);
+    for run in p["longBylineText"]["runs"].as_array().into_iter().flatten() {
+        let to = &run["navigationEndpoint"]["browseEndpoint"];
+        let (typ, id) = (page(to), to["browseId"].as_str().unwrap_or(""));
+        let item = |kind: &str| Track {
+            service: YT,
+            id: id.into(),
+            kind: kind.into(),
+            title: run["text"].as_str().unwrap_or("").into(),
+            ..Track::empty()
+        };
+        if typ.contains("ALBUM") {
+            album = Some(item("album"))
+        } else if typ.contains("ARTIST") && artist.is_none() {
+            artist = Some(item("artist"))
+        }
+    }
+    Ok((album, artist))
+}
+/// All songs of a list.
+pub async fn songs(id: &str) -> Result<Vec<Track>> {
+    let mut list = open(id, None).await?;
+    let mut out = std::mem::take(&mut list.rows);
+    while let Some(next) = list.next.take().filter(|_| out.len() < 5000) {
+        match open(id, Some(&next)).await {
+            Ok(l) => list = l,
+            Err(_) => break,
+        }
+        out.append(&mut list.rows);
+    }
+    Ok(out)
 }
 fn audio_url(s: &str) -> Option<Url> {
     let url = Url::parse(s).ok()?;
@@ -350,7 +430,8 @@ fn audio_url(s: &str) -> Option<Url> {
 const STREAM_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const CACHE_TTL: Duration = Duration::from_secs(900);
 
-fn stream_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, (Url, std::time::Instant)>> {
+fn stream_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, (Url, std::time::Instant)>> {
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<String, (Url, std::time::Instant)>>,
     > = std::sync::OnceLock::new();
@@ -406,15 +487,12 @@ fn compatible_audio_mime(mime: &str) -> bool {
 }
 
 async fn probe_stream(url: &Url) -> bool {
-    let Ok(client) = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(1500))
-        .build()
-    else {
+    let Ok(client) = catalog::client() else {
         return false;
     };
     let Ok(resp) = client
         .get(url.clone())
+        .timeout(Duration::from_millis(1500))
         .header(reqwest::header::RANGE, "bytes=0-0")
         .header(reqwest::header::USER_AGENT, STREAM_USER_AGENT)
         .send()
@@ -436,12 +514,39 @@ fn is_drc(format: &Value) -> bool {
 
 const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
-async fn player_direct(id: &str) -> Option<Url> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(6))
-        .build()
-        .ok()?;
+/// Why YouTube gave no sound for a song.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum No {
+    /// Not for signed-out listeners, or not in this country.
+    Blocked,
+    /// YouTube wants to know that a person is asking. Nothing is asked for a while then.
+    Robot,
+    Failed,
+}
+pub const ROBOT: &str =
+    "YouTube asks for a sign-in to check that you are not a robot. Try again in a few minutes.";
+static QUIET: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// YouTube asked for that check a moment ago.
+pub fn told_to_wait() -> bool {
+    let quiet = QUIET.lock().unwrap();
+    quiet.is_some_and(|since| since.elapsed() < Duration::from_secs(120))
+}
+/// What the player's answer says about a song that has no sound.
+fn refused(v: &Value) -> No {
+    let s = &v["playabilityStatus"];
+    let why = s["reason"].as_str().unwrap_or("").to_lowercase();
+    match s["status"].as_str() {
+        Some("LOGIN_REQUIRED") if why.contains("bot") => No::Robot,
+        Some("UNPLAYABLE" | "ERROR") => No::Blocked,
+        _ => No::Failed,
+    }
+}
+/// What YouTube's player gets to know about a song: where its sound and its picture are.
+async fn player_answer(id: &str) -> std::result::Result<Value, No> {
+    if told_to_wait() {
+        return Err(No::Robot);
+    }
+    let client = catalog::client().map_err(|_| No::Failed)?;
     let body = json!({
         "videoId": id,
         "contentCheckOk": true,
@@ -459,25 +564,62 @@ async fn player_direct(id: &str) -> Option<Url> {
             }
         }
     });
-    let v = catalog::request(
+    catalog::request(
         client
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .timeout(Duration::from_secs(6))
             .header(reqwest::header::USER_AGENT, VISIONOS_UA)
             .header("X-YouTube-Client-Name", "101")
             .header("X-YouTube-Client-Version", "1.02")
             .json(&body),
     )
     .await
-    .ok()?;
+    .map_err(|_| No::Failed)
+}
+/// The key of a song's picture in the kept addresses.
+fn video_key(id: &str) -> String {
+    format!("{id} video")
+}
+/// The best picture up to 480 lines, in a form every system can show.
+fn picture_of(v: &Value) -> Option<Url> {
+    let formats = v.pointer("/streamingData/adaptiveFormats")?.as_array()?;
+    let good = formats.iter().filter(|f| {
+        let mime = f["mimeType"].as_str().unwrap_or("").to_ascii_lowercase();
+        mime.starts_with("video/")
+            && (mime.contains("vp9") || mime.contains("vp09") || mime.contains("avc1"))
+            && f["height"].as_u64().is_some_and(|h| (1..=480).contains(&h))
+    });
+    let mut good: Vec<(u64, bool, Url)> = good
+        .filter_map(|f| {
+            let webm = f["mimeType"].as_str()?.starts_with("video/webm");
+            Some((f["height"].as_u64()?, webm, audio_url(f["url"].as_str()?)?))
+        })
+        .collect();
+    good.sort_by_key(|f| (f.0, f.1));
+    Some(good.pop()?.2)
+}
+/// Where a song's video is.
+pub async fn video(id: &str) -> Option<Url> {
+    let key = video_key(id);
+    if let Some(url) = cache_get(&key) {
+        return Some(url);
+    }
+    let url = picture_of(&player_answer(id).await.ok()?)?;
+    cache_put(&key, &url);
+    Some(url)
+}
+async fn player_direct(id: &str) -> std::result::Result<Url, No> {
+    let v = player_answer(id).await?;
+    if let Some(url) = picture_of(&v) {
+        cache_put(&video_key(id), &url)
+    }
     let mut formats: Vec<&Value> = v
         .pointer("/streamingData/adaptiveFormats")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|f| {
-            f["mimeType"]
-                .as_str()
-                .is_some_and(compatible_audio_mime)
+            f["mimeType"].as_str().is_some_and(compatible_audio_mime)
                 && f["url"].as_str().and_then(audio_url).is_some()
         })
         .collect();
@@ -493,21 +635,33 @@ async fn player_direct(id: &str) -> Option<Url> {
     for f in formats.into_iter().take(2) {
         if let Some(url) = f["url"].as_str().and_then(audio_url) {
             if probe_stream(&url).await {
-                return Some(url);
+                return Ok(url);
             }
         }
     }
-    None
+    let no = refused(&v);
+    if no == No::Robot {
+        QUIET.lock().unwrap().replace(std::time::Instant::now());
+    }
+    Err(no)
 }
 
+/// A song's sound, asked from YouTube itself: quick, but not every song has it.
+pub async fn direct(id: &str) -> std::result::Result<Url, No> {
+    if let Some(cached) = cache_get(id) {
+        return Ok(cached);
+    }
+    let url = player_direct(id).await?;
+    cache_put(id, &url);
+    Ok(url)
+}
 pub async fn stream(id: &str) -> Option<Url> {
     let track = catalog::track(YT, id)?;
-    if let Some(cached) = cache_get(id) {
-        return Some(cached);
-    }
-    if let Some(url) = player_direct(id).await {
-        cache_put(id, &url);
-        return Some(url);
+    match direct(id).await {
+        Ok(url) => return Some(url),
+        // yt-dlp asks the same place, and gets the same answer.
+        Err(No::Blocked | No::Robot) => return None,
+        Err(No::Failed) => {}
     }
     let url = resolve_format(
         &track,
@@ -610,6 +764,27 @@ mod tests {
         assert!(!is_stat("21 Savage"));
     }
     #[test]
+    fn the_video_is_the_best_one_up_to_480_lines() {
+        let one = |mime: &str, height: u32| {
+            json!({"mimeType": mime, "height": height,
+                "url": format!("https://a.googlevideo.com/{height}{}", &mime[6..9])})
+        };
+        let v = json!({"streamingData": {"adaptiveFormats": [
+            {"mimeType": "audio/webm; codecs=\"opus\"", "url": "https://a.googlevideo.com/a"},
+            one("video/mp4; codecs=\"avc1.640028\"", 1080),
+            one("video/webm; codecs=\"vp9\"", 480),
+            one("video/mp4; codecs=\"avc1.4d401f\"", 480),
+            one("video/mp4; codecs=\"av01.0.04M.08\"", 480),
+            one("video/webm; codecs=\"vp9\"", 360),
+        ]}});
+        assert_eq!(picture_of(&v).unwrap().path(), "/480web");
+        assert_eq!(picture_of(&json!({})), None);
+        let elsewhere = json!({"streamingData": {"adaptiveFormats": [{
+            "mimeType": "video/mp4; codecs=\"avc1\"", "height": 360, "url": "https://x.example/v"
+        }]}});
+        assert_eq!(picture_of(&elsewhere), None);
+    }
+    #[test]
     fn stream_url_cache_roundtrip() {
         let u = Url::parse("https://rr1---sn.googlevideo.com/videoplayback").unwrap();
         cache_put("cachetest01", &u);
@@ -659,6 +834,9 @@ pub(super) struct Bookmark {
     dur: u64,
 }
 impl Bookmark {
+    pub fn holds(list: &[Self], t: &Track) -> bool {
+        list.iter().any(|b| b.id == t.id)
+    }
     pub fn repair(list: &mut [Self], track: &Track) {
         for b in list.iter_mut().filter(|b| b.id == track.id) {
             b.title.clone_from(&track.title);
@@ -734,4 +912,21 @@ pub async fn lyrics(id: &str) -> Option<String> {
     Some(text(
         &first(&v, "musicDescriptionShelfRenderer")["description"],
     ))
+}
+#[test]
+fn reasons_without_sound() {
+    let say = |status: &str, reason: &str| {
+        refused(&json!({"playabilityStatus": {"status": status, "reason": reason}}))
+    };
+    let robot = "Sign in to confirm you\u{2019}re not a bot";
+    assert_eq!(say("LOGIN_REQUIRED", robot), No::Robot);
+    assert_eq!(
+        say("LOGIN_REQUIRED", "Sign in to confirm your age"),
+        No::Failed
+    );
+    assert_eq!(
+        say("UNPLAYABLE", "This video is not available"),
+        No::Blocked
+    );
+    assert_eq!(say("OK", ""), No::Failed);
 }

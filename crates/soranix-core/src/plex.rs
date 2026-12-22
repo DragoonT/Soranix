@@ -309,7 +309,10 @@ impl PlexClient {
             return Ok(l.machine_id);
         }
         let id = self.call("/identity").await?;
-        let mid = val_str(id.get("MediaContainer").and_then(|m| m.get("machineIdentifier")));
+        let mid = val_str(
+            id.get("MediaContainer")
+                .and_then(|m| m.get("machineIdentifier")),
+        );
         l.machine_id = mid.clone();
         let _ = self.save(&l);
         Ok(mid)
@@ -630,6 +633,27 @@ impl PlexClient {
         )
     }
 
+    /// Put the login back into a cover address that was saved without it. Addresses of any
+    /// other server are returned as they are, so the token never leaves for somewhere else.
+    pub fn sign_cover(&self, url: &str) -> Option<String> {
+        let l = self.load()?;
+        if !url.starts_with(&format!("{}/", l.base.trim_end_matches('/'))) {
+            return Some(url.to_string());
+        }
+        let mut parsed = Url::parse(url).ok()?;
+        let keep: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| k != "X-Plex-Token")
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        parsed
+            .query_pairs_mut()
+            .clear()
+            .extend_pairs(keep)
+            .append_pair("X-Plex-Token", &l.token);
+        Some(parsed.into())
+    }
+
     fn map_song(&self, l: &PlexLogin, m: &Value) -> Option<Track> {
         if m.get("type").and_then(Value::as_str) != Some("track") {
             return None;
@@ -638,10 +662,7 @@ impl PlexClient {
         if id.is_empty() {
             return None;
         }
-        let artist = val_str(
-            m.get("originalTitle")
-                .or_else(|| m.get("grandparentTitle")),
-        );
+        let artist = val_str(m.get("originalTitle").or_else(|| m.get("grandparentTitle")));
         let artists = if artist.is_empty() {
             Vec::new()
         } else {
@@ -676,7 +697,11 @@ impl PlexClient {
         let id = val_str(a.get("ratingKey"));
         let name = val_str(a.get("title"));
         let artist = val_str(a.get("parentTitle"));
-        let year = a.get("year").and_then(Value::as_i64).map(|y| y.to_string()).unwrap_or_default();
+        let year = a
+            .get("year")
+            .and_then(Value::as_i64)
+            .map(|y| y.to_string())
+            .unwrap_or_default();
         let sub = ["Album".to_string(), artist, year]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -753,7 +778,12 @@ impl PlexClient {
         Ok((l, sec))
     }
 
-    pub async fn find_page(&self, q: &str, filter: &str, next: Option<&str>) -> CoreResult<PageResult> {
+    pub async fn find_page(
+        &self,
+        q: &str,
+        filter: &str,
+        next: Option<&str>,
+    ) -> CoreResult<PageResult> {
         let (l, sec) = self.ensure_section().await?;
         let off: usize = next.and_then(|s| s.parse().ok()).unwrap_or(0);
         let ptype = match filter {
@@ -848,7 +878,10 @@ impl PlexClient {
             };
             let mc = val.get("MediaContainer");
             let items: Vec<Value> = if *is_track {
-                self.map_songs(&l, mc).into_iter().map(|t| json!(t)).collect()
+                self.map_songs(&l, mc)
+                    .into_iter()
+                    .map(|t| json!(t))
+                    .collect()
             } else {
                 mc.and_then(|m| m.get("Metadata"))
                     .and_then(Value::as_array)
@@ -881,7 +914,10 @@ impl PlexClient {
         let mc = val.get("MediaContainer");
         let is_track = matches!(kind, "recentTracks" | "frequentTracks");
         let items: Vec<Value> = if is_track {
-            self.map_songs(&l, mc).into_iter().map(|t| json!(t)).collect()
+            self.map_songs(&l, mc)
+                .into_iter()
+                .map(|t| json!(t))
+                .collect()
         } else {
             mc.and_then(|m| m.get("Metadata"))
                 .and_then(Value::as_array)
@@ -903,12 +939,16 @@ impl PlexClient {
         let l = self
             .load()
             .ok_or_else(|| CoreError::auth("Connect to your Plex server first (library)."))?;
-        let j = self.call(&format!("/library/metadata/{id}/children")).await?;
+        let j = self
+            .call(&format!("/library/metadata/{id}/children"))
+            .await?;
         Ok(self.map_songs(&l, j.get("MediaContainer")))
     }
 
     pub async fn artist(&self, id: &str) -> CoreResult<Vec<Track>> {
-        let j = self.call(&format!("/library/metadata/{id}/children")).await?;
+        let j = self
+            .call(&format!("/library/metadata/{id}/children"))
+            .await?;
         let mut albums: Vec<(i64, String)> = j
             .get("MediaContainer")
             .and_then(|m| m.get("Metadata"))
@@ -933,7 +973,11 @@ impl PlexClient {
             for (_, aid) in chunk {
                 batch.push(self.album(aid));
             }
-            for songs in futures_util::future::join_all(batch).await.into_iter().flatten() {
+            for songs in futures_util::future::join_all(batch)
+                .await
+                .into_iter()
+                .flatten()
+            {
                 out.extend(songs);
             }
         }
@@ -951,7 +995,9 @@ impl PlexClient {
     pub async fn liked(&self) -> CoreResult<Vec<Track>> {
         let (l, sec) = self.ensure_section().await?;
         let j = self
-            .call(&format!("/library/sections/{sec}/all?type=10&userRating%3E=8"))
+            .call(&format!(
+                "/library/sections/{sec}/all?type=10&userRating%3E=8"
+            ))
             .await?;
         Ok(self.map_songs(&l, j.get("MediaContainer")))
     }
@@ -1187,8 +1233,8 @@ impl PlexClient {
         ids: &[String],
         where_val: &Value,
     ) -> CoreResult<Vec<String>> {
-        let target: MoveTarget =
-            serde_json::from_value(where_val.clone()).map_err(|_| CoreError::validation("bad move"))?;
+        let target: MoveTarget = serde_json::from_value(where_val.clone())
+            .map_err(|_| CoreError::validation("bad move"))?;
         let songs = self.playlist(id).await?;
         let current: Vec<String> = songs.iter().map(|s| s.video_id.clone()).collect();
         let target_order = reorder_ids(&current, ids, &target).map_err(CoreError::validation)?;
@@ -1212,7 +1258,9 @@ impl PlexClient {
 
         // Simulate current order of playlistItemIDs and issue minimal /move calls.
         let j = self.call(&format!("/playlists/{id}/items")).await?;
-        let l = self.load().unwrap();
+        let l = self
+            .load()
+            .ok_or_else(|| CoreError::auth("Connect to your Plex server first (library)."))?;
         let mut cur_items: Vec<String> = self
             .map_songs(&l, j.get("MediaContainer"))
             .into_iter()
@@ -1230,7 +1278,10 @@ impl PlexClient {
                 let path = if idx == 0 {
                     format!("/playlists/{id}/items/{want_pi}/move")
                 } else {
-                    format!("/playlists/{id}/items/{want_pi}/move?after={}", want_items[idx - 1])
+                    format!(
+                        "/playlists/{id}/items/{want_pi}/move?after={}",
+                        want_items[idx - 1]
+                    )
                 };
                 self.call_method(reqwest::Method::PUT, &path).await?;
             }
@@ -1295,10 +1346,17 @@ impl PlexClient {
             .and_then(Value::as_array)?;
         let lyr = streams.iter().find(|st| {
             st.get("streamType").and_then(Value::as_i64) == Some(4)
-                && st.get("key").and_then(Value::as_str).is_some_and(|k| !k.is_empty())
+                && st
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| !k.is_empty())
         })?;
         let key = lyr.get("key").and_then(Value::as_str)?;
-        let url = format!("{}{key}?X-Plex-Token={}", l.base, urlencoding::encode(&l.token));
+        let url = format!(
+            "{}{key}?X-Plex-Token={}",
+            l.base,
+            urlencoding::encode(&l.token)
+        );
         let resp = self
             .client
             .get(&url)
@@ -1321,7 +1379,11 @@ impl PlexClient {
             track_name: val_str(m.get("title")),
             artist_name: val_str(m.get("originalTitle").or_else(|| m.get("grandparentTitle"))),
             instrumental: false,
-            plain_lyrics: if is_synced { String::new() } else { text.clone() },
+            plain_lyrics: if is_synced {
+                String::new()
+            } else {
+                text.clone()
+            },
             synced_lyrics: if is_synced { text } else { String::new() },
         })
     }
@@ -1366,7 +1428,11 @@ impl PlexClient {
             .filter(|e| !e.is_empty() && e.len() <= 8)
             .unwrap_or_else(|| {
                 let c = val_str(part.get("container")).to_ascii_lowercase();
-                if c.is_empty() { "mp3".to_string() } else { c }
+                if c.is_empty() {
+                    "mp3".to_string()
+                } else {
+                    c
+                }
             });
         Ok(FileDownloadInfo {
             url: format!(
@@ -1380,9 +1446,7 @@ impl PlexClient {
     }
 
     pub async fn dispatch(&self, fn_name: &str, args: Vec<Value>) -> CoreResult<Value> {
-        let str_arg = |i: usize| -> String {
-            args.get(i).map(val_to_string).unwrap_or_default()
-        };
+        let str_arg = |i: usize| -> String { args.get(i).map(val_to_string).unwrap_or_default() };
         let str_vec = |i: usize| -> Vec<String> {
             args.get(i)
                 .and_then(Value::as_array)
@@ -1438,9 +1502,9 @@ impl PlexClient {
                 )?)
             }
             "deletePlaylist" => Ok(json!(self.delete_playlist(&str_arg(0)).await?)),
-            "removeFromPlaylist" => {
-                Ok(json!(self.remove_from_playlist(&str_arg(0), &str_vec(1)).await?))
-            }
+            "removeFromPlaylist" => Ok(json!(
+                self.remove_from_playlist(&str_arg(0), &str_vec(1)).await?
+            )),
             "moveInPlaylist" => {
                 let where_val = args.get(2).cloned().unwrap_or(Value::Null);
                 Ok(serde_json::to_value(

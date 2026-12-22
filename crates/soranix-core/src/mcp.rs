@@ -12,10 +12,9 @@ pub const COMMANDS: &[&str] = &["play", "pause", "toggle", "stop", "next", "prev
 const META_VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const META_SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
-const INSTRUCTIONS: &str = "Control Soranix playback and inspect what is currently playing. \
-Use get_status for track info, playback state, position, volume, shuffle, and repeat. \
-Use control with button play, pause, toggle, stop, next, or prev. \
-Use set_volume with an integer from 0 to 100.";
+const INSTRUCTIONS: &str = "Soranix is the music player on this computer (Spotify, YouTube Music, \
+local files, radio and more). get_status says what plays; control presses its buttons; \
+set_volume sets its volume.";
 
 pub type AskFuture<'a> = Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
 
@@ -99,8 +98,10 @@ fn tools_list() -> Value {
     json!([
         {
             "name": "get_status",
-            "title": "Get playback status",
-            "description": "Get the currently playing track, position, playback state, volume, shuffle, and repeat.",
+            "title": "What plays",
+            "description": "What Soranix plays now: state (playing, paused or stopped), service, track \
+                (title, artists, album, cover URL), position_ms and duration_ms (0 for a live station), \
+                volume (0-100), shuffle and repeat. After a stop, track is still the last song: go by state.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -113,8 +114,10 @@ fn tools_list() -> Value {
         },
         {
             "name": "control",
-            "title": "Control playback",
-            "description": "Press one of the player's playback buttons.",
+            "title": "Press a button",
+            "description": "Press one of the player's buttons. toggle is play/pause. As on the player, \
+                prev goes back to the start of the song once it has played 3 seconds, and next after a \
+                stop plays again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -135,8 +138,8 @@ fn tools_list() -> Value {
         },
         {
             "name": "set_volume",
-            "title": "Set volume",
-            "description": "Set the player volume from 0 to 100.",
+            "title": "Set the volume",
+            "description": "Set the player's volume, from 0 (silent) to 100.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -161,11 +164,14 @@ fn tools_list() -> Value {
 
 fn reason_message(err_code: &str) -> &'static str {
     match err_code {
-        "player_not_ready" => "The player is not ready yet.",
-        "nothing_to_play" => "There is nothing loaded to play.",
-        "page_not_ready" => "The Soranix window is not ready.",
-        "timeout" => "Soranix timed out waiting for the player.",
-        _ => "The player could not complete that command.",
+        "player_not_ready" => {
+            "The player is not ready: a service has to be open and signed in, in Soranix."
+        }
+        "nothing_to_play" => "Nothing to play: start a song in Soranix first.",
+        "page_not_ready" | "timeout" => {
+            "Soranix did not answer (it may be switching services). Try again in a few seconds."
+        }
+        _ => "The player could not do it.",
     }
 }
 

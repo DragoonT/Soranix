@@ -6,19 +6,62 @@ use global_hotkey::{
 #[cfg(target_os = "linux")]
 use libappindicator::{AppIndicator, AppIndicatorStatus};
 use soranix_core::api_server::{ChannelPageAsker, LocalApiManager, API_PORT};
+
+/// A command for the player: who waits for the answer, its name, its value.
+pub(super) type Order = (Option<u64>, String, Option<Value>);
+pub(super) type Orders = tokio::sync::mpsc::Sender<Order>;
+
+/// Each command takes the first of its keys that no other program uses yet.
+type Choice = (Code, &'static str);
+const HOTKEYS: [(&str, &str, &[Choice]); 5] = [
+    (
+        "toggle",
+        "Play / pause",
+        &[
+            (Code::Space, "Space"),
+            (Code::KeyP, "P"),
+            (Code::Home, "Home"),
+        ],
+    ),
+    ("next", "Next", &[(Code::ArrowRight, "Right")]),
+    ("prev", "Previous", &[(Code::ArrowLeft, "Left")]),
+    ("up", "Volume up", &[(Code::ArrowUp, "Up")]),
+    ("down", "Volume down", &[(Code::ArrowDown, "Down")]),
+];
+struct Keys {
+    manager: GlobalHotKeyManager,
+    /// The command's place in HOTKEYS, its key and the key's name.
+    got: Vec<(usize, HotKey, &'static str)>,
+}
 pub(super) struct Desktop {
+    pub orders: RefCell<Option<Orders>>,
+    /// Which command each registered key belongs to; its events come from another thread.
+    pressed: Arc<std::sync::Mutex<Vec<(u32, &'static str)>>>,
+    /// Start again after closing.
+    pub restart: Cell<bool>,
+    /// A sound output that waits for the next song.
+    pub sink: RefCell<Option<Option<gst::Element>>>,
+    /// The song Windows was told about.
+    #[cfg(windows)]
+    song: RefCell<Option<[String; 3]>>,
+    #[cfg(windows)]
+    pub shell: RefCell<Option<win::Shell>>,
+    #[cfg(windows)]
+    pub inbox: RefCell<Option<win::Inbox>>,
+    #[cfg(windows)]
+    duck: win::Duck,
     #[cfg(target_os = "linux")]
     tray: RefCell<Option<AppIndicator>>,
     legacy_icon: RefCell<Option<glib::Object>>,
     #[cfg(target_os = "linux")]
     watcher: Cell<bool>,
-    keys: RefCell<Option<GlobalHotKeyManager>>,
+    keys: RefCell<Option<Keys>>,
     pub api: Arc<LocalApiManager>,
     ask: Arc<ChannelPageAsker>,
 }
 impl Desktop {
     pub fn new() -> Self {
-        let ask = ChannelPageAsker::new(Duration::from_secs(3));
+        let ask = ChannelPageAsker::new(Duration::from_secs(5));
         let api = LocalApiManager::new(
             root(),
             env!("CARGO_PKG_VERSION"),
@@ -32,6 +75,18 @@ impl Desktop {
             }),
         );
         Self {
+            orders: Default::default(),
+            pressed: Default::default(),
+            restart: Default::default(),
+            sink: Default::default(),
+            #[cfg(windows)]
+            song: Default::default(),
+            #[cfg(windows)]
+            shell: Default::default(),
+            #[cfg(windows)]
+            inbox: Default::default(),
+            #[cfg(windows)]
+            duck: Default::default(),
             #[cfg(target_os = "linux")]
             tray: Default::default(),
             legacy_icon: Default::default(),
@@ -43,42 +98,48 @@ impl Desktop {
         }
     }
 }
-fn keys() -> [HotKey; 5] {
-    [
-        Code::Space,
-        Code::ArrowLeft,
-        Code::ArrowRight,
-        Code::ArrowUp,
-        Code::ArrowDown,
-    ]
-    .map(|k| HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), k))
-}
 impl App {
     pub(super) fn connect_desktop(self: &Rc<Self>) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Order>(32);
+        self.desktop.orders.replace(Some(tx.clone()));
         self.monitor_calls();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
         let sender = tx.clone();
         self.desktop.ask.set_sender(Arc::new(move |id, cmd, value| {
             let _ = sender.try_send((Some(id), cmd, value));
         }));
+        #[cfg(windows)]
+        {
+            let tips = ["Previous", "Play", "Pause", "Stop", "Next"]
+                .map(|t| popup::tr(self.language(), t));
+            self.desktop
+                .shell
+                .replace(win::Shell::new(&self.windows[0], tx.clone(), tips.into()));
+            if let Some(inbox) = self.desktop.inbox.take() {
+                inbox.listen(tx.clone())
+            }
+            if self.cfg.borrow().spotify_links {
+                // The Spotify app takes them back each time it starts.
+                let _ = win::spotify_links(true);
+            }
+        }
+        let pressed = self.desktop.pressed.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-            if event.state() == HotKeyState::Pressed {
-                if let Some(i) = keys().iter().position(|k| k.id() == event.id()) {
-                    let _ = tx.try_send((
-                        None,
-                        ["toggle", "prev", "next", "up", "down"][i].into(),
-                        None,
-                    ));
-                }
+            if event.state() != HotKeyState::Pressed {
+                return;
+            }
+            let command = pressed.lock().ok().and_then(|p| {
+                p.iter()
+                    .find(|(id, _)| *id == event.id())
+                    .map(|(_, command)| *command)
+            });
+            if let Some(command) = command {
+                let _ = tx.try_send((None, command.into(), None));
             }
         }));
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             while let Some((id, cmd, value)) = rx.recv().await {
                 let Some(a) = weak.upgrade() else { break };
-                if id.is_none() && !a.cfg.borrow().hotkeys {
-                    continue;
-                }
                 let reply = a.command(&cmd, value);
                 if let Some(id) = id {
                     a.desktop.ask.answer(id, reply);
@@ -90,9 +151,135 @@ impl App {
             api.start_if_enabled().await;
         });
         self.watch_tray();
+        self.watch_copies();
+        self.restore_output();
         if self.cfg.borrow().hotkeys {
-            self.set_keys(true)
+            self.set_keys(true, true)
         }
+    }
+    /// Files, links and `--cmd=toggle|next|prev`, from the command line of this copy or of a
+    /// later one. Gives false when there was nothing to play or press.
+    pub(super) fn open_args(self: &Rc<Self>, args: &[String]) -> bool {
+        if let Some(cmd) = args.iter().find_map(|a| a.strip_prefix("--cmd=")) {
+            if matches!(cmd, "toggle" | "next" | "prev") {
+                self.command(cmd, None);
+                return true;
+            }
+        }
+        if let Some(t) = args.iter().find_map(|a| links::parse(a)) {
+            self.play_link(t);
+            return true;
+        }
+        let files: Vec<PathBuf> = args
+            .iter()
+            .filter(|a| !a.starts_with("--"))
+            .map(PathBuf::from)
+            .filter(|p| p.exists())
+            .collect();
+        if files.is_empty() {
+            return false;
+        }
+        if let [one] = &files[..] {
+            if import::is_list(one) {
+                self.import_list(Some(one));
+                return true;
+            }
+        }
+        self.take_local(files, local::Take::Play);
+        true
+    }
+    /// Offer to play a music link that was copied in another program.
+    fn watch_copies(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        #[cfg(windows)]
+        {
+            let last = Cell::new(win::copies());
+            glib::timeout_add_seconds_local(1, move || {
+                let Some(a) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if last.replace(win::copies()) != last.get() && a.cfg.borrow().link_copy {
+                    a.copied()
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+        #[cfg(not(windows))]
+        gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).connect_owner_change(move |_, _| {
+            if let Some(a) = weak.upgrade().filter(|a| a.cfg.borrow().link_copy) {
+                a.copied()
+            }
+        });
+    }
+    fn copied(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_text(move |_, text| {
+            let Some(text) = text.map(str::trim).filter(|t| t.len() <= 500) else {
+                return;
+            };
+            if controls::copied_here(text) {
+                return;
+            }
+            let (Some(a), Some(t)) = (weak.upgrade(), links::parse(text)) else {
+                return;
+            };
+            let b = Rc::downgrade(&a);
+            a.corner(
+                "Play in Soranix?",
+                &format!("{} copied - click here to play it", t.label()),
+                8,
+                Some(Rc::new(move || {
+                    if let Some(a) = b.upgrade() {
+                        a.play_link(t.clone())
+                    }
+                })),
+            );
+        });
+    }
+    /// What the system shows of the song: its name, its progress, the media keys' display.
+    /// Runs four times a second while something plays, so it only passes on what changed.
+    pub(super) fn tell_system(&self) {
+        #[cfg(windows)]
+        {
+            let shell = self.desktop.shell.borrow();
+            let Some(shell) = shell.as_ref() else { return };
+            let p = self.p.borrow();
+            let now = p.shown();
+            let key = now.map(|t| [t.title.clone(), t.artist.clone(), t.album.clone()]);
+            if *self.desktop.song.borrow() != key {
+                shell.song(now);
+                if let Some(picture) = self.now.raw.borrow().as_ref() {
+                    shell.cover(picture)
+                }
+                self.desktop.song.replace(key);
+            }
+            let (at, len) = p.time();
+            let state = p.state();
+            shell.state(state, at / 1_000_000, len / 1_000_000);
+            shell.taskbar(
+                (self.cfg.borrow().taskbar && state != State::Null && len > 0)
+                    .then(|| (at as f64 / len as f64, state == State::Paused)),
+            );
+        }
+    }
+    /// How much quieter the music gets while someone talks in a voice chat app, in percent.
+    pub(super) fn set_duck(&self, percent: u8) {
+        self.cfg.borrow_mut().duck = percent;
+        #[cfg(windows)]
+        if let Some(orders) = self.desktop.orders.borrow().as_ref() {
+            self.desktop.duck.set(percent, orders)
+        }
+        if percent == 0 {
+            let mut p = self.p.borrow_mut();
+            p.attenuation = 1.;
+            p.apply()
+        }
+        let text = match percent {
+            0 => "VOICE CHAT DUCKING: OFF".into(),
+            100 => "VOICE CHAT: MUSIC SILENT WHILE SOMEONE TALKS".into(),
+            n => format!("VOICE CHAT: MUSIC {n}% QUIETER WHILE SOMEONE TALKS"),
+        };
+        self.flash(&text, 2500);
     }
     pub(super) fn api_op(self: &Rc<Self>, op: &'static str) {
         let api = self.desktop.api.clone();
@@ -100,8 +287,27 @@ impl App {
         self.services.task(
             async move { api.handle(op).await },
             move |result| match result {
-                Ok(v) if !v.error.is_empty() => a.info("Local API", &v.error),
-                Ok(v) => a.status(if v.running { &v.url } else { "Local API off" }),
+                Ok(v) if v.error == "port" => a.info(
+                    "Local API",
+                    "The local API could not start: another program already uses its port (8889).",
+                ),
+                Ok(v) if !v.error.is_empty() => {
+                    a.info("Local API", "The local API could not start.")
+                }
+                Ok(v) => a.flash(
+                    match op {
+                        "copy-token" => "API TOKEN COPIED",
+                        "new-token" => "NEW API TOKEN - THE OLD ONE NO LONGER WORKS",
+                        "lan-on" => "LOCAL API: LAN ACCESS ON",
+                        "lan-off" => "LOCAL API: THIS COMPUTER ONLY",
+                        _ if op.starts_with("copy-mcp:") => {
+                            "COPIED, WITH THE TOKEN: PASTE IT IN YOUR AGENT"
+                        }
+                        _ if v.running => "LOCAL API ON",
+                        _ => "LOCAL API OFF",
+                    },
+                    2500,
+                ),
                 Err(e) => a.info("Local API", &e.to_string()),
             },
         );
@@ -110,17 +316,77 @@ impl App {
         let p = self.p.borrow();
         let state = p.state();
         let vol = p.vol;
+        let (pos, len) = p.time();
         if cmd == "status" {
-            let t = p
-                .queue
-                .current()
-                .map(|t| json!({"title":t.title,"artists":t.artist,"album":t.album}));
-            let (pos, len) = p.time();
-            return json!({"status":{"version":env!("CARGO_PKG_VERSION"),"ready":true,"state":match state{State::Playing=>"playing",State::Paused=>"paused",_=>"stopped"},"track":t,"position_ms":pos/1000000,"duration_ms":len/1000000,"volume":(vol*100.).round(),"shuffle":p.queue.shuffle,"repeat":p.queue.repeat}});
+            let q = &p.queue;
+            let reply = json!({"status": {
+                "version": env!("CARGO_PKG_VERSION"),
+                "ready": self.svc() != SP || self.spotify_connected(),
+                "state": match state {
+                    State::Playing => "playing",
+                    State::Paused => "paused",
+                    _ => "stopped",
+                },
+                "service": SHORT_NAMES[q.current().map_or(self.svc(), |t| t.service)],
+                "track": p.shown().map(|t| self.describe(t)),
+                "position_ms": pos / 1_000_000,
+                "duration_ms": len / 1_000_000,
+                "volume": (vol * 100.).round(),
+                "shuffle": q.shuffle,
+                "repeat": match (q.repeat, q.one) {
+                    (_, true) => "one",
+                    (true, _) => "all",
+                    _ => "off",
+                },
+            }});
+            return reply;
         }
-        let empty = p.queue.current().is_none();
+        let empty = p.queue.tracks.is_empty();
+        let (none, shuffle) = (p.queue.current().is_none(), p.queue.shuffle);
         drop(p);
         match cmd {
+            "open" => {
+                let args = value
+                    .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                    .unwrap_or_default();
+                if !args.iter().any(|a| a.starts_with("--cmd=")) {
+                    self.restore_group();
+                }
+                self.open_args(&args);
+            }
+            "duck" => {
+                let mut p = self.p.borrow_mut();
+                p.attenuation = value.and_then(|v| v.as_f64()).unwrap_or(1.).clamp(0., 1.);
+                p.apply()
+            }
+            "cover" => {
+                use base64::Engine;
+                let raw = self.now.raw.borrow();
+                let picture = raw.as_ref().filter(|_| !none);
+                return json!({"cover": picture.map(|b| {
+                    base64::engine::general_purpose::STANDARD.encode(b)
+                })});
+            }
+            "seek" => {
+                if none {
+                    return json!({"error":"nothing_to_play"});
+                }
+                if let Some(ms) = value.and_then(|v| v.as_f64()).filter(|_| len > 0) {
+                    self.seek_to(ms * 1e6 / len as f64)
+                }
+            }
+            "shuffle" => {
+                let on = value.and_then(|v| v.as_bool()).unwrap_or(!shuffle);
+                if on != shuffle {
+                    self.set_shuffle(on)
+                }
+            }
+            "repeat" => {
+                let how = value.as_ref().and_then(|v| v.as_str()).unwrap_or("off");
+                let q = &mut self.p.borrow_mut().queue;
+                (q.repeat, q.one) = (how != "off", how == "one");
+                self.views[0].queue_draw()
+            }
             "up" => self.set_volume(vol + 0.05),
             "down" => self.set_volume(vol - 0.05),
             "volume" => {
@@ -130,7 +396,8 @@ impl App {
                     return json!({"error":"bad_volume"});
                 }
             }
-            "stop" => self.stop(),
+            // (the player's own button: it also stops Spotify Connect and other programs)
+            "stop" => self.transport(3),
             "pause" => {
                 if state == State::Playing {
                     self.pause()
@@ -139,6 +406,8 @@ impl App {
             "play" if state == State::Playing => (),
             "toggle" if state == State::Playing => self.pause(),
             "toggle" | "play" if empty => return json!({"error":"nothing_to_play"}),
+            "toggle" | "play" if none => self.play_row(0, true),
+            "prev" | "next" if none => return json!({"error":"nothing_to_play"}),
             "toggle" | "play" => self.transport(1),
             "prev" => self.transport(0),
             "next" => self.transport(4),
@@ -146,12 +415,43 @@ impl App {
         }
         json!({})
     }
-    pub(super) fn set_keys(&self, on: bool) {
+    /// The song for the local API.
+    fn describe(&self, t: &Track) -> Value {
+        let radio = matches!(t.service, 3 | 4);
+        let public = t.cover.starts_with("http") && !matches!(t.service, 0 | 1 | 2 | JF);
+        let cover = if public {
+            Some(t.cover.clone())
+        } else {
+            // The service wants a login for it, or it is inside the file: ask the API for it.
+            let api = self.desktop.api.state();
+            self.now
+                .raw
+                .borrow()
+                .is_some()
+                .then(|| format!("{}/cover", if api.lan { api.lan_url } else { api.url }))
+        };
+        json!({
+            "uri": if t.service == 0 { nameless(t.uri.as_str()) } else { t.id.clone() },
+            "title": t.title,
+            "artists": t.artist.split(", ").filter(|a| !a.is_empty()).collect::<Vec<_>>(),
+            "album": t.album,
+            "type": if radio { "Live radio" } else { "Song" },
+            "link": controls::page_of(t),
+            "cover": cover,
+        })
+    }
+    pub(super) fn set_keys(&self, on: bool, quiet: bool) {
         self.cfg.borrow_mut().hotkeys = false;
-        if let Some(manager) = self.desktop.keys.take() {
-            let _ = manager.unregister_all(&keys());
+        if let Ok(mut p) = self.desktop.pressed.lock() {
+            p.clear()
+        }
+        if let Some(old) = self.desktop.keys.take() {
+            for (_, key, _) in old.got {
+                let _ = old.manager.unregister(key);
+            }
         }
         if !on {
+            self.flash("GLOBAL HOTKEYS OFF", 2000);
             return;
         }
         #[cfg(target_os = "linux")]
@@ -159,16 +459,46 @@ impl App {
             self.info("Global hotkeys", "Requires X11");
             return;
         }
-        match GlobalHotKeyManager::new().and_then(|m| {
-            m.register_all(&keys())?;
-            Ok(m)
-        }) {
-            Ok(m) => {
-                self.desktop.keys.replace(Some(m));
-                self.cfg.borrow_mut().hotkeys = true;
+        let manager = match GlobalHotKeyManager::new() {
+            Ok(m) => m,
+            Err(e) => return self.info("Global hotkeys", &e.to_string()),
+        };
+        let mut got = vec![];
+        for (i, (_, _, choices)) in HOTKEYS.iter().enumerate() {
+            for (code, name) in *choices {
+                let key = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), *code);
+                if manager.register(key).is_ok() {
+                    got.push((i, key, *name));
+                    break;
+                }
             }
-            Err(e) => self.info("Global hotkeys", &e.to_string()),
         }
+        if let Ok(mut p) = self.desktop.pressed.lock() {
+            *p = got
+                .iter()
+                .map(|(i, k, _)| (k.id(), HOTKEYS[*i].0))
+                .collect();
+        }
+        self.cfg.borrow_mut().hotkeys = true;
+        if !quiet {
+            let lines: Vec<String> = HOTKEYS
+                .iter()
+                .enumerate()
+                .map(|(i, (_, what, _))| match got.iter().find(|g| g.0 == i) {
+                    Some((_, _, key)) => format!("{what}: Ctrl+Alt+{key}"),
+                    None => format!("{what}: (taken by another program)"),
+                })
+                .collect();
+            self.info(
+                "Global hotkeys",
+                &format!(
+                    "Global hotkeys are on. They work even while a game or another app is in \
+                     front:\n\n{}",
+                    lines.join("\n")
+                ),
+            );
+        }
+        self.desktop.keys.replace(Some(Keys { manager, got }));
     }
     fn watch_tray(self: &Rc<Self>) {
         #[cfg(target_os = "linux")]
@@ -206,14 +536,19 @@ impl App {
             "Previous",
             "Next",
             "Stop",
-            "Exit",
+            "Restart Soranix",
+            "Quit Soranix (close completely)",
         ] {
             let weak = Rc::downgrade(self);
-            popup::add(&m, label, move || {
+            popup::add(&m, &popup::tr(self.language(), label), move || {
                 let Some(a) = weak.upgrade() else { return };
                 match label {
                     "Show Soranix" => a.restore_group(),
-                    "Exit" => a.exit(),
+                    "Restart Soranix" => {
+                        a.desktop.restart.set(true);
+                        a.exit()
+                    }
+                    "Quit Soranix (close completely)" => a.exit(),
                     "Previous" => a.transport(0),
                     "Next" => a.transport(4),
                     "Stop" => a.transport(3),
@@ -282,7 +617,15 @@ impl App {
                 let weak = Rc::downgrade(self);
                 icon.connect_local("activate", false, move |_| {
                     if let Some(a) = weak.upgrade() {
-                        a.restore_group()
+                        let main = &a.windows[0];
+                        let small = main
+                            .window()
+                            .is_some_and(|w| w.state().contains(gtk::gdk::WindowState::ICONIFIED));
+                        if main.is_visible() && !small {
+                            a.background()
+                        } else {
+                            a.restore_group()
+                        }
                     }
                     None
                 });
@@ -315,7 +658,7 @@ impl App {
             icon.set_property("visible", legacy)
         }
     }
-    fn icon_available(&self) -> bool {
+    pub(super) fn icon_available(&self) -> bool {
         #[cfg(target_os = "linux")]
         if self.desktop.watcher.get() && self.desktop.tray.borrow().is_some() {
             return true;
@@ -330,7 +673,7 @@ impl App {
         self.cfg.borrow_mut().tray = on;
         self.refresh_icon();
     }
-    pub(super) fn close_player(&self) {
+    pub(super) fn close_player(self: &Rc<Self>) {
         if !self.cfg.borrow().tray {
             self.exit()
         } else if self.icon_available() {
@@ -341,7 +684,7 @@ impl App {
     }
 }
 
-// Read playback roles only. Never open the microphone or change other apps' gains.
+// Reads playback roles only. Never opens the microphone or changes other apps' gains.
 impl App {
     fn monitor_calls(self: &Rc<Self>) {
         #[cfg(target_os = "linux")]
@@ -374,19 +717,24 @@ impl App {
                 glib::ControlFlow::Continue
             });
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let weak = Rc::downgrade(self);
-            glib::timeout_add_local(Duration::from_secs(2), move || {
-                let Some(a) = weak.upgrade() else {
-                    return glib::ControlFlow::Break;
-                };
-                if a.cfg.borrow().duck != 0 {
-                    a.cfg.borrow_mut().duck = 0;
-                    a.status("Call detection requires Linux PulseAudio/PipeWire");
-                }
-                glib::ControlFlow::Continue
-            });
+        #[cfg(windows)]
+        if let Some(orders) = self.desktop.orders.borrow().as_ref() {
+            self.desktop.duck.set(self.cfg.borrow().duck, orders)
         }
     }
+}
+/// A name for a file that is always the same but does not tell where the file is: other devices
+/// may ask the local API.
+fn nameless(file: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(file.as_bytes());
+    let short: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("file:{short}")
+}
+#[test]
+fn the_api_does_not_tell_where_a_file_is() {
+    let a = nameless("file:///C:/Users/somebody/Music/a.mp3");
+    assert_eq!(a, nameless("file:///C:/Users/somebody/Music/a.mp3"));
+    assert_ne!(a, nameless("file:///C:/Users/somebody/Music/b.mp3"));
+    assert!(a.starts_with("file:") && a.len() == 21, "{a}");
 }

@@ -1,4 +1,4 @@
-use super::*;
+use super::{about::Asked, *};
 use gtk::{Menu, MenuItem};
 
 pub fn popup() -> Menu {
@@ -17,15 +17,15 @@ pub(super) fn check(m: &Menu, label: &str, on: bool, f: impl Fn() + 'static) {
     b.connect_activate(move |_| f());
     m.append(&b);
 }
-fn sep(m: &Menu) {
+pub(super) fn sep(m: &Menu) {
     m.append(&gtk::SeparatorMenuItem::new());
 }
-fn sub(m: &Menu, label: &str, other: Menu) {
+pub(super) fn sub(m: &Menu, label: &str, other: Menu) {
     let b = MenuItem::with_label(label);
     b.set_submenu(Some(&other));
     m.append(&b);
 }
-fn unavailable(m: &Menu, label: &str) {
+pub(super) fn unavailable(m: &Menu, label: &str) {
     let b = MenuItem::with_label(label);
     b.set_sensitive(false);
     m.append(&b);
@@ -61,19 +61,54 @@ fn translate(m: &Menu, dict: &Value) {
         }
     }
 }
-impl App {
-    fn translate_menu(&self, m: &Menu) {
-        if let Some((_, s)) = LANG.get(self.cfg.borrow().language) {
-            if let Ok(dict) = serde_json::from_str(s) {
-                translate(m, &dict);
-            }
-        }
+/// The dictionary of a language, read once.
+fn dict(language: usize) -> &'static Value {
+    static DICTS: [std::sync::OnceLock<Value>; LANG.len()] =
+        [const { std::sync::OnceLock::new() }; LANG.len()];
+    let i = language.min(LANG.len() - 1);
+    DICTS[i].get_or_init(|| serde_json::from_str(LANG[i].1).unwrap_or_default())
+}
+/// The language a new Soranix starts in: the system's, when there is a translation.
+pub(super) fn system_language() -> usize {
+    glib::language_names()
+        .first()
+        .map_or(0, |name| language_of(name))
+}
+/// The place in `LANG` of a system's name for a language, like "pt_BR.UTF-8".
+fn language_of(name: &str) -> usize {
+    let name = name.split(['.', '@']).next().unwrap_or("").to_lowercase();
+    let name = name.replace('_', "-");
+    match (name.as_str(), name.split('-').next().unwrap_or("")) {
+        ("pt-br", _) => 2,
+        (_, "ms") => 1,
+        (_, "ru") => 3,
+        (_, "sv") => 4,
+        _ => 0,
     }
-    fn item(self: &Rc<Self>, m: &Menu, label: &str, f: impl Fn(&Rc<App>) + 'static) {
+}
+/// A text of Soranix's own in the language picked in Settings.
+pub(super) fn tr(language: usize, text: &str) -> String {
+    dict(language)[text].as_str().unwrap_or(text).to_owned()
+}
+impl App {
+    /// (Safe to ask at any moment, also while the settings are being changed.)
+    pub(super) fn language(&self) -> usize {
+        self.cfg.try_borrow().map_or(0, |c| c.language)
+    }
+    pub(super) fn translate_menu(&self, m: &Menu) {
+        translate(m, dict(self.language()));
+    }
+    pub(super) fn item(self: &Rc<Self>, m: &Menu, label: &str, f: impl Fn(&Rc<App>) + 'static) {
         let a = self.clone();
         add(m, label, move || f(&a));
     }
-    fn tick(self: &Rc<Self>, m: &Menu, label: &str, active: bool, f: impl Fn(&Rc<App>) + 'static) {
+    pub(super) fn tick(
+        self: &Rc<Self>,
+        m: &Menu,
+        label: &str,
+        active: bool,
+        f: impl Fn(&Rc<App>) + 'static,
+    ) {
         let a = self.clone();
         check(m, label, active, move || f(&a));
     }
@@ -88,7 +123,8 @@ impl App {
             (6, "Now Playing window"),
         ] {
             if i == 5 {
-                self.item(&m, "Queue window", |a| a.queue_dialog());
+                self.item(&m, "Queue window", |a| a.queue_window());
+                self.item(&m, "My lists", |a| a.my_lists());
             }
             self.item(&m, name, move |a| {
                 if i == 3 {
@@ -118,7 +154,10 @@ impl App {
         let sizes = popup();
         let width = self.views[0].width_request();
         for (label, w) in [("Normal", 275), ("Medium", 550), ("Large", 825)] {
-            self.tick(&sizes, label, width == w, move |a| a.size(w));
+            self.tick(&sizes, label, width == w, move |a| {
+                a.size(w);
+                a.flash(&format!("SIZE: {label}"), 1200)
+            });
         }
         self.item(
             &sizes,
@@ -143,20 +182,11 @@ impl App {
         sub(&m, "Settings   (Ctrl+P)", self.settings_items());
         sep(&m);
         self.item(&m, "Time: elapsed / remaining", |a| {
-            let mut p = a.p.borrow_mut();
-            p.remaining = !p.remaining;
-            a.redraw()
+            let on = a.p.borrow().remaining;
+            a.set_time_mode(!on)
         });
-        self.item(&m, "About Soranix", |a| {
-            a.info(
-                "About Soranix",
-                concat!(
-                    "Soranix ",
-                    env!("CARGO_PKG_VERSION"),
-                    "\nNative Linux preview · Rust, GTK and GStreamer\nMIT license"
-                ),
-            )
-        });
+        sub(&m, "Sleep timer", self.sleep_items());
+        self.item(&m, "About Soranix", |a| a.about());
         sep(&m);
         self.item(&m, "Exit", |a| a.exit());
         self.translate_menu(&m);
@@ -171,10 +201,22 @@ impl App {
         self.views[0].queue_draw()
     }
     pub(super) fn size(&self, w: i32) {
+        // A size is for the whole player: the small mode ends.
+        if self.mini.borrow().is_some() {
+            self.mini_mode()
+        }
         if self.rolls.borrow().contains_key(&0) {
             self.shade(0);
         }
+        let v = &self.views[0];
+        let old = (v.width_request(), v.height_request());
+        let docked = self.docked(0);
         self.resize_panel(0, w, 232);
+        self.follow(
+            &docked,
+            v.width_request() - old.0,
+            v.height_request() - old.1,
+        );
     }
     pub fn mini_mode(&self) {
         let saved = self.mini.take();
@@ -198,6 +240,35 @@ impl App {
                 self.shade(0);
             }
         }
+    }
+    /// The O on the player's side bar: settings, skins, the time, the window and the order.
+    pub(super) fn options_menu(self: &Rc<Self>) {
+        let m = popup();
+        let (remaining, shuffle, repeat) = {
+            let p = self.p.borrow();
+            (p.remaining, p.queue.shuffle, p.queue.repeat || p.queue.one)
+        };
+        sub(&m, "Settings   (Ctrl+P)", self.settings_items());
+        sub(&m, "Skins (classic Winamp skins)", self.skin_items());
+        sep(&m);
+        self.tick(&m, "Time elapsed   (Ctrl+T toggles)", !remaining, |a| {
+            a.set_time_mode(false)
+        });
+        self.tick(&m, "Time remaining   (Ctrl+T toggles)", remaining, |a| {
+            a.set_time_mode(true)
+        });
+        sep(&m);
+        let on_top = self.cfg.borrow().on_top;
+        self.tick(&m, "Always on top", on_top, |a| a.toggle_top());
+        let double = self.views[0].width_request() >= 550;
+        self.tick(&m, "Double size   (Ctrl+D)", double, |a| a.toggle_double());
+        sep(&m);
+        self.tick(&m, "Repeat   (Ctrl+R)", repeat, |a| a.cycle_repeat());
+        self.tick(&m, "Shuffle   (Ctrl+S)", shuffle, move |a| {
+            a.set_shuffle(!shuffle)
+        });
+        self.translate_menu(&m);
+        show(m);
     }
     pub fn skin_items(self: &Rc<Self>) -> Menu {
         let m = popup();
@@ -239,6 +310,10 @@ impl App {
                 a.status("Cannot open the skins folder")
             }
         });
+        if name.to_lowercase().ends_with(".wsz") {
+            let label = format!("Remove \"{}\"...", &name[..name.len() - 4]);
+            self.item(&m, &label, |a| a.remove_skin());
+        }
         m
     }
     pub fn settings_menu(self: &Rc<Self>) {
@@ -261,7 +336,7 @@ impl App {
             languages,
         );
         let svc = popup();
-        for i in [SP, YT, 5, 1, 2, 3, 6, 4, 0] {
+        for i in ORDER {
             if cfg.allowed.is_empty() || cfg.allowed.contains(&i) {
                 self.tick(&svc, NAMES[i], self.svc() == i, move |a| a.service(i));
             }
@@ -269,11 +344,10 @@ impl App {
         sep(&svc);
         self.item(&svc, "Music services...", |a| a.choose(true));
         sub(&m, &format!("Music service: {}", NAMES[self.svc()]), svc);
-        let fav = popup();
-        self.item(&fav, "Favorites", |a| a.favorites());
-        self.item(&fav, "Recent", |a| a.recent());
-        sub(&m, "Favorites", fav);
-        self.item(&m, "Discord activity...", |a| a.discord_settings());
+        sub(&m, "Favorites", self.favorites_menu());
+        self.item(&m, "Discord activity...", |a| {
+            a.discord_settings();
+        });
         sub(&m, "Last.fm", self.lastfm_menu());
         if self.svc() == SP {
             let is_free = self.spotify_is_free_mode();
@@ -349,11 +423,78 @@ impl App {
             autostart().exists(),
             |a| a.set_autostart(),
         );
+        #[cfg(windows)]
+        {
+            let label = if cfg.tray {
+                "Open Soranix when Windows starts (waits in the tray)"
+            } else {
+                "Open Soranix when Windows starts"
+            };
+            if portable().is_some() {
+                unavailable(&m, label)
+            } else {
+                self.tick(&m, label, win::starts_with_windows(), |a| {
+                    let on = !win::starts_with_windows();
+                    match win::start_with_windows(on) {
+                        Ok(()) if on => a.flash("SORANIX OPENS WHEN WINDOWS STARTS", 2500),
+                        Ok(()) => a.flash("SORANIX NO LONGER OPENS WITH WINDOWS", 2500),
+                        Err(e) => a.info("Open Soranix when Windows starts", &e),
+                    }
+                });
+            }
+        }
         let links = popup();
         self.item(&links, "Open a Spotify or YouTube Music link…", |a| {
             a.prompt_link()
         });
         self.item(&links, "Open stream…", |a| a.open_stream());
+        sep(&links);
+        self.tick(
+            &links,
+            "Ask to play music links I copy (Discord, Telegram, browser...)",
+            cfg.link_copy,
+            |a| {
+                let on = !a.cfg.borrow().link_copy;
+                a.cfg.borrow_mut().link_copy = on;
+                a.flash(
+                    if on {
+                        "COPIED MUSIC LINKS: ASK TO PLAY"
+                    } else {
+                        "COPIED MUSIC LINKS: IGNORED"
+                    },
+                    2500,
+                )
+            },
+        );
+        #[cfg(windows)]
+        if portable().is_none() {
+            self.tick(
+                &links,
+                "Open spotify: links in Soranix (instead of the Spotify app)",
+                cfg.spotify_links,
+                |a| {
+                    let on = !a.cfg.borrow().spotify_links;
+                    let done = win::spotify_links(on);
+                    a.cfg.borrow_mut().spotify_links = done == Ok(true);
+                    match done {
+                        Ok(true) => a.flash("SPOTIFY LINKS OPEN IN SORANIX", 3000),
+                        Ok(false) if !on => {
+                            a.flash("SPOTIFY LINKS OPEN IN THE SPOTIFY APP AGAIN", 3000)
+                        }
+                        Ok(false) => a.info("Links", "Soranix could not take spotify: links."),
+                        Err(e) => a.info(
+                            "Links",
+                            &format!("Soranix could not take spotify: links: {e}"),
+                        ),
+                    }
+                },
+            );
+        }
+        sep(&links);
+        unavailable(
+            &links,
+            "Paste a link (Ctrl+V) or drag one onto Soranix to play it",
+        );
         sub(
             &m,
             "Links (play Spotify, YouTube Music and SoundCloud links)",
@@ -392,56 +533,19 @@ impl App {
                 }
             },
         );
-        let outputs = popup();
-        for (id, label) in [
-            ("", "System default"),
-            ("pulsesink", "PulseAudio"),
-            ("pipewiresink", "PipeWire"),
-            ("alsasink", "ALSA"),
-            ("wasapi2sink", "WASAPI 2"),
-            ("wasapisink", "WASAPI"),
-            ("directsoundsink", "DirectSound"),
-        ] {
-            if id.is_empty() || gst::ElementFactory::find(id).is_some() {
-                self.tick(&outputs, label, cfg.sink == id, move |a| {
-                    a.cfg.borrow_mut().sink = id.into();
-                    a.status("Sound output changes with the next song");
-                });
-            }
-        }
-        sub(
+        self.item(
             &m,
-            &format!(
-                "Sound output: {}",
-                if cfg.sink.is_empty() {
-                    "system default"
-                } else {
-                    &cfg.sink
-                }
-            ),
-            outputs,
+            &format!("Sound output: {}…", outputs::label(&cfg.sink)),
+            |a| a.output_menu(),
         );
-        let startup = popup();
-        self.item(&startup, "Choose audio file...", |a| a.startup_file());
-        self.tick(&startup, "Off", cfg.startup.is_none(), |a| {
-            a.cfg.borrow_mut().startup = None
-        });
-        sub(
-            &m,
-            if cfg.startup.is_some() {
-                "Startup sound: on"
-            } else {
-                "Startup sound: off"
-            },
-            startup,
-        );
+        self.jingle_menu(&m);
         self.tick(
             &m,
-            "Global hotkeys (Ctrl+Alt+Space, Ctrl+Alt+arrows), in games",
+            "Global hotkeys (Ctrl+Alt+Space, Ctrl+Alt+arrows), also in games",
             cfg.hotkeys,
             |a| {
                 let enable = !a.cfg.borrow().hotkeys;
-                a.set_keys(enable)
+                a.set_keys(enable, false)
             },
         );
         let api = popup();
@@ -449,11 +553,67 @@ impl App {
         self.tick(&api, "Enable local API", state.on, move |a| {
             a.api_op(if state.on { "off" } else { "on" })
         });
-        for (label, op) in [
-            ("Copy token", "copy-token"),
-            ("Generate new token", "new-token"),
-        ] {
-            self.item(&api, label, move |a| a.api_op(op));
+        sep(&api);
+        self.tick(
+            &api,
+            "Allow local network (for Home Assistant on another machine)",
+            state.lan,
+            move |a| a.api_op(if state.lan { "lan-off" } else { "lan-on" }),
+        );
+        sep(&api);
+        if state.running {
+            let address = if state.lan {
+                &state.lan_url
+            } else {
+                &state.url
+            }
+            .clone();
+            self.item(&api, "Copy the address", move |a| {
+                controls::copy(&address);
+                a.flash("ADDRESS COPIED", 1500)
+            });
+            self.item(&api, "Copy the token", |a| a.api_op("copy-token"));
+        } else {
+            unavailable(&api, "Copy the address");
+            unavailable(&api, "Copy the token");
+        }
+        self.item(&api, "Make a new token (the old one stops working)", |a| {
+            a.api_op("new-token")
+        });
+        sep(&api);
+        if state.running {
+            let agents = popup();
+            for (label, op) in [
+                ("Copy the command for Claude Code", "copy-mcp:claude"),
+                (
+                    "Copy the command for GitHub Copilot CLI",
+                    "copy-mcp:copilot",
+                ),
+                ("Copy the command for Gemini CLI", "copy-mcp:gemini"),
+                (
+                    "Copy the lines for Codex (in ~/.codex/config.toml)",
+                    "copy-mcp:codex",
+                ),
+                (
+                    "Copy the JSON for VS Code, Cursor and others",
+                    "copy-mcp:json",
+                ),
+            ] {
+                self.item(&agents, label, move |a| a.api_op(op));
+            }
+            sep(&agents);
+            let address = state.mcp.clone();
+            self.item(&agents, "Copy the MCP address", move |a| {
+                controls::copy(&address);
+                a.flash("ADDRESS COPIED", 1500)
+            });
+            sub(
+                &api,
+                "MCP, for AI agents (Claude Code, Codex, Copilot...)",
+                agents,
+            );
+        } else {
+            unavailable(&api, "MCP, for AI agents (Claude Code, Codex, Copilot...)");
         }
         sub(&m, "Local API (for scripts and home automation)", api);
         sep(&m);
@@ -463,6 +623,19 @@ impl App {
             drop(c);
             a.lib.refresh_covers();
         });
+        self.tick(
+            &m,
+            "Frame the other windows like the playlist (skins without their own)",
+            !cfg.plain_frames,
+            |a| {
+                let name = {
+                    let mut c = a.cfg.borrow_mut();
+                    c.plain_frames = !c.plain_frames;
+                    c.skin.clone()
+                };
+                a.change_skin(&name)
+            },
+        );
         self.tick(
             &m,
             "Soranix's logo on skins (off: the skin's own logo)",
@@ -498,26 +671,20 @@ impl App {
             },
         );
         let duck = popup();
-        for level in [0, 25, 50, 75, 100] {
-            self.tick(
-                &duck,
-                &if level == 0 {
-                    "Off".to_string()
-                } else {
-                    format!("Reduce by {level}%")
-                },
-                cfg.duck == level,
-                move |a| {
-                    a.cfg.borrow_mut().duck = level;
-                    if level == 0 {
-                        let mut p = a.p.borrow_mut();
-                        p.attenuation = 1.;
-                        p.apply()
-                    }
-                },
-            );
+        for (label, level) in [
+            ("Off", 0),
+            ("25%", 25),
+            ("A little (50%)", 50),
+            ("A lot (80%)", 80),
+            ("Silent", 100),
+        ] {
+            self.tick(&duck, label, cfg.duck == level, move |a| a.set_duck(level));
         }
-        sub(&m, "Lower music during voice calls", duck);
+        sub(
+            &m,
+            "Lower music while someone talks (Discord, TeamSpeak...)",
+            duck,
+        );
         self.tick(
             &m,
             "After a searched song, play similar music",
@@ -544,35 +711,25 @@ impl App {
             a.clear_library_cache()
         });
         sep(&m);
-        self.item(&m,"What's new in this version",|a|a.info("Native preview","YouTube Music Discover and search, classic menus, custom skins and 17 visualizers."));
-        self.item(&m, "Check for updates...", |a| a.updates());
-        m
-    }
-    fn queue_dialog(self: &Rc<Self>) {
-        let d = gtk::Dialog::with_buttons(
-            Some("SORANIX QUEUE"),
-            Some(&self.windows[0]),
-            gtk::DialogFlags::empty(),
-            &[("Close", gtk::ResponseType::Close)],
+        if self.spotify_connected() {
+            self.item(&m, "Log out of Spotify", |a| {
+                if a.confirm("Log out of Spotify in Soranix?") {
+                    a.to_service(SP);
+                    a.browse("Disconnect")
+                }
+            });
+        }
+        self.item(&m, "What's new in this version", |a| a.whats_new());
+        self.item(
+            &m,
+            concat!(
+                "Check for updates (you have ",
+                env!("CARGO_PKG_VERSION"),
+                ")"
+            ),
+            |a| a.updates(Asked::ByHand),
         );
-        d.set_widget_name("native");
-        classic_responses(&d);
-        d.set_default_size(540, 340);
-        let t = Table::new(false);
-        let p = self.p.borrow();
-        let indices = p.queue.upcoming().to_vec();
-        t.fill_indices(&p.queue.tracks, &indices);
-        drop(p);
-        let a = self.clone();
-        let snapshot = self.p.borrow().queue.tracks.clone();
-        t.tree.connect_row_activated(move |_, path, _| {
-            if let Some(&i) = indices.get(path.indices()[0] as usize) {
-                a.replace(snapshot.clone(), Some(i));
-            }
-        });
-        d.content_area().pack_start(&t.scroll, true, true, 0);
-        d.connect_response(|w, _| w.close());
-        d.show_all();
+        m
     }
     #[cfg(target_os = "linux")]
     fn set_autostart(&self) {
@@ -611,20 +768,25 @@ fn autostart() -> PathBuf {
 
 impl App {
     pub fn update_title(&self) {
-        let p = self.p.borrow();
-        if self.cfg.borrow().taskbar && p.state() != State::Null {
-            let s = p.time().0 / 1_000_000_000;
-            self.windows[0].set_title(&format!(
-                "{} · {}:{:02} · Soranix",
-                p.caption(),
-                s / 60,
-                s % 60
-            ));
-        } else {
-            self.windows[0].set_title("Soranix");
+        let title = {
+            let p = self.p.borrow();
+            let shown = self.cfg.borrow().taskbar && p.state() != State::Null;
+            match p.shown().filter(|_| shown) {
+                // (the taskbar button itself shows how far it is)
+                Some(t) if cfg!(windows) => format!("{} - Soranix", t.label()),
+                Some(t) => {
+                    let s = p.time().0 / 1_000_000_000;
+                    format!("{} · {}:{:02} · Soranix", t.label(), s / 60, s % 60)
+                }
+                None => "Soranix".into(),
+            }
+        };
+        if self.windows[0].title().as_deref() != Some(title.as_str()) {
+            self.windows[0].set_title(&title)
         }
+        self.tell_system()
     }
-    pub fn notify_song(&self, t: &Track) {
+    pub fn notify_song(self: &Rc<Self>, t: &Track) {
         if !self.cfg.borrow().notify {
             return;
         }
@@ -660,17 +822,7 @@ impl App {
             });
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = t;
-    }
-    pub fn favorites(self: &Rc<Self>) {
-        self.service(0);
-        self.lib.request_id();
-        self.browse("Favorites");
-    }
-    pub fn recent(self: &Rc<Self>) {
-        self.service(0);
-        self.lib.request_id();
-        self.browse("Recent");
+        self.corner(&t.title, &t.artist, 4, None);
     }
     fn reset_columns(&self) {
         for (c, width) in self
@@ -692,164 +844,35 @@ impl App {
             "Clear cached results and recent songs? Your files and favorites will be kept.",
         ) {
             self.lib.clear_cache();
+            lyrics::forget_found();
+            self.services.covers.clear();
+            for svc in 0..NAMES.len() {
+                self.services.lists.forget(svc);
+            }
             self.cfg.borrow_mut().recent.clear();
             self.cfg.borrow_mut().yt_recent.clear();
+            self.cfg.borrow_mut().kept_recent.clear();
             self.status("Cache cleared");
         }
     }
-    fn updates(&self) {
-        catalog::open("https://github.com/Alanquintana0/SonarixRust/releases");
-    }
-    fn discord_settings(self: &Rc<Self>) {
-        if let Some(args) = self.prompt(
-            "Discord activity for this service",
-            &["Discord application ID"],
-            false,
-        ) {
-            let id = args[0].as_str().unwrap_or("").trim();
-            if !(15..=22).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit()) {
-                self.status("Check the application ID");
-                return;
-            }
-            self.cfg
-                .borrow_mut()
-                .discord_ids
-                .insert(self.svc(), id.into());
-            self.status("Discord ID saved. Enable sharing from the player menu.");
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn languages_of_the_system() {
+        for (name, index) in [
+            ("pt_BR.UTF-8", 2),
+            ("pt_PT", 0),
+            ("ru_RU", 3),
+            ("sv", 4),
+            ("ms-MY", 1),
+            ("C", 0),
+        ] {
+            assert_eq!(language_of(name), index, "{name}")
         }
-    }
-    fn toggle_discord(self: &Rc<Self>) {
-        if !self.cfg.borrow().discord && !self.cfg.borrow().discord_ids.contains_key(&self.svc()) {
-            self.discord_settings();
-            return;
-        }
-        let mut cfg = self.cfg.borrow_mut();
-        cfg.discord = !cfg.discord;
-        drop(cfg);
-        self.discord_update();
-    }
-    pub fn discord_update(&self) {
-        let p = self.p.borrow();
-        let cfg = self.cfg.borrow();
-        let id = cfg.discord_ids.get(&p.service).cloned().unwrap_or_default();
-        let activity = if cfg.discord && !id.is_empty() && p.state() == State::Playing {
-            p.queue
-                .current()
-                .map(|t| json!({"type":2,"details":t.title,"state":t.artist}))
-        } else {
-            None
-        };
-        if !self.sharing.replace(activity.is_some()) && activity.is_none() {
-            return;
-        }
-        let rpc = self.rpc.clone();
-        self.services.rt.spawn(async move {
-            rpc.set_activity(&id, activity).await;
-        });
-    }
-    fn lastfm_menu(self: &Rc<Self>) -> Menu {
-        let m = popup();
-        let session = self.fm.borrow();
-        if session.get("sk").is_some() {
-            self.item(&m, "Disconnect", |a| {
-                a.fm.replace(Value::Null);
-            });
-        } else if session.get("token").is_some() {
-            self.item(&m, "Finish authorization", |a| a.authorize_fm(true));
-            self.item(&m, "Cancel", |a| {
-                a.fm.replace(Value::Null);
-            });
-        } else {
-            self.item(&m, "Connect for scrobbling…", |a| a.authorize_fm(false));
-        }
-        m
-    }
-    fn fm_client(&self) -> soranix_core::lastfm::LastFmClient {
-        soranix_core::lastfm::LastFmClient::new(
-            self.services.client.clone(),
-            env!("CARGO_PKG_VERSION"),
-            Arc::new(|url| {
-                let url = url.to_owned();
-                glib::idle_add_once(move || {
-                    catalog::open(&url);
-                });
-            }),
-        )
-    }
-    fn authorize_fm(self: &Rc<Self>, finish: bool) {
-        let mut data = if finish {
-            self.fm.borrow().clone()
-        } else {
-            let Some(args) = self.prompt(
-                "Last.fm · Connect and share played songs",
-                &["API key", "API secret"],
-                false,
-            ) else {
-                return;
-            };
-            json!({"key":args[0],"secret":args[1]})
-        };
-        let client = self.fm_client();
-        let a = self.clone();
-        let args = data.clone();
-        self.services.task(
-            async move {
-                client
-                    .handle(if finish { "finish" } else { "start" }, &args)
-                    .await
-            },
-            move |v| {
-                let field = if finish { "sk" } else { "token" };
-                if let Some(s) = v[field].as_str() {
-                    data[field] = json!(s);
-                    a.fm.replace(data);
-                    a.status(if finish {
-                        "Last.fm connected for this session"
-                    } else {
-                        "Approve on Last.fm, then choose Finish authorization"
-                    });
-                } else {
-                    a.status("Could not connect to Last.fm");
-                }
-            },
-        );
-    }
-    pub fn fm_update(&self) {
-        let mut data = self.fm.borrow().clone();
-        if data.get("sk").is_none() {
-            return;
-        }
-        let p = self.p.borrow();
-        if p.state() != State::Playing {
-            return;
-        }
-        let Some(t) = p.queue.current() else {
-            return;
-        };
-        if t.artist.is_empty() {
-            return;
-        }
-        let (pos, len) = p.time();
-        let (pos, dur) = (pos / 1_000_000, len / 1_000_000);
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .saturating_sub(pos / 1000);
-        let song =
-            json!({"track":t.title,"artist":t.artist,"album":t.album,"dur":dur,"timestamp":stamp});
-        let op = if !self.fm_now.replace(true) {
-            data["song"] = song;
-            "nowplaying"
-        } else if dur > 30000 && pos >= (dur / 2).min(240000) && !self.fm_sent.replace(true) {
-            data["items"] = json!([song]);
-            "scrobble"
-        } else {
-            return;
-        };
-        let client = self.fm_client();
-        self.services.rt.spawn(async move {
-            client.handle(op, &data).await;
-        });
+        // (each of them has texts, in the script one expects)
+        assert!(tr(3, "Settings").chars().any(|c| c > 'Ѐ'));
+        assert_eq!(tr(0, "Settings"), "Settings");
     }
 }

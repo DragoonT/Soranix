@@ -11,7 +11,6 @@ env -u PKG_CONFIG_PATH -u PKG_CONFIG_SYSROOT_DIR -u PKG_CONFIG_LIBDIR \
     TARGET_PKG_CONFIG_SYSROOT_DIR="$ROOT/target/win" \
     TARGET_PKG_CONFIG_LIBDIR="$ROOT/target/win/ucrt64/lib/pkgconfig" \
     TARGET_PKG_CONFIG_ALLOW_CROSS=1 \
-    CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \
     cargo build --release -p soranix-native --target x86_64-pc-windows-gnu
 
 echo "==> Staging stripped Windows binary and packing Installer + Portable EXEs..."

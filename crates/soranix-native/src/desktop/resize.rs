@@ -87,10 +87,17 @@ impl App {
         });
         let origin = Rc::new(Cell::new((0, 0)));
         let start = origin.clone();
+        // What hangs on the player when its corner is taken, and how big the player is then.
+        let docked: Rc<RefCell<Option<(dock::Docked, i32, i32)>>> = Default::default();
+        let (hold, weak) = (docked.clone(), Rc::downgrade(self));
         let v = view.clone();
         grip.connect_button_press_event(move |_, e| {
             let (x, y) = e.root();
-            start.set((v.width_request() - x as i32, v.height_request() - y as i32));
+            let (w, h) = (v.width_request(), v.height_request());
+            if let Some(a) = weak.upgrade().filter(|_| i == 0) {
+                hold.replace(Some((a.docked(0), w, h)));
+            }
+            start.set((w - x as i32, h - y as i32));
             glib::Propagation::Stop
         });
         let v0 = view.clone();
@@ -111,6 +118,9 @@ impl App {
                 }
                 let (width, height) = a.snap_size(i, width, height);
                 a.resize_panel(i, width, height);
+                if let Some((docked, w, h)) = docked.borrow().as_ref().filter(|_| i == 0) {
+                    a.follow(docked, v0.width_request() - w, v0.height_request() - h)
+                }
             }
             glib::Propagation::Stop
         });
@@ -127,7 +137,7 @@ impl App {
     pub fn resize_panel(&self, i: usize, width: i32, height: i32) {
         let panels = self.panels.borrow();
         let Some(panel) = panels.get(&i) else { return };
-        let screen = workarea();
+        let screen = self.area_of(i);
         let (bw, bh) = panel.initial;
         let (mw, mh) = match i {
             0 => (275, 116),

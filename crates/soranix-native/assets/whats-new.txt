@@ -1,0 +1,30 @@
+PLAYER
+• Playing from the library leaves your playlist alone; Enqueue adds to it
+• Keyboard shortcuts, Winamp's Z X C V B among them
+• The playlist and the position come back at the next start
+• Links from Spotify, YouTube Music and SoundCloud open in Soranix: paste, drop or search
+• A queue window, song info with the cover, Winamp playlists with titles
+
+LIBRARY
+• Favorites and Recent across all your services
+• My music: albums, artists and folders, kept up to date while Soranix runs
+• My lists: mix songs of all services, or import a playlist from another program (CSV)
+• About the artist: right-click a song, or click the name in Now Playing
+• Jellyfin, larger lists, playlists to rename, reorder and delete
+• Spotify: likes, playlist changes, next songs prepared; another version plays when a song is not available in your country
+
+LYRICS
+• Timing kept per song, "Sync" by clicking the line being sung, a list of lyrics to pick from
+
+LOOK
+• Classic skins colour the playlist, the visualizer and the frames of the other windows
+
+WINDOWS
+• Media keys, the system's media display, taskbar buttons, start with Windows, a single copy, lower music while someone talks
+• A new Soranix starts in the language of your system
+• New versions are announced; you decide whether to open the download page
+
+SHARING
+• Discord shows the cover and how far the song is; Last.fm songs wait on this computer while you are offline
+
+Faster: it starts sooner, needs less processor time while playing, and big folders are read sooner.

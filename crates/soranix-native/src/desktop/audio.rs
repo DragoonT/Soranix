@@ -1,13 +1,21 @@
 use super::queue::Track;
 use gstreamer::{self as gst, prelude::*, ClockTime, State};
 
+#[cfg(not(target_endian = "little"))]
+compile_error!("The sound is handled as little-endian floats");
+fn bytes_as_samples(bytes: &mut [u8]) -> (&mut [u8], &mut [f32], &mut [u8]) {
+    // SAFETY: every bit pattern is a valid f32, and align_to_mut only hands out the aligned
+    // middle part.
+    unsafe { bytes.align_to_mut::<f32>() }
+}
+
 pub struct Audio {
     pub wave: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
     pub appsrc: std::sync::Arc<std::sync::Mutex<Option<gst::Element>>>,
     pub player: gst::Element,
     pub state: State,
-    pub eq: Option<gst::Element>,
-    pub balance: Option<gst::Element>,
+    /// Preamp, equalizer and balance; the streaming thread reads it for every buffer.
+    pub tone: super::equalizer::Shared,
 }
 impl Audio {
     pub fn new(test: bool) -> Result<Self, Box<dyn std::error::Error>> {
@@ -47,70 +55,80 @@ impl Audio {
                 .build()?;
             player.set_property("audio-sink", sink);
         }
-        let eq = gst::ElementFactory::make("equalizer-10bands").build().ok();
-        let spectrum = gst::ElementFactory::make("spectrum")
+        let wave = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tone = super::equalizer::Shared::default();
+        // Decoded sound comes in as 32-bit floats, whatever the file holds. The equalizer
+        // works on it where it is, and the meters see what is heard.
+        let bin = gst::Bin::new();
+        let convert = gst::ElementFactory::make("audioconvert").build()?;
+        let format = gst::ElementFactory::make("capsfilter")
+            .property(
+                "caps",
+                gst::Caps::builder("audio/x-raw")
+                    .field("format", "F32LE")
+                    .field("layout", "interleaved")
+                    .build(),
+            )
+            .build()?;
+        let mut elements = vec![convert, format];
+        if let Ok(spectrum) = gst::ElementFactory::make("spectrum")
             .property("bands", 256u32)
             .property("threshold", -100i32)
-            .property("interval", 80000000u64)
+            .property("interval", FRAME.as_nanos() as u64)
             .build()
-            .ok();
-        let balance = gst::ElementFactory::make("audiopanorama").build().ok();
-        if eq.is_some() || balance.is_some() || spectrum.is_some() {
-            let bin = gst::Bin::new();
-            let mut elements = vec![gst::ElementFactory::make("audioconvert").build()?];
-            elements.extend(
-                eq.iter()
-                    .chain(balance.iter())
-                    .chain(spectrum.iter())
-                    .cloned(),
-            );
-            bin.add_many(&elements)?;
-            gst::Element::link_many(&elements)?;
-            for (element, name) in [(&elements[0], "sink"), (elements.last().unwrap(), "src")] {
-                let pad = element.static_pad(name).ok_or("Missing audio filter pad")?;
-                bin.add_pad(&gst::GhostPad::with_target(&pad)?)?;
-            }
-            player.set_property("audio-filter", bin);
+        {
+            elements.push(spectrum)
         }
-        let wave = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        if let Some(pad) = spectrum.and_then(|s| s.static_pad("sink")) {
-            let samples = wave.clone();
-            pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
-                if let Some(buffer) = info.buffer() {
-                    if let (Some(caps), Ok(map)) = (pad.current_caps(), buffer.map_readable()) {
-                        if let Some(fmt) = caps.structure(0) {
-                            let channels =
-                                fmt.get::<i32>("channels").unwrap_or(1).clamp(1, 64) as usize;
-                            if let Ok(mut target) = samples.try_lock() {
-                                target.clear();
-                                match fmt.get::<&str>("format").unwrap_or("") {
-                                    "F32LE" => target.extend(
-                                        map.chunks_exact(4 * channels).take(512).map(|b| {
-                                            f32::from_le_bytes(b[..4].try_into().unwrap())
-                                                .clamp(-1., 1.)
-                                        }),
-                                    ),
-                                    "S16LE" => {
-                                        target.extend(map.chunks_exact(2 * channels).take(512).map(
-                                            |b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.,
-                                        ))
-                                    }
-                                    _ => {}
-                                }
-                            }
+        bin.add_many(&elements)?;
+        gst::Element::link_many(&elements)?;
+        for (element, name) in [(&elements[0], "sink"), (elements.last().unwrap(), "src")] {
+            let pad = element.static_pad(name).ok_or("Missing audio filter pad")?;
+            bin.add_pad(&gst::GhostPad::with_target(&pad)?)?;
+        }
+        let pad = elements[1]
+            .static_pad("src")
+            .ok_or("Missing audio filter pad")?;
+        let (samples, wanted) = (wave.clone(), tone.clone());
+        let filter = std::sync::Mutex::new(super::equalizer::Filter::default());
+        pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+            let format = pad.current_caps().and_then(|caps| {
+                let s = caps.structure(0)?;
+                let rate = s.get::<i32>("rate").ok()?;
+                let channels = s.get::<i32>("channels").ok()?;
+                Some((rate.max(1) as u32, channels.clamp(1, 64) as usize))
+            });
+            let (Some((rate, channels)), Some(buffer)) = (format, info.buffer_mut()) else {
+                return gst::PadProbeReturn::Ok;
+            };
+            let tone = wanted.lock().map(|t| *t).unwrap_or_default();
+            if let Ok(mut filter) = filter.lock() {
+                if !filter.idle(tone, rate, channels) {
+                    if let Ok(mut map) = buffer.make_mut().map_writable() {
+                        // Buffers of F32LE sound are aligned for it; if one were not, it
+                        // would pass through as it is.
+                        if let (&mut [], sound, &mut []) = bytes_as_samples(&mut map) {
+                            filter.run(sound)
                         }
                     }
                 }
-                gst::PadProbeReturn::Ok
-            });
-        }
+            }
+            if let (Ok(map), Ok(mut target)) = (buffer.map_readable(), samples.try_lock()) {
+                target.clear();
+                target.extend(
+                    map.chunks_exact(4 * channels)
+                        .take(512)
+                        .map(|b| f32::from_le_bytes(b[..4].try_into().unwrap()).clamp(-1., 1.)),
+                )
+            }
+            gst::PadProbeReturn::Ok
+        });
+        player.set_property("audio-filter", bin);
         Ok(Self {
             wave,
             appsrc,
             player,
             state: State::Null,
-            eq,
-            balance,
+            tone,
         })
     }
     pub fn set(&mut self, state: State) -> Result<(), gst::StateChangeError> {
@@ -223,7 +241,10 @@ fn pcm_appsrc_playback_with_silent_sink() {
         if let Some(el) = slot.lock().unwrap().clone() {
             break el;
         }
-        assert!(std::time::Instant::now() < deadline, "appsrc was not set up");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "appsrc was not set up"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     let mut buf = gst::Buffer::with_size(4096 * 4 * 2).unwrap();
@@ -248,6 +269,9 @@ fn pcm_appsrc_playback_with_silent_sink() {
 }
 
 // Match the classic analyzer's logarithmic spacing, release and peak hold.
+/// The time between two pictures of the analyser and the visualizer. How far their bars fall
+/// and move with each picture is meant for this.
+pub(super) const FRAME: std::time::Duration = std::time::Duration::from_micros(33_333);
 #[derive(Default)]
 pub(super) struct MiniMeter {
     pub bars: [f32; 19],

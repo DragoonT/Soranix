@@ -1,0 +1,235 @@
+//! "About Soranix", the news of a version, and what is told by itself in the first minutes.
+use super::*;
+
+/// Who asked whether there is a new version.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asked {
+    ByHand,
+    AtStart,
+    ByClock,
+}
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const NEWS: &str = include_str!("../../assets/whats-new.txt");
+const ABOUT: &str = "\
+A classic-style desktop music player for Spotify, YouTube Music, SoundCloud, Pandora, internet \
+radio, TuneIn, your Plex, Navidrome or Jellyfin server and your own files.
+
+UNOFFICIAL SOFTWARE
+Soranix is an unofficial, fan-made project for personal use. It is not made, endorsed or supported \
+by the services it plays. Their names are trademarks of their owners.
+
+TIPS
+• Drag a window next to another to dock it; dragging the main player's title bar moves everything \
+docked to it
+• The logo button (bottom right) switches between the services
+• Right-click songs and playlists for more options
+• Click the time display to switch elapsed / remaining; click the visualizer to change its style
+• Main menu > Skins: classic Winamp skins (.wsz)
+• Menu > Settings resets window positions, sizes and column widths
+
+GOOD TO KNOW
+• Playing something from the library leaves the playlist window as it is; ENQUEUE adds to it
+• Your logins and settings are stored only on this computer
+• Soranix asks GitHub at the start and twice a day whether there is a new version; it installs \
+nothing by itself";
+const CREDITS: &str = "\
+MUSIC
+Spotify: librespot, or the matching song on YouTube Music without Premium
+Radio stations: Radio Browser (radio-browser.info)
+
+LYRICS
+LRCLIB (lrclib.net)
+
+MORE
+Similar music: Deezer (related artists)
+Skins: the classic Winamp 2 skin format (.wsz); many at the Winamp Skin Museum (skins.webamp.org)
+Desktop app: Rust, GTK, Cairo and GStreamer
+
+Soranix: github.com/mixooo/Soranix
+This version in Rust: github.com/Alanquintana0/SonarixRust · MIT license";
+/// Keys and what they do; without keys it is a heading.
+const KEYS: &[(&str, &str)] = &[
+    ("", "Playing"),
+    ("Space", "Play / pause"),
+    (
+        "Z  X  C  V  B",
+        "Previous, play, pause, stop, next (the classic keys)",
+    ),
+    ("Ctrl+Right / Ctrl+Left", "Next / previous song"),
+    ("Right / Left", "Seek 5 seconds forward / back"),
+    (
+        "Up / Down",
+        "Volume up / down (or the mouse wheel over the player)",
+    ),
+    ("Ctrl+Up / Ctrl+Down", "Volume up / down"),
+    ("Ctrl+Shift+Down", "Mute"),
+    ("S or Ctrl+S", "Shuffle"),
+    ("R or Ctrl+R", "Repeat"),
+    ("Ctrl+T", "Time: elapsed / remaining"),
+    ("L", "Eject: open your library"),
+    (
+        "Ctrl+V",
+        "Play a copied Spotify, YouTube Music or SoundCloud link",
+    ),
+    ("", "Windows and search"),
+    ("Ctrl+K or Ctrl+L", "Search the music service"),
+    ("Ctrl+F", "Search inside the open playlist or list"),
+    ("Alt+Left / Alt+Right", "Library: back / forward"),
+    ("Ctrl+N", "New playlist"),
+    ("Ctrl+P", "Settings"),
+    ("Ctrl+M", "Mini mode (and back to the full player)"),
+    ("Ctrl+D", "Double size"),
+    ("Alt+G", "Equalizer window"),
+    ("Esc", "Close a menu or window"),
+    (
+        "Double-click a title bar",
+        "Roll the window up into its title bar (shade) and back",
+    ),
+    ("", "Playlist window"),
+    ("Enter", "Play the selected song"),
+    ("Del", "Remove the selected songs"),
+    ("Ctrl+A", "Select all"),
+    (
+        "",
+        "Global hotkeys (Settings > Global hotkeys, also work in games)",
+    ),
+    ("Ctrl+Alt+Space", "Play / pause"),
+    ("Ctrl+Alt+Right / Ctrl+Alt+Left", "Next / previous song"),
+    ("Ctrl+Alt+Up / Ctrl+Alt+Down", "Volume up / down"),
+    (
+        "",
+        "While you type in a box, keys go to the box (Ctrl+K / L / F just jump to search)",
+    ),
+];
+pub(super) fn line(text: &str, heading: bool) -> gtk::Label {
+    let l = gtk::Label::new(None);
+    if heading {
+        l.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(text)));
+        l.set_margin_top(8)
+    } else {
+        l.set_text(text)
+    }
+    l.set_xalign(0.);
+    l.set_line_wrap(true);
+    l.set_max_width_chars(60);
+    l
+}
+/// A text whose lines in capitals are headings.
+fn text_page(text: &str) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    for l in text.lines().filter(|l| !l.is_empty()) {
+        let heading = !l.chars().any(char::is_lowercase);
+        b.pack_start(&line(l, heading), false, false, 0)
+    }
+    b
+}
+fn key_page() -> gtk::Grid {
+    let g = gtk::Grid::new();
+    g.set_column_spacing(16);
+    g.set_row_spacing(3);
+    for (row, (keys, what)) in KEYS.iter().enumerate() {
+        let row = row as i32;
+        if keys.is_empty() {
+            g.attach(&line(what, true), 0, row, 2, 1)
+        } else {
+            g.attach(&line(keys, false), 0, row, 1, 1);
+            g.attach(&line(what, false), 1, row, 1, 1)
+        }
+    }
+    g
+}
+impl App {
+    pub(super) fn whats_new(&self) {
+        self.info(&format!("What's new in Soranix {VERSION}"), NEWS.trim())
+    }
+    pub(super) fn about(self: &Rc<Self>) {
+        const NAME: &str = "ABOUT SORANIX";
+        if let Some(d) = lists::shown(NAME) {
+            return d.present();
+        }
+        let w = lists::Rows::new(self, NAME, 560, 420);
+        let head = line(&format!("SORANIX {VERSION}"), true);
+        head.set_margin(6);
+        let pages = gtk::Stack::new();
+        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        tabs.set_margin(6);
+        let all: [(&str, gtk::Widget); 4] = [
+            ("SORANIX", text_page(ABOUT).upcast()),
+            ("CREDITS", text_page(CREDITS).upcast()),
+            ("KEYBOARD SHORTCUTS", key_page().upcast()),
+            ("WHAT'S NEW", text_page(NEWS).upcast()),
+        ];
+        for (name, page) in all {
+            page.set_margin(8);
+            let view = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+            view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+            view.add(&page);
+            pages.add_named(&view, name);
+            let shown = pages.clone();
+            let b = button(name, move || shown.set_visible_child_name(name));
+            tabs.pack_start(&b, false, false, 0);
+        }
+        w.button("RELEASES ON GITHUB", "All releases", || {
+            catalog::open(social::RELEASES);
+        });
+        let d = w.d.clone();
+        w.button("CLOSE", "Close   (Esc)", move || d.close());
+        let area = w.d.content_area();
+        area.pack_start(&head, false, false, 0);
+        area.pack_start(&tabs, false, false, 0);
+        area.pack_start(&pages, true, true, 0);
+        area.pack_start(&w.buttons, false, false, 0);
+        w.d.show_all()
+    }
+    /// What a start brings by itself: the hint about the song from last time, once the news of a
+    /// new version, and the question for a newer one.
+    pub(super) fn first_minutes(self: &Rc<Self>, waits: bool) {
+        let after = |seconds: f64, f: fn(&Rc<App>)| {
+            let a = Rc::downgrade(self);
+            glib::timeout_add_local_once(Duration::from_secs_f64(seconds), move || {
+                if let Some(a) = a.upgrade() {
+                    f(&a)
+                }
+            });
+        };
+        after(4., |a| {
+            let idle = a.p.borrow().state() == State::Null;
+            let song = a.p.borrow().queue.current().map(|t| t.title.clone());
+            if let (true, Some(ms), Some(title)) = (idle, a.resume_at.get(), song) {
+                let at = controls::clock(ms * 1_000_000);
+                a.flash(&format!("PRESS PLAY TO PICK UP {title} AT {at}"), 6000)
+            }
+        });
+        if !waits && self.cfg.borrow().seen_version != VERSION {
+            let mut c = self.cfg.borrow_mut();
+            // (somebody who starts it for the first time has no use for the news)
+            let updated = !c.seen_version.is_empty() || !c.allowed.is_empty();
+            c.seen_version = VERSION.into();
+            drop(c);
+            if updated {
+                after(2.5, |a| a.whats_new())
+            }
+        }
+        if !cfg!(debug_assertions) {
+            after(8., |a| a.updates(Asked::AtStart));
+            let a = Rc::downgrade(self);
+            glib::timeout_add_local(Duration::from_secs(12 * 3600), move || match a.upgrade() {
+                Some(a) => {
+                    a.updates(Asked::ByClock);
+                    glib::ControlFlow::Continue
+                }
+                None => glib::ControlFlow::Break,
+            });
+        }
+    }
+}
+#[test]
+fn headings_and_keys() {
+    for text in [ABOUT, CREDITS] {
+        let heads = text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.chars().any(char::is_lowercase));
+        assert!(heads.count() >= 3)
+    }
+    assert!(KEYS.iter().all(|(_, what)| !what.is_empty()));
+}

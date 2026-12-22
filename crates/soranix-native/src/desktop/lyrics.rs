@@ -3,6 +3,14 @@ use super::*;
 #[derive(Default)]
 pub struct Timing {
     lines: RefCell<Vec<(i64, String)>>,
+    /// The lines with the times they came with; `lines` has them stretched by `speed`.
+    raw: RefCell<Vec<(i64, String)>>,
+    /// How much longer this version of the song is than the one the lyrics are for (0: the same).
+    speed: Cell<f64>,
+    /// "Sync" is on: the lines clicked so far, and where the song was then.
+    taps: RefCell<Option<Vec<(usize, i64)>>>,
+    /// Where this song's timing and lyrics are kept.
+    song: RefCell<Option<PathBuf>>,
     current: Cell<Option<usize>>,
     offset: Cell<i32>,
     fill: Cell<usize>,
@@ -15,6 +23,25 @@ pub struct Timing {
 
     badge: gtk::Label,
     delay: gtk::Label,
+}
+/// Lines shown above and below the one being sung, and what stands between two of them.
+const ROWS: isize = 6;
+const GAP: &str = "\n \n";
+/// The text of a row: row 0 is the music before the first line.
+fn row_text(lines: &[(i64, String)], row: isize) -> &str {
+    match row {
+        0 => "● ● ●",
+        _ => usize::try_from(row - 1)
+            .ok()
+            .and_then(|i| lines.get(i))
+            .map_or("", |l| l.1.as_str()),
+    }
+}
+fn keep(file: &Path, kept: &Kept) {
+    let _ = std::fs::create_dir_all(kept_dir());
+    if let Ok(text) = serde_json::to_vec(kept) {
+        let _ = std::fs::write(file, text);
+    }
 }
 fn timestamp(tag: &str) -> Option<i64> {
     let (m, s) = tag.split_once(':')?;
@@ -54,6 +81,82 @@ fn parse(raw: &str) -> Vec<(i64, String)> {
     lines.sort_by_key(|l| l.0);
     lines
 }
+/// What is kept for a song: the lyrics found or picked for it, and how they were lined up.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Kept {
+    pub text: String,
+    /// Picked by hand: never replaced by a search.
+    pub picked: bool,
+    offset: i32,
+    speed: f64,
+}
+pub(super) fn is_timed(text: &str) -> bool {
+    !parse(text).is_empty()
+}
+pub(super) fn kept_dir() -> PathBuf {
+    root().join("lyrics")
+}
+/// The file for a song's lyrics. Its name says nothing about the song.
+fn file_of(t: &Track) -> PathBuf {
+    use sha2::Digest;
+    // (a file has no id of its own)
+    let own = if t.id.is_empty() {
+        t.uri.as_str()
+    } else {
+        &t.id
+    };
+    let name = sha2::Sha256::digest(format!("{}:{own}", t.service));
+    let name: String = name[..12].iter().map(|b| format!("{b:02x}")).collect();
+    kept_dir().join(format!("{name}.json"))
+}
+pub(super) fn kept(t: &Track) -> Kept {
+    std::fs::read(file_of(t))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+/// Forget the lyrics that were found by themselves; picked ones and timings stay.
+pub(super) fn forget_found() {
+    for file in std::fs::read_dir(kept_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let own = std::fs::read(file.path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Kept>(&b).ok())
+            .is_some_and(|k| k.picked || k.offset != 0 || k.speed != 0.);
+        if !own {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+fn stretched(raw: &[(i64, String)], speed: f64) -> Vec<(i64, String)> {
+    let by = if speed > 0. { speed } else { 1. };
+    raw.iter()
+        .map(|(ms, text)| ((*ms as f64 * by).round() as i64, text.clone()))
+        .collect()
+}
+/// The shift and the speed that put the clicked lines where the song was. `taps` are a line's
+/// own time and the song's place, the last one clicked at the end.
+fn line_up(taps: &[(i64, i64)], speed: f64) -> (i32, f64) {
+    let mut speed = if speed > 0. { speed } else { 1. };
+    if let [.., (t1, at1), (t2, at2)] = taps {
+        // Far enough apart, two lines also tell how fast this version is.
+        if (t2 - t1).abs() >= 8000 && (at2 - at1).abs() >= 5000 {
+            let s = (at2 - at1) as f64 / (t2 - t1) as f64;
+            if (0.7..=1.45).contains(&s) {
+                speed = (s * 1000.).round() / 1000.
+            }
+        }
+    }
+    let shift = taps.last().map_or(0, |(t, at)| {
+        ((*t as f64 * speed).round() as i64 - at).clamp(-600_000, 600_000) as i32
+    });
+    (shift, speed)
+}
+
 const THEMES: [&str; 11] = [
     "Default", "Player", "Sunset", "Neon", "Paper", "Ocean", "Amber", "Karaoke", "Clean", "Fire",
     "Skin",
@@ -80,26 +183,46 @@ impl App {
         }
         put(f, &t.badge, 404, 31, 68, 24);
         put(f, &t.delay, 41, 468, 55, 24);
-        for (name, x, delta) in [("◀", 6, -100), ("▶", 160, 100), ("Sync", 101, 0)] {
+        for (name, x, delta) in [("◀", 6, -100), ("▶", 160, 100)] {
             let a = self.clone();
             let b = button(name, move || {
                 let t = &a.timing;
-                t.offset.set(if delta == 0 {
-                    0
-                } else {
-                    (t.offset.get() + delta).clamp(-30000, 30000)
-                });
-                t.delay
-                    .set_text(&format!("{:.1}s", t.offset.get() as f64 / 1000.));
-                a.tick_lyrics();
+                t.offset
+                    .set((t.offset.get() + delta).clamp(-600_000, 600_000));
+                a.timing_changed();
             });
-            b.set_tooltip_text(Some(if delta == 0 {
-                "Reset lyrics timing"
-            } else {
-                "Shift lyrics by 0.1 seconds"
-            }));
-            put(f, &b, x, 468, if delta == 0 { 54 } else { 30 }, 24);
+            b.set_tooltip_text(Some("Shift lyrics by 0.1 seconds (kept for this song)"));
+            put(f, &b, x, 468, 30, 24);
         }
+        let a = self.clone();
+        let sync = button("Sync", move || a.sync_lyrics());
+        sync.set_tooltip_text(Some(
+            "Line the lyrics up: press, then click the line being sung right now.\n\
+             A second line later in the song sets the speed too. Right-click: back to 0",
+        ));
+        let a = Rc::downgrade(self);
+        sync.connect_button_press_event(move |_, e| match a.upgrade() {
+            Some(a) if e.button() == 3 => {
+                a.timing.offset.set(0);
+                a.timing.speed.set(0.);
+                a.timing.taps.take();
+                a.timing_changed();
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+        put(f, &sync, 101, 468, 54, 24);
+        let a = Rc::downgrade(self);
+        self.lyrics_text.connect_button_press_event(move |_, e| {
+            let Some(a) = a.upgrade().filter(|a| a.timing.taps.borrow().is_some()) else {
+                return glib::Propagation::Proceed;
+            };
+            if e.button() == 1 {
+                let (x, y) = e.position();
+                a.tap_line(x, y)
+            }
+            glib::Propagation::Stop
+        });
         let a = self.clone();
         put(
             f,
@@ -144,8 +267,12 @@ impl App {
         t.revision.set(t.revision.get().wrapping_add(1));
         let lines = parse(raw);
         t.current.set(None);
+        t.taps.take();
+        t.song.take();
         t.offset.set(0);
+        t.speed.set(0.);
         t.delay.set_text("0.0s");
+        t.raw.replace(lines.clone());
         if lines.is_empty() {
             t.badge.set_text(if raw.is_empty() { "—" } else { "PLAIN" });
             self.lyrics_text.set_text(if raw.is_empty() {
@@ -169,6 +296,125 @@ impl App {
         }
         t.lines.replace(lines);
         self.tick_lyrics();
+    }
+    /// Show a song's lyrics with its own timing, and keep them with it.
+    pub(super) fn song_lyrics(self: &Rc<Self>, t: &Track, text: &str, picked: bool) {
+        let old = kept(t);
+        self.set_lyrics(text);
+        let time = &self.timing;
+        if !picked && old != Kept::default() {
+            time.offset.set(old.offset);
+            time.speed.set(old.speed);
+        }
+        time.song.replace(Some(file_of(t)));
+        let new = Kept {
+            // (a file's own lyrics are with the file already)
+            text: if picked || t.service != 0 {
+                text.into()
+            } else {
+                old.text.clone()
+            },
+            picked: picked || old.picked,
+            offset: time.offset.get(),
+            speed: time.speed.get(),
+        };
+        if new != old && !new.text.is_empty() {
+            keep(&file_of(t), &new)
+        }
+        self.show_timing()
+    }
+    fn show_timing(&self) {
+        let t = &self.timing;
+        t.lines.replace(stretched(&t.raw.borrow(), t.speed.get()));
+        t.current.set(None);
+        t.fill.set(usize::MAX);
+        t.delay
+            .set_text(&format!("{:+.1}s", t.offset.get() as f64 / 1000.));
+        self.tick_lyrics();
+    }
+    /// The timing was changed by hand: it stays with the song.
+    fn timing_changed(&self) {
+        self.show_timing();
+        let t = &self.timing;
+        if let Some(file) = &*t.song.borrow() {
+            let mut kept: Kept = std::fs::read(file)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            kept.offset = t.offset.get();
+            kept.speed = t.speed.get();
+            keep(file, &kept)
+        }
+    }
+    fn sync_lyrics(&self) {
+        let t = &self.timing;
+        if t.taps.take().is_some() {
+            self.flash("SYNC: DONE", 1200)
+        } else if t.raw.borrow().is_empty() {
+            self.flash("NO SYNCED LYRICS TO LINE UP", 2000)
+        } else {
+            t.taps.replace(Some(vec![]));
+            self.flash("SYNC: CLICK THE LINE BEING SUNG RIGHT NOW", 4000)
+        }
+    }
+    /// The line at a place of the lyrics window.
+    fn line_at(&self, x: f64, y: f64) -> Option<usize> {
+        let layout = self.lyrics_text.layout()?;
+        let (dx, dy) = self.lyrics_text.layout_offsets();
+        let scale = gtk::pango::SCALE as f64;
+        let (_, at, _) = layout.xy_to_index(
+            ((x - dx as f64) * scale) as i32,
+            ((y - dy as f64) * scale) as i32,
+        );
+        let (now, lines) = (
+            self.timing.current.get()? as isize,
+            self.timing.lines.borrow(),
+        );
+        let mut end = 0;
+        for line in now - ROWS..=now + ROWS {
+            end += row_text(&lines, line).len() as i32 + GAP.len() as i32;
+            if at < end {
+                return usize::try_from(line - 1).ok().filter(|i| *i < lines.len());
+            }
+        }
+        None
+    }
+    fn tap_line(&self, x: f64, y: f64) {
+        let Some(line) = self.line_at(x, y) else {
+            return;
+        };
+        let now = (self.p.borrow().time().0 / 1_000_000) as i64;
+        let t = &self.timing;
+        let (offset, speed, two) = {
+            let mut taps = t.taps.borrow_mut();
+            let Some(taps) = taps.as_mut() else {
+                return;
+            };
+            taps.retain(|(i, _)| *i != line);
+            taps.push((line, now));
+            let raw = t.raw.borrow();
+            let places: Vec<_> = taps.iter().map(|(i, at)| (raw[*i].0, *at)).collect();
+            let (offset, speed) = line_up(&places, t.speed.get());
+            (offset, speed, taps.len() > 1 && speed != 1.)
+        };
+        t.offset.set(offset);
+        t.speed.set(if speed == 1. { 0. } else { speed });
+        self.timing_changed();
+        let shift = offset as f64 / 1000.;
+        if two {
+            t.taps.take();
+            self.flash(
+                &format!("SYNCED: SHIFT {shift:.1}S, SPEED X{speed:.2}"),
+                3000,
+            )
+        } else {
+            self.flash(
+                &format!(
+                    "SYNCED: {shift:.1}S - CLICK A LATER LINE FOR THE SPEED, OR SYNC TO FINISH"
+                ),
+                4000,
+            )
+        }
     }
     pub fn tick_lyrics(&self) {
         let t = &self.timing;
@@ -216,13 +462,8 @@ impl App {
             // Keep a bounded window of lines, including padding at both ends.
             let mut markup = String::new();
             let mut bytes = 0;
-            for row in -6..=6 {
-                let line = idx as isize + row;
-                let value = if line == 0 {
-                    "● ● ●"
-                } else {
-                    lines.get((line - 1) as usize).map_or("", |l| l.1.as_str())
-                };
+            for row in -ROWS..=ROWS {
+                let value = row_text(&lines, idx as isize + row);
                 if row == -1 {
                     t.previous.set(bytes);
                 }
@@ -258,7 +499,7 @@ impl App {
                 ));
                 // A shorter spacer keeps the line pitch near the original 28px.
                 markup.push_str("\n<span size=\"65%\"> </span>\n");
-                bytes += value.len() as i32 + 3;
+                bytes += value.len() as i32 + GAP.len() as i32;
             }
             self.lyrics_text.set_markup(&markup);
         }
@@ -317,6 +558,151 @@ fn fill_index(text: &str, elapsed: i64, gap: Option<i64>) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
+/// The song in the title of an upload: "Artist - Song (Official Video)" on "ArtistVEVO".
+pub(super) fn video_song(title: &str, channel: &str) -> (String, String) {
+    const TAGS: [&str; 19] = [
+        "official",
+        "lyric",
+        "lyrics",
+        "letra",
+        "audio",
+        "video",
+        "visualizer",
+        "visualiser",
+        "hd",
+        "hq",
+        "4k",
+        "1080p",
+        "mv",
+        "explicit",
+        "coded",
+        "feat",
+        "ft",
+        "featuring",
+        "with",
+    ];
+    let word = |c: char| !c.is_alphanumeric();
+    // Brackets that say something about the upload go; "(Reprise)" stays.
+    let (mut t, mut rest) = (String::new(), title);
+    while let Some(i) = rest.find(['(', '[', '【']) {
+        let open = rest[i..].chars().next().map_or(1, char::len_utf8);
+        let Some(j) = rest[i + open..].find([')', ']', '】']) else {
+            break;
+        };
+        let j = i + open + j;
+        let close = rest[j..].chars().next().map_or(1, char::len_utf8);
+        let inner = rest[i + open..j].to_lowercase();
+        let first = inner.split(word).next().unwrap_or("").to_owned();
+        let tagged = inner.split(word).any(|w| TAGS[..15].contains(&w))
+            || TAGS[15..].contains(&first.as_str());
+        t.push_str(if tagged {
+            &rest[..i]
+        } else {
+            &rest[..j + close]
+        });
+        rest = &rest[j + close..];
+    }
+    t.push_str(rest);
+    for cut in [" | ", " • ", " // "] {
+        if let Some(i) = t.find(cut) {
+            t.truncate(i)
+        }
+    }
+    t.retain(|c| !matches!(c, '"' | '“' | '”'));
+    let mut t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let drop_end = |t: &mut String, end: &str| {
+        let at = t.len().saturating_sub(end.len());
+        let found = at > 0 && t.is_char_boundary(at) && t[at..].eq_ignore_ascii_case(end);
+        if found {
+            t.truncate(at);
+            let short = t.trim_end_matches([' ', '-']).len();
+            t.truncate(short)
+        }
+        found
+    };
+    for end in [
+        " official music video",
+        " official lyric video",
+        " official video",
+        " official audio",
+        " lyric video",
+        " lyrics",
+        " audio",
+    ] {
+        if drop_end(&mut t, end) {
+            break;
+        }
+    }
+    let mut artist = channel.trim().to_owned();
+    drop_end(&mut artist, " - Topic");
+    if artist.len() > 4 && artist.ends_with("VEVO") {
+        artist.truncate(artist.len() - 4);
+        // "RickAstley" is two words
+        let mut spaced = String::new();
+        for c in artist.chars() {
+            if c.is_uppercase() && spaced.ends_with(|p: char| p.is_lowercase()) {
+                spaced.push(' ')
+            }
+            spaced.push(c)
+        }
+        artist = spaced
+    }
+    for end in [" official", " music", " tv", " channel"] {
+        drop_end(&mut artist, end);
+    }
+    let dash = [" - ", " – ", " — ", " ~ "]
+        .iter()
+        .filter_map(|d| t.find(d).map(|i| (i, d.len())))
+        .min();
+    if let Some((i, n)) = dash.filter(|(i, _)| *i > 0) {
+        artist = t[..i].trim().to_owned();
+        t = t[i + n..].trim().to_owned()
+    }
+    // (ASCII letters keep their length, so the places are the same in both)
+    let low = t.to_ascii_lowercase();
+    if let Some(i) = [" feat. ", " feat ", " ft. ", " ft ", " featuring "]
+        .iter()
+        .filter_map(|w| low.find(w))
+        .min()
+    {
+        t.truncate(i)
+    }
+    let low = artist.to_ascii_lowercase();
+    if let Some(i) = [",", "&", " x ", " feat", " ft", " vs"]
+        .iter()
+        .filter_map(|w| low.find(w))
+        .min()
+        .filter(|i| *i > 0)
+    {
+        artist.truncate(i)
+    }
+    let t = if t.is_empty() { title.trim() } else { t.trim() };
+    (t.to_owned(), artist.trim().to_owned())
+}
+/// A title without what differs between releases of the same recording.
+fn loose(title: &str) -> String {
+    let (mut t, _) = video_song(title, "");
+    if let Some((song, rest)) = title.rsplit_once(" - ") {
+        if rest.to_lowercase().contains("remaster") {
+            t = video_song(song, "").0
+        }
+    } else if let Some((song, rest)) = title.split_once(['(', '[']) {
+        if rest.to_lowercase().contains("remaster") && !song.trim().is_empty() {
+            t = song.to_owned()
+        }
+    }
+    let plain: String = t
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    if plain.is_empty() {
+        title.trim().to_lowercase()
+    } else {
+        plain
+    }
+}
+
 // LRCLIB sometimes lists several studio, live and excerpt versions together.
 fn best_match<'a>(rows: &'a [Value], t: &Track, artist_known: bool) -> Option<&'a str> {
     let mut candidate_artist = None;
@@ -327,7 +713,10 @@ fn best_match<'a>(rows: &'a [Value], t: &Track, artist_known: bool) -> Option<&'
                 .as_str()
                 .is_some_and(|name| name.trim().eq_ignore_ascii_case(value.trim()))
         };
-        if !eq("trackName", &t.title) {
+        if !row["trackName"]
+            .as_str()
+            .is_some_and(|name| loose(name) == loose(&t.title))
+        {
             continue;
         }
         let delta = if t.dur == 0 {
@@ -364,6 +753,7 @@ fn best_match<'a>(rows: &'a [Value], t: &Track, artist_known: bool) -> Option<&'
         };
         let score = (
             synced.is_none(),
+            !eq("trackName", &t.title),
             artist_known && !eq("artistName", &t.artist),
             delta,
             !t.album.is_empty() && !eq("albumName", &t.album),
@@ -376,6 +766,27 @@ fn best_match<'a>(rows: &'a [Value], t: &Track, artist_known: bool) -> Option<&'
 }
 
 pub(super) async fn public_lyrics(client: &reqwest::Client, t: &Track) -> String {
+    let found = lyrics_of(client, t).await;
+    if !found.is_empty() {
+        return found;
+    }
+    // An upload's title: look for the song in it.
+    if matches!(t.service, YT | 5) {
+        let mut song = t.clone();
+        (song.title, song.artist) = video_song(&t.title, &t.artist);
+        if song.title != t.title || song.artist != t.artist {
+            let found = lyrics_of(client, &song).await;
+            if !found.is_empty() {
+                return found;
+            }
+        }
+    }
+    if t.service == YT {
+        return ytm::lyrics(&t.id).await.unwrap_or_default();
+    }
+    String::new()
+}
+async fn lyrics_of(client: &reqwest::Client, t: &Track) -> String {
     let artist_known = !t.artist.trim().is_empty() && !(t.service == YT && ytm::missing_artist(t));
     if !t.title.trim().is_empty() && (artist_known || t.dur > 0) {
         let mut request = client
@@ -391,9 +802,6 @@ pub(super) async fn public_lyrics(client: &reqwest::Client, t: &Track) -> String
                 return text.into();
             }
         }
-    }
-    if t.service == YT {
-        return ytm::lyrics(&t.id).await.unwrap_or_default();
     }
     String::new()
 }
@@ -439,11 +847,16 @@ impl App {
             return;
         };
         let id = self.play_id.get();
+        let (title, artist) = if matches!(t.service, YT | 5) {
+            video_song(&t.title, &t.artist)
+        } else {
+            (t.title.clone(), t.artist.clone())
+        };
         let Some(args) = self.prompt_with_values(
             "Search LRCLIB",
             &["Song title", "Artist"],
             false,
-            &[&t.title, &t.artist],
+            &[&title, &artist],
         ) else {
             return;
         };
@@ -471,7 +884,7 @@ impl App {
                     a.status("Could not reach LRCLIB");
                     return;
                 };
-                let best = v
+                let mut found: Vec<(u64, bool, String, String)> = v
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -480,23 +893,97 @@ impl App {
                             .iter()
                             .filter_map(|key| r[key].as_str())
                             .find(|s| !s.trim().is_empty())?;
-                        let distance = (r["duration"].as_f64().unwrap_or_default() * 1000.0) as u64;
-                        Some((distance.abs_diff(t.dur), text))
+                        let ms = (r["duration"].as_f64().unwrap_or_default() * 1000.0) as u64;
+                        let far = if t.dur == 0 { 0 } else { ms.abs_diff(t.dur) };
+                        let plain = parse(text).is_empty();
+                        let name = |k: &str| r[k].as_str().unwrap_or("").to_owned();
+                        let mut label = format!(
+                            "{} – {}   {}",
+                            name("artistName"),
+                            name("trackName"),
+                            duration(ms)
+                        );
+                        if !name("albumName").is_empty() {
+                            label.push_str(&format!("   ({})", name("albumName")))
+                        }
+                        label.push_str(if plain { "   plain" } else { "   synced" });
+                        Some((far, plain, label, text.to_owned()))
                     })
-                    .min_by_key(|(delta, text)| {
-                        (
-                            t.dur != 0 && *delta > 5000,
-                            parse(text).is_empty(),
-                            if t.dur == 0 { 0 } else { *delta },
-                        )
-                    });
-                if let Some((_, text)) = best {
-                    a.set_lyrics(text);
-                    a.status("Lyrics from LRCLIB")
-                } else {
-                    a.status("No lyrics found on LRCLIB")
+                    .collect();
+                if found.is_empty() {
+                    a.status("No lyrics found on LRCLIB");
+                    return;
                 }
+                // The right length first, and synced ones before plain ones.
+                found.sort_by_key(|(far, plain, ..)| (*far > 5000, *plain, *far));
+                a.status("Pick the lyrics for this song");
+                let mut items: Actions = vec![];
+                for (_, _, label, text) in found.into_iter().take(15) {
+                    let (b, t) = (a.clone(), t.clone());
+                    items.push((
+                        label,
+                        Box::new(move || {
+                            if id == b.play_id.get() {
+                                b.song_lyrics(&t, &text, true);
+                                b.status("These lyrics are kept for this song")
+                            }
+                        }),
+                    ))
+                }
+                menu(items)
             },
         );
     }
+}
+
+#[test]
+fn songs_in_upload_titles() {
+    let is = |title: &str, channel: &str, song: &str, artist: &str| {
+        assert_eq!(
+            video_song(title, channel),
+            (song.into(), artist.into()),
+            "{title}"
+        )
+    };
+    is(
+        "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)",
+        "RickAstleyVEVO",
+        "Never Gonna Give You Up",
+        "Rick Astley",
+    );
+    is("Halo", "BeyonceVEVO", "Halo", "Beyonce");
+    is(
+        "Yellow [Official Audio]",
+        "Coldplay - Topic",
+        "Yellow",
+        "Coldplay",
+    );
+    is("A & B - Song ft. Someone | Live 2024", "X", "Song", "A");
+    is("Run (Reprise)", "Band", "Run (Reprise)", "Band");
+    is("Björk – Jóga (feat. Ünal", "x", "Jóga (feat. Ünal", "Björk");
+    is("(Official Video)", "", "(Official Video)", "");
+    is("İ - ß feat. é", "É", "ß", "İ");
+    assert_eq!(loose("One - Remastered 2011"), loose("One"));
+    assert_eq!(loose("One (2011 Remaster)"), loose("ONE"));
+    assert_ne!(loose("One (Live)"), loose("One"));
+}
+#[test]
+fn lining_up_by_clicks() {
+    // One line: only the shift. It shows when time * speed = place + shift.
+    assert_eq!(line_up(&[(10_000, 12_500)], 0.), (-2_500, 1.));
+    // Two lines far apart: this version is 10% slower.
+    let (shift, speed) = line_up(&[(10_000, 13_000), (110_000, 123_000)], 0.);
+    assert_eq!((shift, speed), (-2_000, 1.1));
+    // Too close, or no speed a song can have: only the last one counts.
+    assert_eq!(
+        line_up(&[(10_000, 10_000), (12_000, 13_000)], 0.),
+        (-1_000, 1.)
+    );
+    assert_eq!(
+        line_up(&[(10_000, 10_000), (30_000, 100_000)], 0.),
+        (-70_000, 1.)
+    );
+    let raw = [(1_000, "a".into()), (2_000, "b".into())];
+    assert_eq!(stretched(&raw, 1.1)[1].0, 2_200);
+    assert_eq!(stretched(&raw, 0.)[1].0, 2_000);
 }

@@ -12,6 +12,10 @@ pub(super) struct Now {
     pub comments: OnceCell<gtk::Window>,
     pub buttons: OnceCell<Vec<gtk::Button>>,
     pub picture: RefCell<Option<Pixbuf>>,
+    /// The same picture as it came, for the system and the local API.
+    pub raw: RefCell<Option<Vec<u8>>>,
+    /// Which song it was asked for, and whether the answer is there.
+    pub cover_of: RefCell<(String, bool)>,
     frame: RefCell<Option<Pixbuf>>,
     player: RefCell<Option<gst::Element>>,
 }
@@ -190,7 +194,12 @@ impl App {
             "bestvideo[height<=480][protocol=https]/best[height<=480][protocol=https]"
         );
         self.services.task(
-            async move { ytm::resolve_format(&t, FORMAT).await },
+            async move {
+                match ytm::video(&t.id).await {
+                    Some(url) => Some(url),
+                    None => ytm::resolve_format(&t, FORMAT).await,
+                }
+            },
             move |uri| {
                 a.attach_video(serial, uri);
             },

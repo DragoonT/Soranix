@@ -34,6 +34,30 @@ fn group(i: usize, rects: &[(usize, Rect)]) -> Vec<usize> {
     }
     members
 }
+/// The windows that hang below window `i`, directly or in a chain, or stand to its right.
+fn hanging(i: usize, rects: &[(usize, Rect)], below: bool) -> Vec<usize> {
+    let mut found = vec![i];
+    let mut n = 0;
+    while n < found.len() {
+        if let Some((_, r)) = rects.iter().find(|(j, _)| *j == found[n]) {
+            for &(j, b) in rects {
+                let next = if below {
+                    (b.y - r.y - r.h).abs() <= 6 && (r.x + r.w).min(b.x + b.w) - r.x.max(b.x) > 2
+                } else {
+                    (b.x - r.x - r.w).abs() <= 12 && (r.y + r.h).min(b.y + b.h) - r.y.max(b.y) > 2
+                };
+                if next && !found.contains(&j) {
+                    found.push(j)
+                }
+            }
+        }
+        n += 1;
+    }
+    found.remove(0);
+    found
+}
+/// Windows that move along when one changes its size: where they are, below, to the right.
+pub(super) struct Docked(Vec<(usize, i32, i32, bool, bool)>);
 fn snap(v: i32, candidates: &[i32]) -> i32 {
     candidates
         .iter()
@@ -60,6 +84,29 @@ impl App {
                 (i, Rect { x, y, w, h })
             })
             .collect()
+    }
+    /// Call before window `i` changes its size, then `follow` with the difference.
+    pub(super) fn docked(&self, i: usize) -> Docked {
+        let rects = self.rects();
+        let (below, right) = (hanging(i, &rects, true), hanging(i, &rects, false));
+        Docked(
+            rects
+                .iter()
+                .map(|(j, r)| (*j, r.x, r.y, below.contains(j), right.contains(j)))
+                .filter(|v| v.3 || v.4)
+                .collect(),
+        )
+    }
+    pub(super) fn follow(&self, docked: &Docked, dw: i32, dh: i32) {
+        for &(j, x, y, below, right) in &docked.0 {
+            let to = (
+                x + if right { dw } else { 0 },
+                y + if below { dh } else { 0 },
+            );
+            if to != (x, y) {
+                self.windows[j].move_(to.0, to.1)
+            }
+        }
     }
     pub fn begin_drag(&self, i: usize, e: &gtk::gdk::EventButton) {
         let (rx, ry) = e.root();
@@ -138,6 +185,8 @@ impl App {
         let view = &self.views[i];
         let win = &self.windows[i];
         let width = view.width_request();
+        let docked = self.docked(i);
+        let before = view.height_request();
         let mut states = self.rolls.borrow_mut();
         let height = if let Some((height, widgets)) = states.remove(&i) {
             for w in widgets {
@@ -171,6 +220,7 @@ impl App {
         drop(states);
         view.set_size_request(width, height);
         win.resize(width, height);
+        self.follow(&docked, 0, height - before);
         view.queue_draw();
         if matches!(i, 0 | 4) {
             self.apply_window_shapes();
@@ -221,4 +271,20 @@ fn only_player_moves_connected_chain() {
     assert_eq!(group(1, &rects), [1]);
     assert_eq!(snap(91, &[100]), 100);
     assert_eq!(snap(90, &[100]), 90);
+}
+#[test]
+fn windows_below_and_beside_follow_a_size_change() {
+    let at = |x, y, w, h| Rect { x, y, w, h };
+    // The player, the equalizer under it, the playlist under that, the library beside them.
+    let rects = [
+        (0, at(0, 0, 550, 232)),
+        (4, at(0, 238, 550, 232)),
+        (2, at(0, 470, 550, 300)),
+        (3, at(562, 0, 720, 470)),
+        (5, at(2000, 232, 300, 300)),
+    ];
+    assert_eq!(hanging(0, &rects, true), [4, 2]);
+    assert_eq!(hanging(4, &rects, true), [2]);
+    assert_eq!(hanging(0, &rects, false), [3]);
+    assert!(hanging(2, &rects, true).is_empty());
 }

@@ -119,8 +119,8 @@ impl Sink for GstPcmSink {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        let mut buf = gst::Buffer::with_size(bytes.len())
-            .map_err(|e| SinkError::OnWrite(e.to_string()))?;
+        let mut buf =
+            gst::Buffer::with_size(bytes.len()).map_err(|e| SinkError::OnWrite(e.to_string()))?;
         {
             let buf_ref = buf
                 .get_mut()

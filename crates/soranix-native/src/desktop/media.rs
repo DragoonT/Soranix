@@ -26,6 +26,14 @@ impl Player {
             .map(|e| (e.pos, e.len.max(1)))
             .unwrap_or_else(|| self.a.time())
     }
+    /// The clock is lit: something plays, or is paused and in the bright half of its blinking.
+    pub fn shows_time(&self) -> bool {
+        match self.state() {
+            State::Null => false,
+            State::Paused => self.scroll_start.elapsed().as_millis() / 500 % 2 == 0,
+            _ => true,
+        }
+    }
     pub fn state(&self) -> State {
         self.external
             .as_ref()
@@ -347,17 +355,17 @@ mod tests {
     use super::*;
     #[test]
     fn only_controls_matching_track() {
-    let t = catalog::link("https://youtu.be/abcdefghijk").unwrap();
-    let tags = Dict::from([
-        ("xesam:url".into(), t.uri.as_str().to_variant()),
-        ("mpris:length".into(), 12345i64.to_variant()),
-    ]);
-    let props = Dict::from([
-        ("Metadata".into(), tags.to_variant()),
-        ("PlaybackStatus".into(), "Playing".to_variant()),
-    ]);
-    assert_eq!(metadata(&t, "test", &props).unwrap().len, 12345000);
-    let different = catalog::link("https://youtu.be/ABCDEFGHIJK").unwrap();
-    assert!(metadata(&different, "test", &props).is_none());
-}
+        let t = catalog::link("https://youtu.be/abcdefghijk").unwrap();
+        let tags = Dict::from([
+            ("xesam:url".into(), t.uri.as_str().to_variant()),
+            ("mpris:length".into(), 12345i64.to_variant()),
+        ]);
+        let props = Dict::from([
+            ("Metadata".into(), tags.to_variant()),
+            ("PlaybackStatus".into(), "Playing".to_variant()),
+        ]);
+        assert_eq!(metadata(&t, "test", &props).unwrap().len, 12345000);
+        let different = catalog::link("https://youtu.be/ABCDEFGHIJK").unwrap();
+        assert!(metadata(&different, "test", &props).is_none());
+    }
 }

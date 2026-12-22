@@ -1,23 +1,28 @@
-use super::queue::Track;
+use super::{
+    cache::{Covers, Lists},
+    queue::Track,
+    skin, vault,
+};
 use gtk::glib;
 use serde_json::{json, Value};
 use soranix_core::{
-    error::CoreResult,
+    error::{CoreError, CoreResult},
     http_server::{self, RunningHttpServer, StreamProxyRegistry},
+    jellyfin::JellyfinClient,
     navidrome::NavidromeClient,
     pandora::PandoraClient,
     plex::PlexClient,
     radio::RadioClient,
     soundcloud::SoundCloudClient,
-    storage::SecretLocker,
     tunein::TuneInClient,
 };
 use std::{
-    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-pub const NAMES: [&str; 9] = [
+/// Jellyfin. New services go last: these numbers are saved in settings and playlists.
+pub const JF: usize = 9;
+pub const NAMES: [&str; 10] = [
     "Local player",
     "Navidrome",
     "Plex",
@@ -27,34 +32,46 @@ pub const NAMES: [&str; 9] = [
     "Pandora",
     "YouTube Music",
     "Spotify",
+    "Jellyfin",
 ];
-pub const COLORS: [&str; 9] = [
+/// What the original's local API calls them.
+pub const SHORT_NAMES: [&str; 10] = [
+    "lf", "nd", "px", "rb", "ti", "sc", "pd", "ytm", "spotify", "jf",
+];
+pub const COLORS: [&str; 10] = [
     "#4cc9f0", "#b07cff", "#e5a00d", "#2ee6a8", "#14d8cc", "#ff9f27", "#4f7bff", "#ff0033",
-    "#00e000",
+    "#00e000", "#00a4dc",
 ];
+/// The order the services are offered in.
+pub const ORDER: [usize; 10] = [8, 7, 5, 1, 2, JF, 3, 6, 4, 0];
 
-// The existing providers expect a locker. The native preview keeps logins
-// in process memory and writes only random handles into its private session.
-#[derive(Default)]
-struct Session(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
-impl SecretLocker for Session {
-    fn is_available(&self) -> bool {
-        true
-    }
-    fn encrypt(&self, plain: &[u8]) -> CoreResult<Vec<u8>> {
-        let key = rand::random::<[u8; 32]>().to_vec();
-        self.0.lock().unwrap().insert(key.clone(), plain.to_vec());
-        Ok(key)
-    }
-    fn decrypt(&self, key: &[u8]) -> CoreResult<Vec<u8>> {
-        self.0
-            .lock()
-            .unwrap()
-            .get(key)
-            .cloned()
-            .ok_or_else(|| soranix_core::error::CoreError::auth("Session expired"))
+/// What to tell the user about a failed call. The services' own sentences say what to do;
+/// transport errors can hold an address with a login in it, so those get a plain sentence.
+/// Whether there is a picture to look for: an address, or a music file with one in it.
+pub fn has_picture(t: &Track) -> bool {
+    let whole = t.kind != "track" && t.uri.scheme() == "file";
+    match t.service {
+        0 => whole || t.file.as_ref().is_some_and(|f| f.cover),
+        _ => !(t.cover.is_empty() && t.thumb.is_empty()),
     }
 }
+/// A Pandora song whose address ran out: its station has to be asked for new ones.
+pub const EXPIRED: &str = "This Pandora song ran out.";
+pub fn explain(e: &CoreError) -> String {
+    match e {
+        CoreError::Validation(m)
+        | CoreError::Auth(m)
+        | CoreError::NotFound(m)
+        | CoreError::Upstream(m)
+        | CoreError::Internal(m) => m.clone(),
+        CoreError::Cancelled => "Cancelled".into(),
+        CoreError::Http(e) if e.is_timeout() => "The server took too long to answer.".into(),
+        CoreError::Http(_) => "Could not reach the server. Check your connection.".into(),
+        CoreError::Json(_) => "The server sent an answer Soranix could not read.".into(),
+        CoreError::Io(e) => format!("File error: {}", e.kind()),
+    }
+}
+
 pub struct Services {
     pub rt: tokio::runtime::Runtime,
     nd: Arc<NavidromeClient>,
@@ -63,26 +80,40 @@ pub struct Services {
     ti: Arc<TuneInClient>,
     sc: Arc<SoundCloudClient>,
     pd: Arc<PandoraClient>,
+    jf: Arc<JellyfinClient>,
     registry: Arc<StreamProxyRegistry>,
     server: tokio::sync::OnceCell<RunningHttpServer>,
     pub client: reqwest::Client,
     session: Mutex<Option<tempfile::TempDir>>,
+    pub covers: Arc<Covers>,
+    pub lists: Lists,
 }
 impl Services {
-    pub fn new(root: PathBuf) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
+    pub fn new(root: PathBuf, covers: PathBuf) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
         std::fs::create_dir_all(&root)?;
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .enable_all()
             .build()?;
-        let dir = tempfile::tempdir()?;
-        let session = dir.path().to_owned();
+        // Encrypted logins are kept next to the settings. Where nothing can encrypt them they
+        // only last as long as the program.
+        let temp = if vault::PERSISTENT {
+            None
+        } else {
+            Some(tempfile::tempdir()?)
+        };
+        let session = temp
+            .as_ref()
+            .map_or_else(|| root.clone(), |d| d.path().to_owned());
         let c = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()?;
         let reg = StreamProxyRegistry::new();
         let version = env!("CARGO_PKG_VERSION");
-        let locker = Arc::new(Session::default());
+        let locker = vault::locker();
+        let covers = Arc::new(Covers::new(covers));
+        let old = covers.clone();
+        rt.spawn_blocking(move || old.prune());
         Ok(Arc::new(Self {
             nd: NavidromeClient::new(session.clone(), locker.clone(), c.clone(), reg.clone()),
             px: PlexClient::new(
@@ -94,19 +125,58 @@ impl Services {
             ),
             rb: RadioClient::new(root.clone(), c.clone(), version, Arc::new(|| {}), None),
             ti: TuneInClient::new(root, c.clone(), version, Arc::new(|| {}), None),
-            sc: SoundCloudClient::new(session.clone(), c.clone()),
+            sc: SoundCloudClient::locked(session.clone(), c.clone(), locker.clone()),
+            jf: JellyfinClient::new(session.clone(), locker.clone(), c.clone(), version),
             pd: PandoraClient::new(session, locker, c.clone(), Arc::new(|| {}), None),
             registry: reg,
             client: c,
             rt,
             server: Default::default(),
-            session: Mutex::new(Some(dir)),
+            session: Mutex::new(temp),
+            covers,
+            lists: Lists::default(),
         }))
+    }
+    pub fn signed_in(&self, svc: usize) -> bool {
+        match svc {
+            1 => self.nd.signed_in(),
+            2 => self.px.signed_in(),
+            5 => self.sc.signed_in(),
+            6 => self.pd.signed_in(),
+            9 => self.jf.signed_in(),
+            _ => false,
+        }
     }
     pub fn clear_session_files(&self) {
         self.session.lock().unwrap().take();
     }
+    /// Call a service. Lists it already gave are answered from memory for a few minutes, until
+    /// something is changed there or the user reloads.
     pub async fn dispatch(&self, svc: usize, op: &str, args: Vec<Value>) -> CoreResult<Value> {
+        if !Lists::cacheable(svc, op) {
+            let res = self.call(svc, op, args).await;
+            if res.is_ok() && !Lists::harmless(op) {
+                self.lists.forget(svc)
+            }
+            return res;
+        }
+        if let Some(v) = self.lists.get(svc, op, &args) {
+            return Ok(v);
+        }
+        let v = self.call(svc, op, args.clone()).await?;
+        self.lists.put(svc, op, &args, &v);
+        Ok(v)
+    }
+    /// The address of the user's own server.
+    pub fn base(&self, svc: usize) -> String {
+        match svc {
+            1 => self.nd.base(),
+            2 => self.px.base(),
+            JF => self.jf.base(),
+            _ => String::new(),
+        }
+    }
+    async fn call(&self, svc: usize, op: &str, args: Vec<Value>) -> CoreResult<Value> {
         match svc {
             1 => self.nd.dispatch(op, args).await,
             2 => self.px.dispatch(op, args).await,
@@ -118,17 +188,36 @@ impl Services {
             }
             5 => self.sc.dispatch(op, args).await,
             6 => self.pd.dispatch(op, args).await,
-            _ => Err(soranix_core::error::CoreError::validation(
-                "Select a music service",
-            )),
+            JF => self.jf.dispatch(op, args).await,
+            _ => Err(CoreError::validation("Select a music service")),
         }
     }
-    pub async fn resolve(&self, track: &mut Track) -> Option<url::Url> {
+    /// The address to play a song from, or why there is none.
+    pub async fn resolve(&self, track: &mut Track) -> Result<url::Url, String> {
+        const GONE: &str = "Stream unavailable. Check your connection or sign in again.";
         if track.service == super::YT {
-            return super::ytm::stream(&track.id).await;
+            if let Some(url) = super::ytm::stream(&track.id).await {
+                return Ok(url);
+            }
+            if super::ytm::told_to_wait() {
+                return Err(super::ytm::ROBOT.into());
+            }
+            // Not available here: another version of the same song often is.
+            if track.title.is_empty() || super::ytm::missing_artist(track) {
+                return Err(GONE.into());
+            }
+            return match super::catalog::sound_for(track, None).await {
+                Ok((_, url)) => Ok(url),
+                Err(why) => Err(why.into()),
+            };
         }
-        if track.service == 1 {
-            let stream = self.nd.stream(&track.id).await.ok()?;
+        if matches!(track.service, 1 | JF) {
+            let stream = if track.service == 1 {
+                self.nd.stream(&track.id).await
+            } else {
+                self.jf.stream(&track.id).await
+            };
+            let stream = stream.map_err(|e| explain(&e))?;
             let tags = stream.track;
             if !tags.title.is_empty() {
                 track.title = tags.title;
@@ -145,13 +234,21 @@ impl Services {
             if !tags.img_large.is_empty() {
                 track.cover = tags.img_large;
             }
-            return self.media_uri(1, &stream.url).await;
+            return self
+                .media_uri(track.service, &stream.url)
+                .await
+                .ok_or_else(|| GONE.into());
         }
         let v = self
             .dispatch(track.service, "stream", vec![json!(track.id)])
             .await
-            .ok()?;
-        self.media_uri(track.service, v["url"].as_str()?).await
+            .map_err(|e| explain(&e))?;
+        if v["expired"] == true {
+            return Err(EXPIRED.into());
+        }
+        self.media_uri(track.service, v["url"].as_str().unwrap_or_default())
+            .await
+            .ok_or_else(|| GONE.into())
     }
     async fn media_uri(&self, service: usize, url: &str) -> Option<url::Url> {
         let mut uri = Track::stream(url)?.uri;
@@ -172,17 +269,72 @@ impl Services {
         }
         Some(uri)
     }
-    pub async fn cover(&self, t: &Track) -> Option<Vec<u8>> {
-        if t.service == 1 && !t.cover.is_empty() {
-            if let Some(bytes) = self.nd.fetch_cover(&t.cover).await {
+    /// The full-size cover.
+    pub async fn cover(&self, t: &Track) -> Option<Arc<Vec<u8>>> {
+        self.picture(t.service, &t.cover).await
+    }
+    async fn picture(&self, service: usize, address: &str) -> Option<Arc<Vec<u8>>> {
+        if address.is_empty() {
+            return None;
+        }
+        self.covers
+            .get(service, address, self.fetch(service, address))
+            .await
+    }
+    /// The address a list picture of this size is made from.
+    fn small_address(t: &Track, side: u32) -> &str {
+        if side <= 32 && !t.thumb.is_empty() {
+            &t.thumb
+        } else {
+            &t.cover
+        }
+    }
+    fn small_key(t: &Track, side: u32) -> String {
+        if t.service == 0 {
+            return format!("{side} {}", t.uri);
+        }
+        format!("{side} {} {}", t.service, Self::small_address(t, side))
+    }
+    /// A list picture that is ready in memory.
+    pub fn small_now(&self, t: &Track, side: u32) -> Option<Arc<Vec<u8>>> {
+        self.covers.remembered(&Self::small_key(t, side))
+    }
+    /// The cover as `side` × `side` RGB bytes.
+    pub async fn small(&self, t: &Track, side: u32) -> Option<Arc<Vec<u8>>> {
+        let rgb = if t.service == 0 {
+            let t = t.clone();
+            let read = move || skin::decode_small(&super::local::picture(&t)?, side);
+            tokio::task::spawn_blocking(read).await.ok()??
+        } else {
+            let bytes = self
+                .picture(t.service, Self::small_address(t, side))
+                .await?;
+            let small = move || skin::decode_small(&bytes, side);
+            tokio::task::spawn_blocking(small).await.ok()??
+        };
+        let rgb = Arc::new(rgb);
+        self.covers.remember(Self::small_key(t, side), rgb.clone());
+        Some(rgb)
+    }
+    async fn fetch(&self, service: usize, address: &str) -> Option<Vec<u8>> {
+        if service == 1 {
+            if let Some(bytes) = self.nd.fetch_cover(address).await {
                 return Some(bytes);
             }
         }
-        let uri = self.media_uri(t.service, &t.cover).await?;
+        let signed = if service == 2 {
+            self.px.sign_cover(address)?
+        } else {
+            address.to_owned()
+        };
+        let uri = self.media_uri(service, &signed).await?;
         let mut resp = self
             .client
             .get(uri)
-            .header(reqwest::header::ACCEPT, "image/jpeg, image/png, image/*;q=0.5")
+            .header(
+                reqwest::header::ACCEPT,
+                "image/jpeg, image/png, image/*;q=0.5",
+            )
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
@@ -198,52 +350,51 @@ impl Services {
         }
         Some(bytes)
     }
-    pub async fn download(&self, t: &Track, folder: PathBuf) -> Option<PathBuf> {
+    /// The original file of a server song. `Ok(None)`: it was there already.
+    /// Saves a song; true when it was not there yet.
+    pub async fn download(&self, t: &Track, folder: PathBuf) -> Result<(PathBuf, bool), String> {
+        const FAILED: &str = "The download did not finish.";
         let file = match t.service {
-            1 => self.nd.file_for(&t.id).await.ok()?,
-            2 => self.px.file_for(&t.id).await.ok()?,
-            _ => return None,
-        };
-        let uri = self.media_uri(t.service, &file.url).await?;
+            1 => self.nd.file_for(&t.id).await,
+            2 => self.px.file_for(&t.id).await,
+            JF => self.jf.file_for(&t.id).await,
+            _ => return Err("Downloads are unavailable for this service".into()),
+        }
+        .map_err(|e| explain(&e))?;
         let ext = file.suffix.to_ascii_lowercase();
         if !soranix_core::local_tags::is_supported_or_known_ext(&format!(".{ext}")) {
-            return None;
+            return Err(format!("Unknown audio format: {ext}"));
         }
-        let title = t
-            .label()
-            .chars()
-            .take(52)
-            .map(|c| {
-                if c.is_control() || r"/\:<>|?*".contains(c) {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect::<String>();
-        let dst = folder.join(format!("{title}.{ext}"));
+        let dst = folder.join(format!("{}.{ext}", file_name(&t.label())));
+        if dst.exists() {
+            return Ok((dst, false));
+        }
+        let uri = self.media_uri(t.service, &file.url).await.ok_or(FAILED)?;
         let mut resp = self
             .client
             .get(uri)
             .send()
             .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        let mut tmp = tempfile::NamedTempFile::new_in(folder).ok()?;
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| explain(&CoreError::Http(e)))?;
+        let write = |e: std::io::Error| format!("Could not write the file: {}", e.kind());
+        let mut tmp = tempfile::NamedTempFile::new_in(folder).map_err(write)?;
         let mut len = 0u64;
-        while let Some(bytes) = resp.chunk().await.ok()? {
+        while let Some(bytes) = resp.chunk().await.map_err(|_| FAILED)? {
             len += bytes.len() as u64;
             if len > 2_147_483_648 {
-                return None;
+                return Err("The file is larger than 2 GB.".into());
             }
-            std::io::Write::write_all(&mut tmp, &bytes).ok()?;
+            std::io::Write::write_all(&mut tmp, &bytes).map_err(write)?;
         }
         if len == 0 || file.size > 0 && file.size != len {
-            return None;
+            return Err(FAILED.into());
         }
-        tmp.persist_noclobber(&dst).ok()?;
-        Some(dst)
+        match tmp.persist_noclobber(&dst) {
+            Ok(_) => Ok((dst, true)),
+            Err(_) if dst.exists() => Ok((dst, false)),
+            Err(e) => Err(write(e.error)),
+        }
     }
     pub fn task<T: Send + 'static>(
         self: &Arc<Self>,
@@ -256,6 +407,31 @@ impl Services {
                 done(value)
             }
         });
+    }
+}
+/// A song's name as a file name every system accepts.
+pub fn file_name(label: &str) -> String {
+    let name: String = label
+        .chars()
+        .take(120)
+        .map(|c| {
+            if c.is_control() || r#"/\:<>|?*""#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim().trim_end_matches('.');
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()));
+    if name.is_empty() || device {
+        format!("_{name}")
+    } else {
+        name.into()
     }
 }
 pub fn items(svc: usize, v: &Value) -> Vec<Track> {
@@ -300,6 +476,20 @@ pub fn items(svc: usize, v: &Value) -> Vec<Track> {
             } else {
                 text("imgLarge")
             },
+            thumb: if text("imgLarge").is_empty() {
+                String::new()
+            } else {
+                text("img")
+            },
+            station: text("station"),
+            starred: item["starred"].as_bool(),
+            link: match text("link") {
+                l if !l.is_empty() => l,
+                _ if svc == 5 && text("url").starts_with('/') => {
+                    format!("https://soundcloud.com{}", text("url"))
+                }
+                l => l,
+            },
             service: svc,
             id,
             kind,
@@ -317,6 +507,21 @@ pub fn items(svc: usize, v: &Value) -> Vec<Track> {
 mod tests {
     use super::*;
     #[test]
+    fn file_names_are_safe_everywhere() {
+        assert_eq!(file_name("AC/DC – \"T.N.T.\""), "AC_DC – _T.N.T._");
+        assert_eq!(file_name("CON"), "_CON");
+        assert_eq!(file_name("com1.live"), "_com1.live");
+        assert_eq!(file_name("Wait..."), "Wait");
+        assert_eq!(file_name("..."), "_");
+        assert_eq!(file_name(&"x".repeat(300)).len(), 120);
+    }
+    #[test]
+    fn errors_are_told_without_addresses() {
+        assert_eq!(explain(&CoreError::auth("Sign in first")), "Sign in first");
+        let e = CoreError::from(std::io::Error::other("C:/Users/me/secret"));
+        assert!(!explain(&e).contains("secret"));
+    }
+    #[test]
     fn shelf_tracks_and_albums() {
         let rows = items(
             1,
@@ -330,7 +535,8 @@ mod tests {
     #[ignore = "requires the local private CA test server"]
     fn private_subsonic_stream() {
         let dir = tempfile::tempdir().unwrap();
-        let services = Services::new(dir.path().to_owned()).unwrap();
+        let covers = dir.path().join("covers");
+        let services = Services::new(dir.path().to_owned(), covers).unwrap();
         let url = format!(
             "https://127.0.0.1:{}",
             std::env::var("TEST_HTTPS_PORT").unwrap()
@@ -354,16 +560,15 @@ mod tests {
             let resp = services.client.get(url.clone()).send().await.unwrap();
             assert!(resp.status().is_success());
             assert!(resp.bytes().await.unwrap().starts_with(b"RIFF"));
-            let file = services
+            let (file, new) = services
                 .download(&tracks[0], dir.path().to_owned())
                 .await
                 .unwrap();
+            assert!(new);
             assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
             std::fs::write(&file, b"existing recording").unwrap();
-            assert!(services
-                .download(&tracks[0], dir.path().to_owned())
-                .await
-                .is_none());
+            let again = services.download(&tracks[0], dir.path().to_owned());
+            assert_eq!(again.await.unwrap(), (file.clone(), false));
             assert_eq!(std::fs::read(file).unwrap(), b"existing recording");
             services.dispatch(1, "logout", vec![]).await.unwrap();
             assert_eq!(services.client.get(url).send().await.unwrap().status(), 410);

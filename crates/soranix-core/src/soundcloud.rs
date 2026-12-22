@@ -15,7 +15,7 @@ use url::Url;
 
 use crate::error::{CoreError, CoreResult};
 use crate::models::{reorder_ids, Account, MoveTarget, PageResult, Shelf, StreamInfo, Track};
-use crate::storage::write_private_file;
+use crate::storage::{load_locked_json, save_locked_json, write_private_file, SecretLocker};
 
 pub const SC_WEB: &str = "https://soundcloud.com";
 pub const SC_API: &str = "https://api-v2.soundcloud.com";
@@ -146,13 +146,17 @@ pub fn sc_card(a: &Value) -> Option<Value> {
     if kind == "track" {
         return sc_song(a).map(|t| json!(t));
     }
-    let pic = a
-        .get("artwork_url")
-        .or_else(|| a.get("avatar_url"))
-        .or_else(|| a.get("calculated_artwork_url"))
-        .or_else(|| a.get("user").and_then(|u| u.get("avatar_url")))
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    // (a list without a picture of its own says null: the next one counts then)
+    let pic = [
+        a.get("artwork_url"),
+        a.get("avatar_url"),
+        a.get("calculated_artwork_url"),
+        a.get("user").and_then(|u| u.get("avatar_url")),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
+    .unwrap_or("");
     let img = sc_art(pic, "t200x200");
     let img_large = sc_art(pic, "t500x500");
     if kind == "user" {
@@ -255,9 +259,20 @@ pub struct SoundCloudClient {
     pl_meta: Mutex<HashMap<String, PlMeta>>,
     me_cache: tokio::sync::Mutex<Option<(String, String)>>,
     write_delegate: Mutex<Option<Arc<dyn ScWriteDelegate>>>,
+    /// Locks the saved sign-in. Without one it is a plain private file.
+    locker: Option<Arc<dyn SecretLocker>>,
 }
 
 impl SoundCloudClient {
+    /// The sign-in is only written to disk through `locker`.
+    pub fn locked(
+        user_data: PathBuf,
+        client: reqwest::Client,
+        locker: Arc<dyn SecretLocker>,
+    ) -> Arc<Self> {
+        Self::build(user_data, client, SC_API, SC_WEB, Some(locker))
+    }
+
     pub fn new(user_data: PathBuf, client: reqwest::Client) -> Arc<Self> {
         Self::with_bases(user_data, client, SC_API, SC_WEB)
     }
@@ -268,6 +283,16 @@ impl SoundCloudClient {
         api_base: &str,
         web_base: &str,
     ) -> Arc<Self> {
+        Self::build(user_data, client, api_base, web_base, None)
+    }
+
+    fn build(
+        user_data: PathBuf,
+        client: reqwest::Client,
+        api_base: &str,
+        web_base: &str,
+        locker: Option<Arc<dyn SecretLocker>>,
+    ) -> Arc<Self> {
         let client_id_path = user_data.join("soundcloud-client.json");
         let cookies_path = user_data.join("soundcloud-cookies.json");
         let saved_id = fs::read_to_string(&client_id_path)
@@ -275,10 +300,13 @@ impl SoundCloudClient {
             .and_then(|s| serde_json::from_str::<ClientIdFile>(&s).ok())
             .map(|c| c.id)
             .filter(|id| !id.is_empty());
-        let saved_cookies = fs::read_to_string(&cookies_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<ScCookies>(&s).ok())
-            .unwrap_or_default();
+        let saved_cookies = match &locker {
+            Some(locker) => load_locked_json(&cookies_path, locker),
+            None => fs::read_to_string(&cookies_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<ScCookies>(&s).ok()),
+        }
+        .unwrap_or_default();
 
         Arc::new(Self {
             client_id_path,
@@ -291,6 +319,7 @@ impl SoundCloudClient {
             pl_meta: Mutex::new(HashMap::new()),
             me_cache: tokio::sync::Mutex::new(None),
             write_delegate: Mutex::new(None),
+            locker,
         })
     }
 
@@ -299,12 +328,16 @@ impl SoundCloudClient {
     }
 
     pub fn set_cookies(&self, cookies: ScCookies) {
-        let _ = write_private_file(
-            &self.cookies_path,
-            serde_json::to_string(&cookies)
-                .unwrap_or_default()
-                .as_bytes(),
-        );
+        if let Some(locker) = &self.locker {
+            let _ = save_locked_json(&self.cookies_path, &cookies, locker, true);
+        } else {
+            let _ = write_private_file(
+                &self.cookies_path,
+                serde_json::to_string(&cookies)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+        }
         *self.cookies.lock().unwrap() = cookies;
     }
 
@@ -372,7 +405,9 @@ impl SoundCloudClient {
                 }
             }
         }
-        Err(CoreError::upstream("Could not reach SoundCloud. Please retry."))
+        Err(CoreError::upstream(
+            "Could not reach SoundCloud. Please retry.",
+        ))
     }
 
     pub async fn refresh_token(&self) -> CoreResult<()> {
@@ -405,7 +440,8 @@ impl SoundCloudClient {
                     if let Some((k, v)) = nv.split_once('=') {
                         let name = k.trim();
                         let val = v.trim();
-                        let expired = s.to_ascii_lowercase().contains("max-age=0") || val.is_empty();
+                        let expired =
+                            s.to_ascii_lowercase().contains("max-age=0") || val.is_empty();
                         if name == "oauth_token" {
                             if expired {
                                 next.oauth_token = None;
@@ -445,8 +481,8 @@ impl SoundCloudClient {
         } else {
             format!("{}{path_or_url}", self.api_base)
         };
-        let mut parsed = Url::parse(&full)
-            .map_err(|_| CoreError::validation("not a SoundCloud address"))?;
+        let mut parsed =
+            Url::parse(&full).map_err(|_| CoreError::validation("not a SoundCloud address"))?;
         let expected_origin = Url::parse(&self.api_base)
             .map(|u| u.origin().ascii_serialization())
             .unwrap_or_default();
@@ -494,10 +530,12 @@ impl SoundCloudClient {
                     .await?;
                 (res.status, res.text)
             } else {
-                self.http_req(method, parsed.as_str(), &c, body.clone()).await?
+                self.http_req(method, parsed.as_str(), &c, body.clone())
+                    .await?
             }
         } else {
-            self.http_req(method, parsed.as_str(), &c, body.clone()).await?
+            self.http_req(method, parsed.as_str(), &c, body.clone())
+                .await?
         };
 
         if status == 403 && text.contains("captcha-delivery.com") {
@@ -721,14 +759,15 @@ impl SoundCloudClient {
         let j = self
             .get(&format!("{ep}?q={}&limit=40", urlencoding::encode(q)))
             .await?;
-        Ok(sc_list(&j)
-            .iter()
-            .filter_map(sc_card)
-            .take(60)
-            .collect())
+        Ok(sc_list(&j).iter().filter_map(sc_card).take(60).collect())
     }
 
-    pub async fn find_page(&self, q: &str, filter: &str, next: Option<&str>) -> CoreResult<PageResult> {
+    pub async fn find_page(
+        &self,
+        q: &str,
+        filter: &str,
+        next: Option<&str>,
+    ) -> CoreResult<PageResult> {
         let ep = Self::search_endpoint(filter);
         let target = match next {
             Some(n) if !n.is_empty() => n.to_string(),
@@ -737,10 +776,7 @@ impl SoundCloudClient {
         let j = self.get(&target).await?;
         Ok(PageResult {
             items: sc_list(&j).iter().filter_map(sc_card).collect(),
-            next: j
-                .get("next_href")
-                .and_then(Value::as_str)
-                .map(String::from),
+            next: j.get("next_href").and_then(Value::as_str).map(String::from),
         })
     }
 
@@ -917,15 +953,18 @@ impl SoundCloudClient {
     pub async fn link(&self, raw_url: &str) -> CoreResult<Value> {
         let u = Url::parse(raw_url).map_err(|_| CoreError::validation("not a SoundCloud link"))?;
         let host = u.host_str().unwrap_or("");
-        if !host.eq_ignore_ascii_case("soundcloud.com") && !host.to_ascii_lowercase().ends_with(".soundcloud.com") {
+        if !host.eq_ignore_ascii_case("soundcloud.com")
+            && !host.to_ascii_lowercase().ends_with(".soundcloud.com")
+        {
             return Err(CoreError::validation("not a SoundCloud link"));
         }
         let x = self.resolve(u.path()).await?;
         let kind = x.get("kind").and_then(Value::as_str).unwrap_or("");
         match kind {
             "track" => {
-                let s = sc_song(&x)
-                    .ok_or_else(|| CoreError::not_found("SoundCloud doesn't play this song here"))?;
+                let s = sc_song(&x).ok_or_else(|| {
+                    CoreError::not_found("SoundCloud doesn't play this song here")
+                })?;
                 Ok(json!({
                     "kind": "song",
                     "title": s.title,
@@ -950,7 +989,9 @@ impl SoundCloudClient {
             }
             "user" => {
                 let uid = val_str(x.get("id"));
-                let j = self.get(&format!("/users/{uid}/toptracks?limit=50")).await?;
+                let j = self
+                    .get(&format!("/users/{uid}/toptracks?limit=50"))
+                    .await?;
                 let songs: Vec<Track> = sc_list(&j).iter().filter_map(sc_song).collect();
                 Ok(json!({
                     "kind": "artist",
@@ -969,7 +1010,9 @@ impl SoundCloudClient {
     pub async fn dl_link(&self, raw_url: &str) -> CoreResult<Value> {
         let mut u = Url::parse(raw_url.trim())
             .map_err(|_| CoreError::validation("that isn't a SoundCloud link"))?;
-        if u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("on.soundcloud.com")) {
+        if u.host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("on.soundcloud.com"))
+        {
             let resp = self
                 .client
                 .get(u.as_str())
@@ -980,7 +1023,12 @@ impl SoundCloudClient {
             u = resp.url().clone();
         }
         let host = u.host_str().unwrap_or("").to_ascii_lowercase();
-        if u.scheme() != "https" || !matches!(host.as_str(), "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com") {
+        if u.scheme() != "https"
+            || !matches!(
+                host.as_str(),
+                "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com"
+            )
+        {
             return Err(CoreError::validation("that isn't a SoundCloud link"));
         }
         let parts: Vec<&str> = u.path().split('/').filter(|s| !s.is_empty()).collect();
@@ -1030,13 +1078,22 @@ impl SoundCloudClient {
                 .chars()
                 .take(4)
                 .collect();
-            let orig = a.get("downloadable").and_then(Value::as_bool).unwrap_or(false)
-                && a.get("has_downloads_left").and_then(Value::as_bool).unwrap_or(false);
+            let orig = a
+                .get("downloadable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                && a.get("has_downloads_left")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
             let cover = a
                 .get("artwork_url")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .or_else(|| a.get("user").and_then(|u| u.get("avatar_url")).and_then(Value::as_str))
+                .or_else(|| {
+                    a.get("user")
+                        .and_then(|u| u.get("avatar_url"))
+                        .and_then(Value::as_str)
+                })
                 .unwrap_or("");
             val["user"] = json!(user);
             val["genre"] = json!(genre);
@@ -1111,8 +1168,9 @@ impl SoundCloudClient {
         .await?;
         match x.get("kind").and_then(Value::as_str).unwrap_or("") {
             "track" => {
-                let one = map_dl_song(&x)
-                    .ok_or_else(|| CoreError::not_found("SoundCloud doesn't allow this song here"))?;
+                let one = map_dl_song(&x).ok_or_else(|| {
+                    CoreError::not_found("SoundCloud doesn't allow this song here")
+                })?;
                 Ok(json!({ "kind": "song", "title": "", "songs": [one] }))
             }
             "playlist" | "system-playlist" => {
@@ -1194,7 +1252,9 @@ impl SoundCloudClient {
     pub async fn artist(&self, p: &str) -> CoreResult<Vec<Track>> {
         let u = self.resolve(p).await?;
         let uid = val_str(u.get("id"));
-        let j = self.get(&format!("/users/{uid}/toptracks?limit=50")).await?;
+        let j = self
+            .get(&format!("/users/{uid}/toptracks?limit=50"))
+            .await?;
         Ok(sc_list(&j).iter().filter_map(sc_song).collect())
     }
 
@@ -1239,10 +1299,7 @@ impl SoundCloudClient {
                     }
                 }
             }
-            next = j
-                .get("next_href")
-                .and_then(Value::as_str)
-                .map(String::from);
+            next = j.get("next_href").and_then(Value::as_str).map(String::from);
         }
         Ok(out)
     }
@@ -1287,7 +1344,10 @@ impl SoundCloudClient {
             ));
         }
         let (pl_id, pl_owner) = if let Some(n) = num.filter(|&x| x > 0) {
-            (n.to_string(), owner_id.map(|o| o.to_string()).unwrap_or_default())
+            (
+                n.to_string(),
+                owner_id.map(|o| o.to_string()).unwrap_or_default(),
+            )
         } else {
             let pl = self.resolve(id).await?;
             let owner = val_str(
@@ -1437,7 +1497,9 @@ impl SoundCloudClient {
     }
 
     pub async fn track_link(&self, id: &str) -> CoreResult<String> {
-        let t = self.get(&format!("/tracks/{}", urlencoding::encode(id))).await?;
+        let t = self
+            .get(&format!("/tracks/{}", urlencoding::encode(id)))
+            .await?;
         Ok(t.get("permalink_url")
             .and_then(Value::as_str)
             .unwrap_or("")
@@ -1494,8 +1556,8 @@ impl SoundCloudClient {
         where_val: &Value,
     ) -> CoreResult<Vec<String>> {
         let pl = self.own_playlist(id).await?;
-        let target: MoveTarget =
-            serde_json::from_value(where_val.clone()).map_err(|_| CoreError::validation("bad move"))?;
+        let target: MoveTarget = serde_json::from_value(where_val.clone())
+            .map_err(|_| CoreError::validation("bad move"))?;
         let now: Vec<String> = pl
             .get("tracks")
             .and_then(Value::as_array)
@@ -1531,7 +1593,9 @@ impl SoundCloudClient {
             .iter()
             .filter(|x| {
                 !x.get("snipped").and_then(Value::as_bool).unwrap_or(false)
-                    && x.get("url").and_then(Value::as_str).is_some_and(|u| !u.is_empty())
+                    && x.get("url")
+                        .and_then(Value::as_str)
+                        .is_some_and(|u| !u.is_empty())
                     && x.get("format")
                         .and_then(|f| f.get("protocol"))
                         .and_then(Value::as_str)
@@ -1686,12 +1750,7 @@ impl SoundCloudClient {
         Ok(json!({ "disabled": false, "timed": true, "items": items }))
     }
 
-    pub async fn post_comment(
-        &self,
-        id: &str,
-        body: &str,
-        timestamp_ms: f64,
-    ) -> CoreResult<Value> {
+    pub async fn post_comment(&self, id: &str, body: &str, timestamp_ms: f64) -> CoreResult<Value> {
         let sid = id.trim();
         let id_re = Regex::new(r"^\d{1,15}$").unwrap();
         if !id_re.is_match(sid) {
@@ -1733,9 +1792,7 @@ impl SoundCloudClient {
     }
 
     pub async fn dispatch(&self, fn_name: &str, args: Vec<Value>) -> CoreResult<Value> {
-        let str_arg = |i: usize| -> String {
-            args.get(i).map(val_to_string).unwrap_or_default()
-        };
+        let str_arg = |i: usize| -> String { args.get(i).map(val_to_string).unwrap_or_default() };
         let str_vec = |i: usize| -> Vec<String> {
             args.get(i)
                 .and_then(Value::as_array)
@@ -1777,9 +1834,9 @@ impl SoundCloudClient {
             }
             "trackLink" => Ok(json!(self.track_link(&str_arg(0)).await?)),
             "deletePlaylist" => Ok(json!(self.delete_playlist(&str_arg(0)).await?)),
-            "removeFromPlaylist" => {
-                Ok(json!(self.remove_from_playlist(&str_arg(0), &str_vec(1)).await?))
-            }
+            "removeFromPlaylist" => Ok(json!(
+                self.remove_from_playlist(&str_arg(0), &str_vec(1)).await?
+            )),
             "moveInPlaylist" => {
                 let w = args.get(2).cloned().unwrap_or(Value::Null);
                 Ok(serde_json::to_value(

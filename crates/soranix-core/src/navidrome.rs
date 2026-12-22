@@ -52,25 +52,30 @@ impl NavidromeLogin {
             return Ok(());
         }
         if !self.base.starts_with("https://") {
-            return Err(CoreError::validation("A trusted certificate requires an HTTPS address."));
+            return Err(CoreError::validation(
+                "A trusted certificate requires an HTTPS address.",
+            ));
         }
         let pem = self.certificate.trim();
-        let invalid = || CoreError::validation("Choose one valid PEM certificate without a private key.");
-        let body = pem.strip_prefix("-----BEGIN CERTIFICATE-----")
+        let invalid =
+            || CoreError::validation("Choose one valid PEM certificate without a private key.");
+        let body = pem
+            .strip_prefix("-----BEGIN CERTIFICATE-----")
             .and_then(|s| s.strip_suffix("-----END CERTIFICATE-----"))
             .ok_or_else(invalid)?;
         if pem.len() > 65536 || body.contains('-') {
             return Err(invalid());
         }
-        let mut certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
-            .map_err(|_| invalid())?;
+        let mut certs =
+            reqwest::Certificate::from_pem_bundle(pem.as_bytes()).map_err(|_| invalid())?;
         let cert = certs.pop().ok_or_else(invalid)?;
         // Only this login uses the extra root. Never follow a redirect to another origin.
         let client = reqwest::Client::builder()
             .https_only(true)
             .add_root_certificate(cert)
             .redirect(reqwest::redirect::Policy::none())
-            .build().map_err(|_| invalid())?;
+            .build()
+            .map_err(|_| invalid())?;
         self.trusted_client = Some(Arc::new(client));
         Ok(())
     }
@@ -275,7 +280,10 @@ impl NavidromeClient {
         };
         if sub.get("status").and_then(Value::as_str) != Some("ok") {
             let err = sub.get("error");
-            let code = err.and_then(|e| e.get("code")).and_then(Value::as_i64).unwrap_or(0);
+            let code = err
+                .and_then(|e| e.get("code"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             let msg = err
                 .and_then(|e| e.get("message"))
                 .and_then(Value::as_str)
@@ -302,7 +310,10 @@ impl NavidromeClient {
         let url = format!("{}/rest/{method}?{}", l.base, qs.finish());
         // GStreamer does not share the Rust client's private trust store.
         if let Some(client) = &l.trusted_client {
-            if let Some(token) = self.proxy.register_with_client(&url, Some(Arc::downgrade(client))) {
+            if let Some(token) = self
+                .proxy
+                .register_with_client(&url, Some(Arc::downgrade(client)))
+            {
                 let port = crate::http_server::MAIN_PORT;
                 return format!("http://127.0.0.1:{port}/proxy/stream/{token}");
             }
@@ -314,20 +325,44 @@ impl NavidromeClient {
         if id.is_empty() {
             String::new()
         } else {
-            self.link(l, "getCoverArt", &[("id", id.to_string()), ("size", size.to_string())])
+            self.link(
+                l,
+                "getCoverArt",
+                &[("id", id.to_string()), ("size", size.to_string())],
+            )
         }
+    }
+
+    /// Put the login back into a cover address that was saved without it, or was saved with
+    /// an older one. Only for this server: any other address is left alone.
+    fn sign_cover(l: &NavidromeLogin, url: &str, mut parsed: Url) -> String {
+        if !url.starts_with(&format!("{}/rest/getCoverArt", l.base)) {
+            return url.to_string();
+        }
+        let keep: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| !matches!(&**k, "u" | "t" | "s" | "p"))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        parsed
+            .query_pairs_mut()
+            .clear()
+            .append_pair("u", &l.user)
+            .append_pair("t", &l.token)
+            .append_pair("s", &l.salt)
+            .extend_pairs(keep);
+        parsed.into()
     }
 
     pub async fn fetch_cover(&self, url: &str) -> Option<Vec<u8>> {
         let l = self.load()?;
         let upstream = if let Ok(parsed) = Url::parse(url) {
-            if parsed.host_str() == Some("127.0.0.1")
-                && parsed.path().starts_with("/proxy/stream/")
+            if parsed.host_str() == Some("127.0.0.1") && parsed.path().starts_with("/proxy/stream/")
             {
                 let token = parsed.path().strip_prefix("/proxy/stream/")?;
                 self.proxy.lookup(token)?
             } else {
-                url.to_string()
+                Self::sign_cover(&l, url, parsed)
             }
         } else {
             return None;
@@ -336,7 +371,10 @@ impl NavidromeClient {
         let fetch_bytes = |target: String| async move {
             let mut resp = http
                 .get(&target)
-                .header(reqwest::header::ACCEPT, "image/jpeg, image/png, image/*;q=0.5")
+                .header(
+                    reqwest::header::ACCEPT,
+                    "image/jpeg, image/png, image/*;q=0.5",
+                )
                 .timeout(Duration::from_secs(15))
                 .send()
                 .await
@@ -392,11 +430,16 @@ impl NavidromeClient {
             })
             .unwrap_or_default();
         if artists.is_empty() {
-            let fallback = ["artist", "displayArtist", "albumArtist", "displayAlbumArtist"]
-                .iter()
-                .map(|key| val_str(s.get(*key)))
-                .find(|value| !value.trim().is_empty())
-                .unwrap_or_default();
+            let fallback = [
+                "artist",
+                "displayArtist",
+                "albumArtist",
+                "displayAlbumArtist",
+            ]
+            .iter()
+            .map(|key| val_str(s.get(*key)))
+            .find(|value| !value.trim().is_empty())
+            .unwrap_or_default();
             if !fallback.is_empty() {
                 artists.push(fallback);
             }
@@ -429,7 +472,11 @@ impl NavidromeClient {
         let id = val_str(a.get("id"));
         let name = val_str(a.get("name").or_else(|| a.get("title")));
         let artist = val_str(a.get("artist").or_else(|| a.get("displayArtist")));
-        let year = a.get("year").and_then(Value::as_i64).map(|y| y.to_string()).unwrap_or_default();
+        let year = a
+            .get("year")
+            .and_then(Value::as_i64)
+            .map(|y| y.to_string())
+            .unwrap_or_default();
         let sub = ["Album".to_string(), artist, year]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -498,7 +545,12 @@ impl NavidromeClient {
         }
     }
 
-    pub async fn find_page(&self, q: &str, filter: &str, next: Option<&str>) -> CoreResult<PageResult> {
+    pub async fn find_page(
+        &self,
+        q: &str,
+        filter: &str,
+        next: Option<&str>,
+    ) -> CoreResult<PageResult> {
         let l = self
             .load()
             .ok_or_else(|| CoreError::auth("Connect to your Navidrome server first (library)."))?;
@@ -627,7 +679,16 @@ impl NavidromeClient {
             rand_fut
         );
 
-        let album_res = [r0?, r1?, r2?, r3?, r4?];
+        // One list the server cannot make (some answer an error for an empty one) must not
+        // empty the whole page: the others are shown, and only a complete failure is an error.
+        let album_res = [r0, r1, r2, r3, r4];
+        if album_res.iter().all(Result::is_err) {
+            for res in album_res {
+                res?;
+            }
+            return Ok(vec![]);
+        }
+        let album_res = album_res.map(Result::unwrap_or_default);
         let mut shelves = Vec::new();
         for (idx, (ty, title)) in types.iter().enumerate() {
             let items: Vec<Value> = album_res[idx]
@@ -679,7 +740,11 @@ impl NavidromeClient {
         };
         if kind == "randomSongs" {
             let r = self
-                .call_with(&l, "getRandomSongs", &[("size", HOME_PAGE_SIZE.to_string())])
+                .call_with(
+                    &l,
+                    "getRandomSongs",
+                    &[("size", HOME_PAGE_SIZE.to_string())],
+                )
                 .await?;
             let items: Vec<Value> = self
                 .map_songs(&l, r.get("randomSongs").and_then(|x| x.get("song")))
@@ -691,7 +756,10 @@ impl NavidromeClient {
                 next: Some("randomSongs:0".to_string()),
             });
         }
-        if !matches!(kind, "newest" | "recent" | "frequent" | "starred" | "random") {
+        if !matches!(
+            kind,
+            "newest" | "recent" | "frequent" | "starred" | "random"
+        ) {
             return Err(CoreError::validation("unknown section"));
         }
         let api_off = if kind == "random" { 0 } else { off };
@@ -727,7 +795,9 @@ impl NavidromeClient {
         let l = self
             .load()
             .ok_or_else(|| CoreError::auth("Connect to your Navidrome server first (library)."))?;
-        let r = self.call_with(&l, "getAlbum", &[("id", id.to_string())]).await?;
+        let r = self
+            .call_with(&l, "getAlbum", &[("id", id.to_string())])
+            .await?;
         Ok(self.map_songs(&l, r.get("album").and_then(|a| a.get("song"))))
     }
 
@@ -735,7 +805,9 @@ impl NavidromeClient {
         let l = self
             .load()
             .ok_or_else(|| CoreError::auth("Connect to your Navidrome server first (library)."))?;
-        let r = self.call_with(&l, "getArtist", &[("id", id.to_string())]).await?;
+        let r = self
+            .call_with(&l, "getArtist", &[("id", id.to_string())])
+            .await?;
         let art = r.get("artist").unwrap_or(&Value::Null);
         let mut albums: Vec<(i64, String)> = art
             .get("album")
@@ -761,7 +833,11 @@ impl NavidromeClient {
             for (_, aid) in chunk {
                 batch.push(self.album(aid));
             }
-            for songs in futures_util::future::join_all(batch).await.into_iter().flatten() {
+            for songs in futures_util::future::join_all(batch)
+                .await
+                .into_iter()
+                .flatten()
+            {
                 out.extend(songs);
             }
         }
@@ -875,7 +951,10 @@ impl NavidromeClient {
         }
 
         albums_raw.sort_by_key(|a| std::cmp::Reverse(val_str(a.get("starred"))));
-        let albums: Vec<Album> = albums_raw.into_iter().map(|a| self.map_album(&l, a)).collect();
+        let albums: Vec<Album> = albums_raw
+            .into_iter()
+            .map(|a| self.map_album(&l, a))
+            .collect();
 
         artists_raw.sort_by_key(|a| std::cmp::Reverse(val_str(a.get("starred"))));
         let artists: Vec<Artist> = artists_raw
@@ -1050,8 +1129,8 @@ impl NavidromeClient {
         let l = self
             .load()
             .ok_or_else(|| CoreError::auth("Connect to your Navidrome server first (library)."))?;
-        let target: MoveTarget =
-            serde_json::from_value(where_val.clone()).map_err(|_| CoreError::validation("bad move"))?;
+        let target: MoveTarget = serde_json::from_value(where_val.clone())
+            .map_err(|_| CoreError::validation("bad move"))?;
         let pl = self.own_playlist(&l, id).await?;
         let current: Vec<String> = pl
             .get("entry")
@@ -1073,7 +1152,9 @@ impl NavidromeClient {
         let l = self
             .load()
             .ok_or_else(|| CoreError::auth("Connect to your Navidrome server first (library)."))?;
-        let r = self.call_with(&l, "getSong", &[("id", id.to_string())]).await?;
+        let r = self
+            .call_with(&l, "getSong", &[("id", id.to_string())])
+            .await?;
         let song_val = r
             .get("song")
             .ok_or_else(|| CoreError::not_found("the server could not find this song"))?;
@@ -1103,16 +1184,23 @@ impl NavidromeClient {
             .iter()
             .find(|x| {
                 x.get("synced").and_then(Value::as_bool).unwrap_or(false)
-                    && x.get("line").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+                    && x.get("line")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
             })
             .or_else(|| {
                 list.iter().find(|x| {
-                    x.get("line").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+                    x.get("line")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
                 })
             })?;
 
         let lines = picked.get("line").and_then(Value::as_array)?;
-        let synced = picked.get("synced").and_then(Value::as_bool).unwrap_or(false);
+        let synced = picked
+            .get("synced")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let offset = picked.get("offset").and_then(Value::as_i64).unwrap_or(0);
 
         let mut plain_parts = Vec::with_capacity(lines.len());
@@ -1157,7 +1245,9 @@ impl NavidromeClient {
         let l = self
             .load()
             .ok_or_else(|| CoreError::auth("Navidrome is not connected"))?;
-        let r = self.call_with(&l, "getSong", &[("id", id.to_string())]).await?;
+        let r = self
+            .call_with(&l, "getSong", &[("id", id.to_string())])
+            .await?;
         let s = r
             .get("song")
             .ok_or_else(|| CoreError::not_found("the server could not find this song"))?;
@@ -1169,9 +1259,7 @@ impl NavidromeClient {
     }
 
     pub async fn dispatch(&self, fn_name: &str, args: Vec<Value>) -> CoreResult<Value> {
-        let str_arg = |i: usize| -> String {
-            args.get(i).map(val_to_string).unwrap_or_default()
-        };
+        let str_arg = |i: usize| -> String { args.get(i).map(val_to_string).unwrap_or_default() };
         let str_vec = |i: usize| -> Vec<String> {
             args.get(i)
                 .and_then(Value::as_array)
@@ -1228,9 +1316,9 @@ impl NavidromeClient {
                 )?)
             }
             "deletePlaylist" => Ok(json!(self.delete_playlist(&str_arg(0)).await?)),
-            "removeFromPlaylist" => {
-                Ok(json!(self.remove_from_playlist(&str_arg(0), &str_vec(1)).await?))
-            }
+            "removeFromPlaylist" => Ok(json!(
+                self.remove_from_playlist(&str_arg(0), &str_vec(1)).await?
+            )),
             "moveInPlaylist" => {
                 let where_val = args.get(2).cloned().unwrap_or(Value::Null);
                 Ok(serde_json::to_value(

@@ -132,6 +132,110 @@ impl App {
             },
         );
     }
+    fn comment_row(self: &Rc<Self>, r: &Value, ctx: &Value) -> gtk::Label {
+        let user = glib::markup_escape_text(r["user"].as_str().unwrap_or(""));
+        let body = glib::markup_escape_text(r["text"].as_str().unwrap_or(""));
+        let time = glib::markup_escape_text(
+            r["time"]
+                .as_str()
+                .or_else(|| r["at"].as_str())
+                .unwrap_or(""),
+        );
+        let label = gtk::Label::new(None);
+        label.set_widget_name("message");
+        let likes = glib::markup_escape_text(r["likes"].as_str().unwrap_or_default());
+        let mut meta = String::new();
+        if !likes.is_empty() {
+            meta.push_str(&format!("\n<small>♥ {likes}</small>"));
+        }
+        if let Some(token) = r["replyToken"].as_str().filter(|t| !t.is_empty()) {
+            let replies = glib::markup_escape_text(r["replies"].as_str().unwrap_or_default());
+            if meta.is_empty() {
+                meta.push('\n')
+            }
+            meta.push_str(&format!(
+                "  <a href=\"replies\"><small>{replies} Replies ▾</small></a>"
+            ));
+            let token = token.to_owned();
+            let ctx = ctx.clone();
+            let weak = Rc::downgrade(self);
+            label.connect_activate_link(move |_, _| {
+                if let Some(a) = weak.upgrade() {
+                    a.show_replies(ctx.clone(), token.clone())
+                }
+                glib::Propagation::Stop
+            });
+        }
+        label.set_markup(&format!(
+            "<b>{user}</b>  <small>{time}</small>\n{body}{meta}"
+        ));
+        label.set_line_wrap(true);
+        label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+        label.set_max_width_chars(32);
+        label.set_selectable(true);
+        label.set_xalign(0.);
+        label
+    }
+    /// A button at the end of the comments that brings the next ones.
+    fn more_comments(
+        self: &Rc<Self>,
+        list: &gtk::Box,
+        filter: &gtk::Entry,
+        ctx: Value,
+        next: String,
+    ) {
+        let token = Rc::new(RefCell::new(next));
+        let (a, rows, filter) = (self.clone(), list.downgrade(), filter.downgrade());
+        let b = button("More comments", || {});
+        b.set_halign(gtk::Align::Center);
+        let id = self.play_id.get();
+        b.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let client = a.services.client.clone();
+            let (asked, next) = (ctx.clone(), token.borrow().clone());
+            let (a, b, rows, filter, ctx, token) = (
+                a.clone(),
+                b.clone(),
+                rows.clone(),
+                filter.clone(),
+                ctx.clone(),
+                token.clone(),
+            );
+            a.services.clone().task(
+                async move {
+                    soranix_core::yt_comments::YtCommentsClient::new(client)
+                        .yt_comments_more(&asked, &next, None)
+                        .await
+                },
+                move |v| {
+                    let Some(rows) = rows.upgrade().filter(|_| a.play_id.get() == id) else {
+                        return;
+                    };
+                    let new = v["items"].as_array().map_or(&[][..], Vec::as_slice);
+                    for r in new {
+                        let row = a.comment_row(r, &ctx);
+                        rows.pack_start(&row, false, false, 2);
+                        row.show()
+                    }
+                    if let Some(f) = filter.upgrade().filter(|f| !f.text().is_empty()) {
+                        f.emit_by_name::<()>("changed", &[])
+                    }
+                    let next = v["nextToken"].as_str().unwrap_or("");
+                    if next.is_empty() {
+                        b.hide();
+                        if new.is_empty() {
+                            a.status("No more comments")
+                        }
+                        return;
+                    }
+                    token.replace(next.into());
+                    rows.reorder_child(&b, -1);
+                    b.set_sensitive(true)
+                },
+            );
+        });
+        list.pack_start(&b, false, false, 2);
+    }
     fn show_comments(self: &Rc<Self>, t: &Track, result: Option<Value>) {
         let w = self.comments_window();
         if let Some(child) = w.child() {
@@ -172,7 +276,11 @@ impl App {
         } else if data["disabled"] == true {
             "Comments disabled".into()
         } else {
-            format!("{} Comments", rows.len())
+            // (YouTube says how many there are; they come some at a time)
+            match data["total"].as_str().filter(|t| !t.is_empty()) {
+                Some(total) => total.to_string(),
+                None => format!("{} Comments", rows.len()),
+            }
         };
         let heading = gtk::Label::new(Some(&format!("{status}    ·    {}", t.title)));
         heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -227,53 +335,15 @@ impl App {
         let list = gtk::Box::new(Vertical, 8);
         list.set_border_width(7);
         for r in rows {
-            let user = glib::markup_escape_text(r["user"].as_str().unwrap_or(""));
-            let body = glib::markup_escape_text(r["text"].as_str().unwrap_or(""));
-            let time = glib::markup_escape_text(
-                r["time"]
-                    .as_str()
-                    .or_else(|| r["at"].as_str())
-                    .unwrap_or(""),
-            );
-            let label = gtk::Label::new(None);
-            label.set_widget_name("message");
-            let likes = glib::markup_escape_text(r["likes"].as_str().unwrap_or_default());
-            let mut meta = String::new();
-            if !likes.is_empty() {
-                meta.push_str(&format!("\n<small>♥ {likes}</small>"));
-            }
-            if let Some(token) = r["replyToken"].as_str().filter(|t| !t.is_empty()) {
-                let replies = glib::markup_escape_text(r["replies"].as_str().unwrap_or_default());
-                if meta.is_empty() {
-                    meta.push('\n')
-                }
-                meta.push_str(&format!(
-                    "  <a href=\"replies\"><small>{replies} Replies ▾</small></a>"
-                ));
-                let token = token.to_owned();
-                let ctx = data["ctx"].clone();
-                let weak = Rc::downgrade(self);
-                label.connect_activate_link(move |_, _| {
-                    if let Some(a) = weak.upgrade() {
-                        a.show_replies(ctx.clone(), token.clone())
-                    }
-                    glib::Propagation::Stop
-                });
-            }
-            label.set_markup(&format!(
-                "<b>{user}</b>  <small>{time}</small>\n{body}{meta}"
-            ));
-            label.set_line_wrap(true);
-            label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
-            label.set_max_width_chars(32);
-            label.set_selectable(true);
-            label.set_xalign(0.);
-            list.pack_start(&label, false, false, 2);
+            list.pack_start(&self.comment_row(r, &data["ctx"]), false, false, 2);
+        }
+        let filter = gtk::Entry::new();
+        if let Some(next) = data["nextToken"].as_str().filter(|t| !t.is_empty()) {
+            self.more_comments(&list, &filter, data["ctx"].clone(), next.to_owned())
         }
         sc.add(&list);
         outer.pack_start(&sc, true, true, 0);
         let footer = gtk::Box::new(Horizontal, 4);
-        let filter = gtk::Entry::new();
         filter.set_placeholder_text(Some("Filter comments"));
         filter.connect_changed(move |e| {
             let q = e.text().to_lowercase();

@@ -91,7 +91,7 @@ impl Face<'_> {
     fn clock(&self, seconds: u64, left: bool) {
         let m = (seconds / 60).min(99);
         let s = seconds % 60;
-        let active = self.1.state() != State::Null;
+        let active = self.1.shows_time();
         for (x, d) in [(46, m / 10), (58, m % 10), (73, s / 10), (85, s % 10)] {
             let bits = [0x3f, 6, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 7, 0x7f, 0x6f][d as usize];
             for (j, (dx, y, w, h)) in [
@@ -169,7 +169,7 @@ pub fn player(p: &Player, c: &Context) {
     let f = Face(c, p);
     f.bar("SORANIX", 275, 116, true);
     f.inset(9, 22, 96, 42, 0x05050b);
-    let (pos, len) = p.time();
+    let (pos, len) = p.shown_time();
     let left = p.remaining && len > 1;
     f.clock(
         if left { len.saturating_sub(pos) } else { pos } / 1_000_000_000,
@@ -227,7 +227,7 @@ pub fn player(p: &Player, c: &Context) {
     f.toggle(221, 60, 21, 10, "EQ", p.eq_visible);
     f.toggle(244, 60, 21, 10, "PL", p.list_visible);
     f.inset(17, 73, 249, 11, 0x151623);
-    let tx = 19 + (218. * (pos as f64 / len as f64).min(1.)) as i32;
+    let tx = 19 + (218. * super::skin::played(pos, len)) as i32;
     f.key(tx, 75, 28, 7);
     for j in [11, 13, 15] {
         f.fill(tx + j, 76, 1, 5, 0x575871)
@@ -239,6 +239,9 @@ pub fn player(p: &Player, c: &Context) {
     }
     f.toggle(166, 92, 42, 12, "SHUFFLE", p.queue.shuffle);
     f.toggle(212, 92, 25, 12, "", p.queue.repeat);
+    if p.queue.one {
+        f.label(231, 95, "1", INK)
+    }
     f.color(INK);
     c.set_line_width(1.);
     c.arc(224., 98., 3., -1., 4.35);
@@ -315,7 +318,7 @@ pub fn playlist(p: &Player, c: &Context, w: i32, footer: i32) {
             f.label(x + 11 - s.len() as i32 * 2, footer + 16, s, INK);
         }
     }
-    let seconds = p.queue.tracks.iter().map(|t| t.dur / 1000).sum::<u64>();
+    let seconds = p.list().tracks.iter().map(|t| t.dur / 1000).sum::<u64>();
     let now = p.time().0 / 1_000_000_000;
     for (x, y, width, s) in [
         (

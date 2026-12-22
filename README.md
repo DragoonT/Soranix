@@ -1,5 +1,17 @@
 # Soranix (Rust Native)
 
+> **Test branch.** This is the Rust version of Soranix, based on [Alanquintana0/SonarixRust](https://github.com/Alanquintana0/SonarixRust), made faster and brought closer to the Electron version (state of 1.0.349). Its history is separate from `main`.
+>
+> **New here:** Jellyfin, Favorites and Recent across services, local albums and artists, My Lists, playlist import (CSV), an artist window, a queue window, media keys and taskbar buttons, and many fixes. The full list is in [whats-new.txt](crates/soranix-native/assets/whats-new.txt).
+>
+> **Not there yet:** MilkDrop, downloads from Spotify, YouTube and SoundCloud, YouTube Music sign-in, SoundCloud's sign-in page, Yandex Music, and what else 1.0.350 added.
+>
+> **Not tested yet:** real accounts of any service, Linux and macOS.
+>
+> **To try it on Windows:** follow [Portable folder on Windows](#portable-folder-on-windows). Building needs MSYS2 and Rust; the finished folder then runs on other PCs without them.
+>
+> **Good to know:** YouTube sometimes asks for a robot check and refuses a song. Soranix says so; it usually works again after a few minutes. Spotify Free plays through YouTube Music, so it is affected too.
+
 **A classic-style native desktop music player written in Rust for Spotify (Premium or Free), YouTube Music, SoundCloud, Pandora (USA), live internet radio, TuneIn stations and podcasts, your own Plex or Navidrome server, and your own local music files — for Linux, Windows, and macOS.**
 
 Built with **Rust, GTK 3, Cairo, GStreamer, and `librespot`** — no Electron, no WebKit, and no JavaScript runtime. Includes six built-in Winamp [skins](crates/soranix-native/assets/skins/CREDITS.txt), dockable multi-window layout, 10-band equalizer, 17 Cairo visualizers, synced lyrics (LRCLIB + local `.lrc`), IRC-style song comments, mixed playlists across every service, Discord Rich Presence, Last.fm scrobbling, and a local HTTP/MCP API.
@@ -113,10 +125,20 @@ chmod +x Soranix-Native_<version>_x86_64.AppImage
        mingw-w64-ucrt-x86_64-gst-plugins-base mingw-w64-ucrt-x86_64-gst-plugins-good \
        mingw-w64-ucrt-x86_64-gst-plugins-bad mingw-w64-ucrt-x86_64-gst-plugins-ugly
    ```
-2. Install Rust with the `x86_64-pc-windows-gnu` target:
+2. Install [Rust](https://rustup.rs/) and its `x86_64-pc-windows-gnu` toolchain:
    ```bash
-   rustup target add x86_64-pc-windows-gnu
+   rustup toolchain install stable-x86_64-pc-windows-gnu
    ```
+
+#### Portable folder on Windows
+
+With the packages and the toolchain above installed, run this in the UCRT64 shell or Git Bash:
+
+```bash
+OUT=/c/Soranix-Rust ./scripts/portable-windows.sh
+```
+
+It builds Soranix and puts it in `C:\Soranix-Rust` with everything it needs. Start it with `Start Soranix.cmd`. The folder can be copied to another PC; its settings stay inside it.
 
 #### macOS (Apple Silicon & Intel via Homebrew)
 

@@ -62,6 +62,8 @@ pub struct Visual {
     phase: f64,
     stars: Vec<[f64; 3]>,
     particles: Vec<[f64; 6]>,
+    /// The skin's own analyser colours, for "Classic bars".
+    pub skin: Option<skin::VisColors>,
 }
 impl Visual {
     fn step(&mut self, bins: &[f32; 36], n: usize, fall: f64) {
@@ -148,6 +150,10 @@ impl Visual {
                     0 => 0x050302,
                     1 => 0x121212,
                     3 => 0x020a04,
+                    6 if self.skin.is_some() => {
+                        let [r, g, b] = self.skin.unwrap()[0].map(u32::from);
+                        r << 16 | g << 8 | b
+                    }
                     _ => 0x04040a,
                 },
             );
@@ -280,9 +286,17 @@ impl Visual {
                             c.arc(11. + 12. * i as f64, 224. - 12. * j as f64, 4.32, 0., TAU);
                             c.fill()?;
                         } else if lit || peak {
+                            let own = |i: usize| {
+                                let v = self.skin.as_ref()?.get(i)?;
+                                Some((v[0] as u32) << 16 | (v[1] as u32) << 8 | v[2] as u32)
+                            };
+                            let row = ((1. - f) * 16.) as usize;
+                            let own = own(if peak { 23 } else { 2 + row.min(15) });
                             color(
                                 c,
-                                if peak {
+                                if let Some(own) = own {
+                                    own
+                                } else if peak {
                                     0xffffff
                                 } else if f > 0.8 {
                                     0xe02000
@@ -431,6 +445,39 @@ impl Visual {
     }
 }
 impl App {
+    /// Show the next picture of the analyser and the visualizer.
+    pub(super) fn draw_bars(&self) {
+        if self.views[0].is_mapped() {
+            self.views[0].queue_draw()
+        }
+        let v = &self.views[5];
+        if v.is_mapped() {
+            // Only what moves: not the frame around it.
+            let (w, h) = (v.width_request(), v.height_request());
+            v.queue_draw_area(12, 36, w - 24, h - 76)
+        }
+    }
+    /// Paused: the bars sink to the ground instead of standing still.
+    pub(super) fn sink_bars(self: &Rc<Self>) {
+        let a = Rc::downgrade(self);
+        let mut left = 90;
+        glib::timeout_add_local(audio::FRAME, move || {
+            let Some(a) = a.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            {
+                let mut p = a.p.borrow_mut();
+                if p.state() != State::Paused || left == 0 {
+                    return glib::ControlFlow::Break;
+                }
+                p.meter.update(&[-100.; 256]);
+                p.spectrum.fill(0.);
+            }
+            left -= 1;
+            a.draw_bars();
+            glib::ControlFlow::Continue
+        });
+    }
     pub fn set_visual(&self, k: usize) {
         self.visual.set(k % NAMES.len());
         self.fx.replace(Default::default());
@@ -451,6 +498,7 @@ impl App {
         }
         let k = self.visual.get();
         let mut fx = self.fx.borrow_mut();
+        fx.skin = p.art.vis.filter(|_| !p.classic);
         let wave = p.a.wave.lock().unwrap().clone();
         if fx
             .render(k, &p.spectrum, &wave, p.state() == State::Playing)
@@ -458,6 +506,8 @@ impl App {
         {
             return;
         }
+        let bold = gtk::cairo::FontWeight::Bold;
+        c.select_font_face("Arial", gtk::cairo::FontSlant::Normal, bold);
         let _ = c.save();
         c.translate(12., 36.);
         c.scale((w - 24) as f64 / W, (h - 76) as f64 / H);
@@ -490,7 +540,12 @@ impl App {
                 overlay(&feed[(p.time().0 / 8000000000) as usize % feed.len()], 55.)
             }
         }
-        color(c, 0xababc9);
+        if p.classic {
+            color(c, 0xababc9)
+        } else {
+            let [r, g, b] = skin::palette(&p.art).label.map(u32::from);
+            color(c, r << 16 | g << 8 | b)
+        }
         c.set_font_size(13.);
         let label = NAMES[k].to_uppercase();
         let width = c.text_extents(&label).map(|e| e.width()).unwrap_or(102.);

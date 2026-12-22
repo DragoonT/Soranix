@@ -86,10 +86,7 @@ async fn test_rest_api_security_and_routes() {
         .await
         .unwrap();
     assert_eq!(r_q.status().as_u16(), 401);
-    assert_eq!(
-        r_q.headers().get("www-authenticate").unwrap(),
-        "Bearer"
-    );
+    assert_eq!(r_q.headers().get("www-authenticate").unwrap(), "Bearer");
 
     // Origin header rejected (403)
     let r_orig = client
@@ -100,7 +97,10 @@ async fn test_rest_api_security_and_routes() {
         .await
         .unwrap();
     assert_eq!(r_orig.status().as_u16(), 403);
-    assert!(r_orig.headers().get("access-control-allow-origin").is_none());
+    assert!(r_orig
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
 
     // Valid Host localhost:<port> + Bearer token succeeds
     let r_ok = client
@@ -247,7 +247,10 @@ async fn test_mcp_modern_and_legacy_protocol() {
 
     // Unsupported version -> 400 -32022
     let mut bad_ver = HeaderMap::new();
-    bad_ver.insert("mcp-protocol-version", HeaderValue::from_static("1999-01-01"));
+    bad_ver.insert(
+        "mcp-protocol-version",
+        HeaderValue::from_static("1999-01-01"),
+    );
     let r_bv = mcp::answer(
         json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
         &bad_ver,
@@ -264,7 +267,10 @@ async fn test_mcp_modern_and_legacy_protocol() {
         base64::engine::general_purpose::STANDARD.encode("set_volume")
     );
     let mut mod_hdr = HeaderMap::new();
-    mod_hdr.insert("mcp-protocol-version", HeaderValue::from_static("2026-07-28"));
+    mod_hdr.insert(
+        "mcp-protocol-version",
+        HeaderValue::from_static("2026-07-28"),
+    );
     mod_hdr.insert("mcp-method", HeaderValue::from_static("tools/call"));
     mod_hdr.insert("mcp-name", HeaderValue::from_str(&b64_name).unwrap());
 
@@ -313,4 +319,86 @@ async fn test_mcp_modern_and_legacy_protocol() {
         assert!(!mcp::setup(c, "http://127.0.0.1:8889/mcp", "abc").is_empty());
     }
     assert!(mcp::setup("__proto__", "http://127.0.0.1:8889/mcp", "abc").is_empty());
+}
+
+#[tokio::test]
+async fn seek_shuffle_repeat_and_cover_reach_the_player() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::<(String, Option<Value>)>::new()));
+    let seen = Arc::clone(&asked);
+    let asker: Arc<dyn McpAsker> = Arc::new(MockAsker {
+        handler: Arc::new(move |cmd, value| {
+            let answer = match cmd {
+                "cover" if seen.lock().unwrap().is_empty() => json!({}),
+                "cover" => json!({ "cover": "iVBORw0KGgo=" }),
+                _ => json!({}),
+            };
+            seen.lock().unwrap().push((cmd.to_string(), value));
+            answer
+        }),
+    });
+    let mgr = LocalApiManager::new(
+        dir.path().to_path_buf(),
+        "1.0.349",
+        0,
+        asker,
+        Arc::new(|_| {}),
+    );
+    let base = mgr.handle("on").await.unwrap().url;
+    let token = mgr.token();
+    let client = reqwest::Client::new();
+    let get = |name: &str| {
+        client
+            .get(format!("{base}/{name}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+    };
+    let post = |name: &str, body: Value| {
+        client
+            .post(format!("{base}/{name}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&body)
+            .send()
+    };
+    assert_eq!(get("cover").await.unwrap().status().as_u16(), 404);
+    let picture = get("cover").await.unwrap();
+    assert_eq!(picture.headers()["content-type"], "image/png");
+    assert_eq!(picture.bytes().await.unwrap().len(), 8);
+    asked.lock().unwrap().clear();
+    for (name, body, error) in [
+        (
+            "seek",
+            json!({ "position_ms": -1 }),
+            "position_ms_must_be_non_negative",
+        ),
+        (
+            "shuffle",
+            json!({ "shuffle": 1 }),
+            "shuffle_must_be_boolean",
+        ),
+        (
+            "repeat",
+            json!({ "repeat": "on" }),
+            "repeat_must_be_off_all_or_one",
+        ),
+        ("volume", json!({}), "volume_must_be_0_to_100"),
+    ] {
+        let r = post(name, body).await.unwrap();
+        assert_eq!(r.status().as_u16(), 400);
+        assert_eq!(r.json::<Value>().await.unwrap()["error"], error);
+    }
+    assert!(asked.lock().unwrap().is_empty());
+    for (name, field, value) in [
+        ("seek", "position_ms", json!(61500)),
+        ("shuffle", "shuffle", json!(true)),
+        ("repeat", "repeat", json!("one")),
+    ] {
+        let r = post(name, json!({ field: value })).await.unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        assert_eq!(
+            asked.lock().unwrap().pop(),
+            Some((name.to_string(), Some(value)))
+        );
+    }
+    assert_eq!(get("seek").await.unwrap().status().as_u16(), 405);
 }

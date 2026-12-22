@@ -181,7 +181,10 @@ impl RadioClient {
         let store = RadioStore {
             favorites: favs.to_vec(),
         };
-        write_private_file(&self.file_path, serde_json::to_string_pretty(&store)?.as_bytes())
+        write_private_file(
+            &self.file_path,
+            serde_json::to_string_pretty(&store)?.as_bytes(),
+        )
     }
 
     fn fav_ids(&self) -> std::collections::HashSet<String> {
@@ -248,8 +251,10 @@ impl RadioClient {
         }
         let stream_url = st
             .get("url_resolved")
-            .or_else(|| st.get("url"))
             .and_then(Value::as_str)
+            // Radio Browser leaves this empty for stations it could not check lately.
+            .filter(|s| !s.is_empty())
+            .or_else(|| st.get("url").and_then(Value::as_str))
             .unwrap_or("");
         if !stream_url.starts_with("http://") && !stream_url.starts_with("https://") {
             return None;
@@ -370,8 +375,16 @@ impl RadioClient {
             .map(|(c, _)| c.clone())
     }
 
-    pub async fn find_page(&self, q: &str, filter: &str, next: Option<&str>) -> CoreResult<PageResult> {
+    pub async fn find_page(
+        &self,
+        q: &str,
+        filter: &str,
+        next: Option<&str>,
+    ) -> CoreResult<PageResult> {
         let off: usize = next.and_then(|s| s.parse().ok()).unwrap_or(0);
+        if filter == "url" || station_uuid(q).is_some_and(|id| id.len() == q.trim().len()) {
+            return self.find_by_address(q.trim()).await;
+        }
         let (param, val) = match filter {
             "tag" => ("tag", q.trim().to_string()),
             "country" => {
@@ -406,6 +419,42 @@ impl RadioClient {
                 None
             },
         })
+    }
+
+    /// A station by its Radio Browser link or id, or by the address of its stream. An address the
+    /// directory doesn't know plays as it is.
+    async fn find_by_address(&self, q: &str) -> CoreResult<PageResult> {
+        let is_web = q.to_ascii_lowercase().starts_with("http");
+        let path = match station_uuid(q) {
+            Some(id) => format!("/json/stations/byuuid?uuids={}", urlencoding::encode(&id)),
+            None if is_web => format!("/json/stations/byurl?url={}", urlencoding::encode(q)),
+            None => {
+                return Ok(PageResult {
+                    items: vec![],
+                    next: None,
+                })
+            }
+        };
+        let list = self.api(&path).await;
+        if station_uuid(q).is_some() {
+            list.as_ref()
+                .map_err(|e| CoreError::upstream(e.to_string()))?;
+        }
+        let favs = self.fav_ids();
+        let list = list.unwrap_or_default();
+        let mut items: Vec<Value> = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|st| self.map_station(st, &favs))
+            .map(|t| json!(t))
+            .collect();
+        if items.is_empty() && station_uuid(q).is_none() {
+            let mut t = address_station(q);
+            t.starred = Some(favs.contains(&t.video_id));
+            items.push(json!(t))
+        }
+        Ok(PageResult { items, next: None })
     }
 
     fn shelf_path(kind: &str, limit: usize, off: usize) -> Option<String> {
@@ -483,7 +532,10 @@ impl RadioClient {
             return Some((c.raw, c.track));
         }
         let val = self
-            .api(&format!("/json/stations/byuuid?uuids={}", urlencoding::encode(id)))
+            .api(&format!(
+                "/json/stations/byuuid?uuids={}",
+                urlencoding::encode(id)
+            ))
             .await
             .ok()?;
         let st = val.as_array()?.first()?.clone();
@@ -496,6 +548,12 @@ impl RadioClient {
         let mut favs = self.load_favs();
         for id in ids {
             if favs.iter().any(|f| f.video_id == *id) {
+                continue;
+            }
+            if let Some(address) = id.strip_prefix("url:") {
+                let mut tr = address_station(address);
+                tr.starred = Some(true);
+                favs.insert(0, tr);
                 continue;
             }
             if let Some((_, mut tr)) = self.fetch_station_by_uuid(id).await {
@@ -517,6 +575,14 @@ impl RadioClient {
 
     pub async fn stream(&self, id: &str) -> CoreResult<StreamInfo> {
         (self.on_stream)();
+        if let Some(address) = id.strip_prefix("url:") {
+            let lower = address.to_ascii_lowercase();
+            if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                return Err(CoreError::not_found("Could not resolve radio stream URL."));
+            }
+            let track = address_station(address);
+            return Ok(self.opened(id, address, false, track));
+        }
         let click = self
             .api(&format!("/json/url/{}", urlencoding::encode(id)))
             .await
@@ -532,8 +598,10 @@ impl RadioClient {
             .unwrap_or("");
         let fallback_url = st
             .get("url_resolved")
-            .or_else(|| st.get("url"))
             .and_then(Value::as_str)
+            // Radio Browser leaves this empty for stations it could not check lately.
+            .filter(|s| !s.is_empty())
+            .or_else(|| st.get("url").and_then(Value::as_str))
             .unwrap_or("");
         let raw_url = if !click_url.is_empty() {
             click_url
@@ -543,11 +611,16 @@ impl RadioClient {
         if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
             return Err(CoreError::not_found("Could not resolve radio stream URL."));
         }
-        let hls = Regex::new(r"(?i)\.m3u8(\?|$)")
-            .unwrap()
-            .is_match(raw_url)
-            || st.get("hls").and_then(Value::as_i64) == Some(1);
+        let hls = st.get("hls").and_then(Value::as_i64) == Some(1);
+        Ok(self.opened(id, raw_url, hls, track))
+    }
 
+    /// Notes what plays (for the song on air), and gives the address to play.
+    fn opened(&self, id: &str, address: &str, hls: bool, track: Track) -> StreamInfo {
+        let hls = hls
+            || Regex::new(r"(?i)\.m3u8(\?|$)")
+                .unwrap()
+                .is_match(address);
         {
             let mut g = self.streams.lock().unwrap();
             if !g.0.contains_key(id) {
@@ -561,25 +634,23 @@ impl RadioClient {
             g.0.insert(
                 id.to_string(),
                 StreamEntry {
-                    url: raw_url.to_string(),
+                    url: address.to_string(),
                     hls,
                     name: track.title.clone(),
                 },
             );
         }
-
-        let final_url = match &self.proxy {
-            Some((reg, port)) if !hls && *port > 0 => reg.proxied_url(*port, raw_url),
-            _ => raw_url.to_string(),
+        let url = match &self.proxy {
+            Some((reg, port)) if !hls && *port > 0 => reg.proxied_url(*port, address),
+            _ => address.to_string(),
         };
-
-        Ok(StreamInfo {
-            url: final_url,
+        StreamInfo {
+            url,
             hls,
             kbps: None,
             mime: None,
             track,
-        })
+        }
     }
 
     pub async fn now_playing(&self, id: &str) -> Option<NowPlayingInfo> {
@@ -659,6 +730,46 @@ impl RadioClient {
     }
 }
 
+/// The id of a station in a link or a text, if there is one.
+fn station_uuid(q: &str) -> Option<String> {
+    let hex = "[0-9a-f]";
+    let re = Regex::new(&format!(
+        r"(?i)\b({hex}{{8}}-{hex}{{4}}-{hex}{{4}}-{hex}{{4}}-{hex}{{12}})\b"
+    ))
+    .unwrap();
+    Some(re.captures(q)?[1].to_ascii_lowercase())
+}
+/// A stream that Radio Browser has no entry for.
+fn address_station(address: &str) -> Track {
+    let title = url::Url::parse(address)
+        .ok()
+        .and_then(|u| {
+            let host = u.host_str()?.to_owned();
+            let tail = u.path_segments()?.rfind(|s| !s.is_empty());
+            Some(match tail.filter(|t| t.chars().count() <= 40) {
+                Some(t) => format!("{host}/{t}"),
+                None => host,
+            })
+        })
+        .unwrap_or_else(|| "Custom Stream".into());
+    let mut t = Track::new(format!("url:{address}"), title);
+    t.artists = vec!["Stream URL".into()];
+    t.album = address.into();
+    t.link = Some(address.into());
+    t
+}
+#[test]
+fn stations_by_link_and_address() {
+    let id = "960e57c5-0601-11e8-ae97-52543be04c81";
+    let link = format!("https://www.radio-browser.info/history/{}", id.to_uppercase());
+    assert_eq!(station_uuid(&link).as_deref(), Some(id));
+    assert_eq!(station_uuid("radio 1960"), None);
+    let t = address_station("http://ice.example.org:8000/live/jazz.mp3?x=1");
+    assert_eq!(t.title, "ice.example.org/jazz.mp3");
+    assert_eq!(t.video_id, "url:http://ice.example.org:8000/live/jazz.mp3?x=1");
+    assert_eq!(address_station("nonsense").title, "Custom Stream");
+}
+
 fn normalize_country(s: &str) -> String {
     let nfd: String = s
         .trim()
@@ -666,5 +777,9 @@ fn normalize_country(s: &str) -> String {
         .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
         .collect();
     let lower = nfd.to_ascii_lowercase();
-    lower.strip_prefix("the ").unwrap_or(&lower).trim().to_string()
+    lower
+        .strip_prefix("the ")
+        .unwrap_or(&lower)
+        .trim()
+        .to_string()
 }

@@ -102,6 +102,13 @@ struct RawMeta {
 }
 
 pub fn read_tags(file_path: &Path, want_cover: bool) -> std::io::Result<AudioTags> {
+    read(file_path, want_cover, true)
+}
+/// Only what the file itself says: no look for a cover or lyrics next to it. For long lists.
+pub fn read_own_tags(file_path: &Path) -> std::io::Result<AudioTags> {
+    read(file_path, false, false)
+}
+fn read(file_path: &Path, want_cover: bool, around: bool) -> std::io::Result<AudioTags> {
     let st = fs::metadata(file_path)?;
     let size = st.len();
     let mtime_ms = st
@@ -137,8 +144,9 @@ pub fn read_tags(file_path: &Path, want_cover: bool) -> std::io::Result<AudioTag
     }
 
     if meta.title.is_empty() {
-        let dash_re = Regex::new(r"^(.+?)\s+-\s+(.+)$").unwrap();
-        if let Some(caps) = dash_re.captures(&base) {
+        static DASH: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let dash = DASH.get_or_init(|| Regex::new(r"^(.+?)\s+-\s+(.+)$").unwrap());
+        if let Some(caps) = dash.captures(&base) {
             if meta.artist.is_empty() {
                 meta.artist = caps[1].trim().to_string();
             }
@@ -148,8 +156,9 @@ pub fn read_tags(file_path: &Path, want_cover: bool) -> std::io::Result<AudioTag
         }
     }
 
-    let folder_cover = find_folder_cover(dir).unwrap_or_default();
-    let has_lrc = dir.join(format!("{base}.lrc")).is_file();
+    let folder_cover = Some(dir).filter(|_| around).and_then(find_folder_cover);
+    let folder_cover = folder_cover.unwrap_or_default();
+    let has_lrc = around && dir.join(format!("{base}.lrc")).is_file();
 
     Ok(AudioTags {
         title: meta.title,

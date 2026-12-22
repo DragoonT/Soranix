@@ -28,17 +28,23 @@ pub const MAX_BODY: usize = 4096;
 pub const MCP_MAX_BODY: usize = 65536;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ApiConfig {
     pub on: bool,
+    /// Other devices on the home network may ask too (they need the token as well).
+    pub lan: bool,
     pub token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiStateView {
     pub on: bool,
+    pub lan: bool,
     pub running: bool,
     pub error: String,
     pub url: String,
+    /// The address for other devices on the network.
+    pub lan_url: String,
     pub mcp: String,
 }
 
@@ -101,6 +107,7 @@ pub type ClipboardCopyFn = Arc<dyn Fn(&str) + Send + Sync>;
 
 struct ServerRuntime {
     shutdown: Option<oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<()>>,
     port: u16,
     error: String,
 }
@@ -133,6 +140,7 @@ impl LocalApiManager {
             cfg: StdMutex::new(cfg),
             runtime: StdMutex::new(ServerRuntime {
                 shutdown: None,
+                task: None,
                 port: desired_port,
                 error: String::new(),
             }),
@@ -152,9 +160,11 @@ impl LocalApiManager {
         let port = rt.port;
         ApiStateView {
             on: cfg.on,
+            lan: cfg.lan,
             running: rt.shutdown.is_some(),
             error: rt.error.clone(),
             url: format!("http://127.0.0.1:{port}/api/v1"),
+            lan_url: format!("http://{}:{port}/api/v1", lan_ip()),
             mcp: format!("http://127.0.0.1:{port}/mcp"),
         }
     }
@@ -186,6 +196,28 @@ impl LocalApiManager {
                     save_api_config(&self.cfg_path, &cfg)?;
                 }
                 self.stop_server();
+            }
+            "lan-on" | "lan-off" => {
+                let on = {
+                    let mut cfg = self.cfg.lock().unwrap();
+                    cfg.lan = fn_name == "lan-on";
+                    save_api_config(&self.cfg_path, &cfg)?;
+                    cfg.on
+                };
+                // It listens in another place now.
+                self.stop_server();
+                let old = self.runtime.lock().unwrap().task.take();
+                if let Some(mut old) = old {
+                    if tokio::time::timeout(Duration::from_secs(1), &mut old)
+                        .await
+                        .is_err()
+                    {
+                        old.abort();
+                    }
+                }
+                if on {
+                    self.start_server().await;
+                }
             }
             "new-token" => {
                 let mut cfg = self.cfg.lock().unwrap();
@@ -224,10 +256,17 @@ impl LocalApiManager {
         if self.runtime.lock().unwrap().shutdown.is_some() {
             return;
         }
-        let bind_addr = SocketAddr::from(([127, 0, 0, 1], self.desired_port));
+        let lan = self.cfg.lock().unwrap().lan;
+        let bind_addr = SocketAddr::from((
+            if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] },
+            self.desired_port,
+        ));
         match TcpListener::bind(bind_addr).await {
             Ok(listener) => {
-                let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(self.desired_port);
+                let actual_port = listener
+                    .local_addr()
+                    .map(|a| a.port())
+                    .unwrap_or(self.desired_port);
                 let (tx, rx) = oneshot::channel::<()>();
                 {
                     let mut rt = self.runtime.lock().unwrap();
@@ -240,13 +279,14 @@ impl LocalApiManager {
                     .route("/mcp", any(handle_mcp))
                     .fallback(any(handle_rest))
                     .with_state(app_state);
-                tokio::spawn(async move {
+                let task = tokio::spawn(async move {
                     let _ = axum::serve(listener, router)
                         .with_graceful_shutdown(async {
                             let _ = rx.await;
                         })
                         .await;
                 });
+                self.runtime.lock().unwrap().task = Some(task);
             }
             Err(e) => {
                 let mut rt = self.runtime.lock().unwrap();
@@ -318,7 +358,47 @@ fn json_response(status: StatusCode, body: Value, extra: Option<(&'static str, &
     (status, headers, body.to_string()).into_response()
 }
 
-fn check_security(headers: &HeaderMap, port: u16, saved_token: &str) -> Option<Response> {
+/// This computer's address on its network. (Nothing is sent: connecting a UDP socket only
+/// asks the system which way it would go.)
+fn lan_ip() -> std::net::IpAddr {
+    std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| {
+            s.connect("192.0.2.1:9")?;
+            s.local_addr()
+        })
+        .map(|a| a.ip())
+        .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into())
+}
+fn computer_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| fs::read_to_string("/etc/hostname"))
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase()
+}
+/// An address inside the home network, so that a web page can't reach the player under a
+/// name of its own.
+fn is_lan_host(host: &str, port: u16) -> bool {
+    let Some((name, given)) = host.trim().rsplit_once(':') else {
+        return false;
+    };
+    if given.parse() != Ok(port) {
+        return false;
+    }
+    let name = name.to_lowercase();
+    if name.ends_with(".local") || (!name.is_empty() && name == computer_name()) {
+        return true;
+    }
+    name.parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_private() || ip.is_loopback() || ip.is_link_local())
+}
+
+fn check_security(
+    headers: &HeaderMap,
+    port: u16,
+    saved_token: &str,
+    lan: bool,
+) -> Option<Response> {
     if headers.contains_key(header::ORIGIN) {
         return Some(json_response(
             StatusCode::FORBIDDEN,
@@ -330,7 +410,10 @@ fn check_security(headers: &HeaderMap, port: u16, saved_token: &str) -> Option<R
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let ok_host = host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}");
+    let ok_host = ["127.0.0.1", "localhost", "[::1]"]
+        .iter()
+        .any(|name| host == format!("{name}:{port}"))
+        || (lan && is_lan_host(host, port));
     if !ok_host {
         return Some(json_response(
             StatusCode::FORBIDDEN,
@@ -345,7 +428,9 @@ fn check_security(headers: &HeaderMap, port: u16, saved_token: &str) -> Option<R
         .unwrap_or("");
     let given = auth
         .split_once(' ')
-        .filter(|(scheme, rest)| scheme.eq_ignore_ascii_case("bearer") && !rest.is_empty() && !rest.contains(' '))
+        .filter(|(scheme, rest)| {
+            scheme.eq_ignore_ascii_case("bearer") && !rest.is_empty() && !rest.contains(' ')
+        })
         .map(|(_, tok)| tok)
         .unwrap_or("");
 
@@ -366,8 +451,7 @@ async fn read_json_body(body: Body, max: usize) -> Result<Value, (StatusCode, &'
     if bytes.is_empty() {
         return Ok(json!({}));
     }
-    serde_json::from_slice::<Value>(&bytes)
-        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid_json"))
+    serde_json::from_slice::<Value>(&bytes).map_err(|_| (StatusCode::BAD_REQUEST, "invalid_json"))
 }
 
 fn map_asker_error(err: &str) -> StatusCode {
@@ -387,7 +471,8 @@ async fn handle_mcp(
 ) -> Response {
     let port = mgr.runtime.lock().unwrap().port;
     let token = mgr.token();
-    if let Some(resp) = check_security(&headers, port, &token) {
+    let lan = mgr.cfg.lock().unwrap().lan;
+    if let Some(resp) = check_security(&headers, port, &token, lan) {
         return resp;
     }
     if method != Method::POST {
@@ -432,13 +517,11 @@ async fn handle_mcp(
     }
 }
 
-async fn handle_rest(
-    State(mgr): State<Arc<LocalApiManager>>,
-    req: Request,
-) -> Response {
+async fn handle_rest(State(mgr): State<Arc<LocalApiManager>>, req: Request) -> Response {
     let port = mgr.runtime.lock().unwrap().port;
     let token = mgr.token();
-    if let Some(resp) = check_security(req.headers(), port, &token) {
+    let lan = mgr.cfg.lock().unwrap().lan;
+    if let Some(resp) = check_security(req.headers(), port, &token, lan) {
         return resp;
     }
 
@@ -486,37 +569,101 @@ async fn handle_rest(
         return json_response(StatusCode::OK, json!({ "ok": true }), None);
     }
 
-    if cmd == "volume" {
-        if method != Method::POST {
+    if cmd == "cover" {
+        if method != Method::GET {
             return json_response(
                 StatusCode::METHOD_NOT_ALLOWED,
                 json!({ "error": "method_not_allowed" }),
-                Some(("Allow", "POST")),
+                Some(("Allow", "GET")),
             );
         }
-        let parsed = match read_json_body(req.into_body(), MAX_BODY).await {
-            Ok(v) => v,
-            Err((status, msg)) => {
-                return json_response(status, json!({ "error": msg }), None);
-            }
-        };
-        let Some(vol) = parsed
-            .get("volume")
-            .and_then(Value::as_f64)
-            .filter(|&v| v.is_finite() && (0.0..=100.0).contains(&v))
-        else {
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": "volume_must_be_0_to_100" }),
-                None,
-            );
-        };
-        let ans = mgr.asker.ask("volume", Some(json!(vol))).await;
-        if let Some(err) = ans.get("error").and_then(Value::as_str) {
-            return json_response(map_asker_error(err), json!({ "error": err }), None);
-        }
-        return json_response(StatusCode::OK, json!({ "ok": true }), None);
+        return cover(mgr.asker.ask("cover", None).await);
     }
 
-    json_response(StatusCode::NOT_FOUND, json!({ "error": "not_found" }), None)
+    // The commands with a value: its name in the request, and what it has to be.
+    let (field, wrong) = match cmd {
+        "volume" => ("volume", "volume_must_be_0_to_100"),
+        "seek" => ("position_ms", "position_ms_must_be_non_negative"),
+        "shuffle" => ("shuffle", "shuffle_must_be_boolean"),
+        "repeat" => ("repeat", "repeat_must_be_off_all_or_one"),
+        _ => {
+            return json_response(StatusCode::NOT_FOUND, json!({ "error": "not_found" }), None);
+        }
+    };
+    if method != Method::POST {
+        return json_response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            json!({ "error": "method_not_allowed" }),
+            Some(("Allow", "POST")),
+        );
+    }
+    let parsed = match read_json_body(req.into_body(), MAX_BODY).await {
+        Ok(v) => v,
+        Err((status, msg)) => return json_response(status, json!({ "error": msg }), None),
+    };
+    let value = &parsed[field];
+    let good = match cmd {
+        "volume" => value.as_f64().is_some_and(|v| (0.0..=100.0).contains(&v)),
+        "seek" => value.as_f64().is_some_and(|v| v.is_finite() && v >= 0.),
+        "shuffle" => value.is_boolean(),
+        _ => matches!(value.as_str(), Some("off" | "all" | "one")),
+    };
+    if !good {
+        return json_response(StatusCode::BAD_REQUEST, json!({ "error": wrong }), None);
+    }
+    let ans = mgr.asker.ask(cmd, Some(value.clone())).await;
+    if let Some(err) = ans.get("error").and_then(Value::as_str) {
+        return json_response(map_asker_error(err), json!({ "error": err }), None);
+    }
+    json_response(StatusCode::OK, json!({ "ok": true }), None)
+}
+
+/// The current song's picture, as the player answered it: `{"cover": <base64>}`.
+fn cover(answer: Value) -> Response {
+    if let Some(err) = answer["error"].as_str() {
+        return json_response(map_asker_error(err), json!({ "error": err }), None);
+    }
+    use base64::Engine;
+    let picture = answer["cover"]
+        .as_str()
+        .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+        .unwrap_or_default();
+    let kind = match picture.as_slice() {
+        [0xff, 0xd8, ..] => "image/jpeg",
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [b'G', b'I', b'F', ..] => "image/gif",
+        [b'B', b'M', ..] => "image/bmp",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ => return json_response(StatusCode::NOT_FOUND, json!({ "error": "no_cover" }), None),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        picture,
+    )
+        .into_response()
+}
+
+#[test]
+fn only_home_addresses_pass_on_the_network() {
+    for good in [
+        "192.168.1.20:8889",
+        "10.0.0.2:8889",
+        "172.20.1.1:8889",
+        "music.local:8889",
+    ] {
+        assert!(is_lan_host(good, 8889), "{good}");
+    }
+    for bad in [
+        "192.168.1.20:80",
+        "192.168.1.20",
+        "172.32.0.1:8889",
+        "8.8.8.8:8889",
+        "example.com:8889",
+        ":8889",
+    ] {
+        assert!(!is_lan_host(bad, 8889), "{bad}");
+    }
 }

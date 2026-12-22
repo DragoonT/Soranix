@@ -137,9 +137,17 @@ async fn lookup(client: &reqwest::Client, source: Catalog, t: &Track) -> Option<
             )
         }
     };
+    let request = request.timeout(Duration::from_secs(5));
     let data = catalog::request(request).await.ok()?;
     let url = select(source, data[field].as_array()?, t)?;
-    let mut response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    let mut response = client
+        .get(url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
@@ -167,11 +175,7 @@ impl App {
         let weak = Rc::downgrade(self);
         self.services.task(
             async move {
-                let client = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(Duration::from_secs(5))
-                    .build()
-                    .ok()?;
+                let client = catalog::client().ok()?;
                 for source in [Catalog::Deezer, Catalog::Apple] {
                     if let Some(bytes) = lookup(&client, source, &t).await {
                         return Some(bytes);
@@ -182,10 +186,7 @@ impl App {
             move |bytes| {
                 if let Some(app) = weak.upgrade() {
                     if app.play_id.get() == id && app.now.picture.borrow().is_none() {
-                        app.now
-                            .picture
-                            .replace(bytes.and_then(|b| skin::decode(&b, 2048)));
-                        app.cover.queue_draw();
+                        app.set_cover(bytes);
                     }
                 }
             },

@@ -10,12 +10,12 @@ pub const SP: usize = 8;
 const REDIRECT: &str = "http://127.0.0.1:8888/";
 const LIBRESPOT_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const LIBRESPOT_REDIRECT: &str = "http://127.0.0.1:8888/login";
-const SP_SCOPES: &str = "streaming user-library-read user-read-recently-played user-top-read playlist-read-private playlist-read-collaborative user-follow-read user-read-private playlist-modify-private user-read-playback-state user-modify-playback-state user-read-currently-playing";
-const SP_LIBRESPOT_SCOPES: &str = "streaming user-library-read user-read-recently-played user-top-read playlist-read-private playlist-read-collaborative user-follow-read user-read-private playlist-modify-private user-read-playback-state user-modify-playback-state user-read-currently-playing";
+const SP_SCOPES: &str = "streaming user-library-read user-read-recently-played user-top-read playlist-read-private playlist-read-collaborative user-follow-read user-read-private playlist-modify-private user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-modify-public user-library-modify user-follow-modify";
+const SP_LIBRESPOT_SCOPES: &str = "streaming user-library-read user-read-recently-played user-top-read playlist-read-private playlist-read-collaborative user-follow-read user-read-private playlist-modify-private user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-modify-public user-library-modify user-follow-modify";
 #[cfg(target_os = "windows")]
-const SP_WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+pub(super) const SP_WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 #[cfg(not(target_os = "windows"))]
-const SP_WEB_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+pub(super) const SP_WEB_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 const DEFAULT_SP_WEB_CLIENT_ID: &str = "d8a5ed958d274c2e8ee717e6a4b0971d";
 const SP_SECRETS_URL: &str =
     "https://raw.githubusercontent.com/Thereallo1026/spotify-secrets/main/secrets/secretBytes.json";
@@ -24,15 +24,24 @@ type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Default)]
 pub struct Catalog {
     key: RefCell<String>,
-    spotify: RefCell<Option<Token>>,
+    pub(super) spotify: RefCell<Option<Token>>,
     sp_product: RefCell<Option<String>>,
     sp_connect_device: RefCell<Option<String>>,
     sp_ytm_cache: RefCell<std::collections::HashMap<String, String>>,
     sp_login_cancel: RefCell<Option<Arc<std::sync::atomic::AtomicBool>>>,
     librespot: RefCell<Option<Arc<librespot_player::LibrespotEngine>>>,
-    login: Cell<u64>,
+    pub(super) login: Cell<u64>,
 }
 impl Catalog {
+    /// Read the matches found in earlier runs.
+    pub(super) fn load_matches(&self) {
+        if let Some(m) = std::fs::read(matches_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+        {
+            self.sp_ytm_cache.replace(m);
+        }
+    }
     pub(super) fn ytm_id(&self, spotify_id: &str) -> Option<String> {
         self.sp_ytm_cache.borrow().get(spotify_id).cloned()
     }
@@ -55,16 +64,20 @@ pub(super) enum SpotifyAuth {
     },
 }
 #[derive(Clone)]
-struct Token {
+pub(super) struct Token {
     access: String,
     auth: SpotifyAuth,
     until: std::time::Instant,
 }
+impl Token {
+    /// Signed in the way the web player is, without a Client ID.
+    pub(super) fn is_web(&self) -> bool {
+        matches!(self.auth, SpotifyAuth::WebSession { .. })
+    }
+}
 
 fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut h: [u32; 5] = [
-        0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0,
-    ];
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
     let bit_len = (data.len() as u64).wrapping_mul(8);
     let mut msg = Vec::with_capacity((data.len() + 9 + 63) & !63);
     msg.extend_from_slice(data);
@@ -241,7 +254,7 @@ fn parse_totp_secrets(v: &Value) -> Vec<(u32, Vec<u8>)> {
     out
 }
 
-async fn read_bounded(mut resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+pub(super) async fn read_bounded(mut resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     while let Some(chunk) = resp.chunk().await.ok()? {
         if data.len() + chunk.len() > max {
@@ -344,14 +357,11 @@ fn save_spotify_session(tok: &Token, account_name: Option<&str>) {
         expires_at_unix: now_unix_secs().saturating_add(remaining),
         account_name: account_name.map(String::from).or(existing_name),
     };
-    if let Ok(bytes) = serde_json::to_vec(&saved) {
-        let _ = soranix_core::storage::write_private_file(&spotify_session_path(), &bytes);
-    }
+    vault::save(&spotify_session_path(), &saved);
 }
 
 fn load_spotify_session() -> Option<SavedSpotifySession> {
-    let bytes = std::fs::read(spotify_session_path()).ok()?;
-    let saved: SavedSpotifySession = serde_json::from_slice(&bytes).ok()?;
+    let saved: SavedSpotifySession = vault::load(&spotify_session_path())?;
     let sp_dc = clean_sp_dc(&saved.sp_dc)?;
     Some(SavedSpotifySession { sp_dc, ..saved })
 }
@@ -385,14 +395,11 @@ fn save_spotify_premium_session(tok: &Token, account_name: Option<&str>) {
         refresh_token: refresh.clone(),
         account_name: account_name.map(String::from).or(existing_name),
     };
-    if let Ok(bytes) = serde_json::to_vec(&saved) {
-        let _ = soranix_core::storage::write_private_file(&spotify_premium_session_path(), &bytes);
-    }
+    vault::save(&spotify_premium_session_path(), &saved);
 }
 
 fn load_spotify_premium_session() -> Option<SavedSpotifyPremiumSession> {
-    let bytes = std::fs::read(spotify_premium_session_path()).ok()?;
-    let saved: SavedSpotifyPremiumSession = serde_json::from_slice(&bytes).ok()?;
+    let saved: SavedSpotifyPremiumSession = vault::load(&spotify_premium_session_path())?;
     (!saved.client_id.is_empty() && !saved.refresh_token.is_empty()).then_some(saved)
 }
 
@@ -636,7 +643,7 @@ async fn spotify_web_token(sp_dc: &str) -> Result<Token> {
 
     Err("Could not start Spotify web session. Check your sp_dc cookie or use Spotify Premium (Client ID).")
 }
-fn valid_id(svc: usize, id: &str) -> bool {
+pub(super) fn valid_id(svc: usize, id: &str) -> bool {
     id.len() == if svc == YT { 11 } else { 22 }
         && id
             .bytes()
@@ -710,7 +717,11 @@ fn spotify_cover(images: &Value) -> String {
         .to_owned()
 }
 
-fn decode_sp_track(item: &Value, fallback_album: &str, fallback_cover: &str) -> Option<Track> {
+pub(super) fn decode_sp_track(
+    item: &Value,
+    fallback_album: &str,
+    fallback_cover: &str,
+) -> Option<Track> {
     let mut t = track(SP, item["id"].as_str()?)?;
     t.title = item["name"].as_str()?.into();
     t.artist = item["artists"]
@@ -734,7 +745,7 @@ fn decode_sp_track(item: &Value, fallback_album: &str, fallback_cover: &str) -> 
     Some(t)
 }
 
-fn decode_sp_album(item: &Value) -> Option<Track> {
+pub(super) fn decode_sp_album(item: &Value) -> Option<Track> {
     let id = item["id"].as_str()?;
     let title = item["name"].as_str()?;
     if !valid_id(SP, id) {
@@ -772,7 +783,7 @@ fn decode_sp_album(item: &Value) -> Option<Track> {
     })
 }
 
-fn decode_sp_artist(item: &Value) -> Option<Track> {
+pub(super) fn decode_sp_artist(item: &Value) -> Option<Track> {
     let id = item["id"].as_str()?;
     let title = item["name"].as_str()?;
     if !valid_id(SP, id) {
@@ -838,7 +849,7 @@ fn decode_sp_show(item: &Value) -> Option<Track> {
     })
 }
 
-fn decode_sp_episode(item: &Value, show_name: &str, show_cover: &str) -> Option<Track> {
+pub(super) fn decode_sp_episode(item: &Value, show_name: &str, show_cover: &str) -> Option<Track> {
     let id = item["id"].as_str()?;
     let title = item["name"].as_str()?;
     if !valid_id(SP, id) {
@@ -863,7 +874,7 @@ fn decode_sp_episode(item: &Value, show_name: &str, show_cover: &str) -> Option<
     })
 }
 
-fn decode(svc: usize, data: &Value) -> Vec<Track> {
+pub(super) fn decode(svc: usize, data: &Value) -> Vec<Track> {
     data.pointer("/tracks/items")
         .or_else(|| data.get("items"))
         .and_then(Value::as_array)
@@ -888,10 +899,24 @@ fn decode(svc: usize, data: &Value) -> Vec<Track> {
         .collect()
 }
 
+/// Keep a renewed sign-in for the next start. Spotify replaces the refresh token now and then,
+/// and the old one stops working.
+fn keep_token(t: &Token) {
+    match t.auth {
+        SpotifyAuth::WebSession { .. } => save_spotify_session(t, None),
+        SpotifyAuth::OAuth { .. } => save_spotify_premium_session(t, None),
+    }
+}
+
 async fn ensure_active_token(tok: &Token) -> Result<(Token, Option<Token>)> {
     if std::time::Instant::now() < tok.until {
         return Ok((tok.clone(), None));
     }
+    let next = renew_token(tok).await?;
+    Ok((next.clone(), Some(next)))
+}
+
+async fn renew_token(tok: &Token) -> Result<Token> {
     let next = match &tok.auth {
         SpotifyAuth::OAuth { client_id, refresh } => {
             token(
@@ -907,7 +932,8 @@ async fn ensure_active_token(tok: &Token) -> Result<(Token, Option<Token>)> {
         }
         SpotifyAuth::WebSession { sp_dc, .. } => spotify_web_token(sp_dc).await?,
     };
-    Ok((next.clone(), Some(next)))
+    keep_token(&next);
+    Ok(next)
 }
 
 fn apply_sp_headers(mut req: reqwest::RequestBuilder, tok: &Token) -> reqwest::RequestBuilder {
@@ -923,7 +949,7 @@ fn apply_sp_headers(mut req: reqwest::RequestBuilder, tok: &Token) -> reqwest::R
     req
 }
 
-async fn spotify_get(
+pub(super) async fn spotify_get(
     tok: &Token,
     url: &str,
     query: &[(&str, &str)],
@@ -934,19 +960,23 @@ async fn spotify_get(
             let (val, r2) = pf_res?;
             let final_ref = r2.or(refreshed);
             if let Some(t) = &final_ref {
-                save_spotify_session(t, None);
+                keep_token(t);
             }
             return Ok((val, final_ref));
         }
     }
-    if let Some(t) = &refreshed {
-        if matches!(t.auth, SpotifyAuth::WebSession { .. }) {
-            save_spotify_session(t, None);
-        }
-    }
     let c = client()?;
-    let req = apply_sp_headers(c.get(url).query(query), &active);
-    let val = request(req).await?;
+    let ask = |t: &Token| request(apply_sp_headers(c.get(url).query(query), t));
+    let val = match ask(&active).await {
+        // Refused before its time (signed out elsewhere, or the clock was changed).
+        Err(EXPIRED) if refreshed.is_none() => {
+            let next = renew_token(&active).await?;
+            let val = ask(&next).await?;
+            refreshed = Some(next);
+            val
+        }
+        other => other?,
+    };
     Ok((val, refreshed.take()))
 }
 
@@ -967,8 +997,7 @@ struct PfHashCache {
     loaded_disk: bool,
 }
 
-static PF_HASHES: std::sync::OnceLock<tokio::sync::Mutex<PfHashCache>> =
-    std::sync::OnceLock::new();
+static PF_HASHES: std::sync::OnceLock<tokio::sync::Mutex<PfHashCache>> = std::sync::OnceLock::new();
 
 fn pf_hash_cache() -> &'static tokio::sync::Mutex<PfHashCache> {
     PF_HASHES.get_or_init(|| tokio::sync::Mutex::new(PfHashCache::default()))
@@ -1081,7 +1110,10 @@ fn parse_rspack_chunk_urls(main_js: &str, main_url: &str) -> Vec<(String, String
     let Some(base) = Url::parse(main_url).ok() else {
         return vec![];
     };
-    let Some(u_pos) = main_js.find(".u=e=>\"\"+(({").or_else(|| main_js.find(".u=e=>")) else {
+    let Some(u_pos) = main_js
+        .find(".u=e=>\"\"+(({")
+        .or_else(|| main_js.find(".u=e=>"))
+    else {
         return vec![];
     };
     let Some((names_body, next)) = balanced_braces(main_js, u_pos) else {
@@ -1160,11 +1192,7 @@ fn save_pf_hashes_disk(main_url: &str, hashes: &std::collections::HashMap<String
     }
 }
 
-async fn get_pathfinder_hash(
-    c: &reqwest::Client,
-    op: &str,
-    force_rescan: bool,
-) -> Option<String> {
+async fn get_pathfinder_hash(c: &reqwest::Client, op: &str, force_rescan: bool) -> Option<String> {
     let mut cache = pf_hash_cache().lock().await;
     if !cache.loaded_disk {
         cache.loaded_disk = true;
@@ -1294,21 +1322,19 @@ async fn pathfinder_send_once(
         .await
         .map_err(|_| "Unable to contact Spotify")?;
     let code = resp.status().as_u16();
-    let bytes = read_bounded(resp, 4 * 1024 * 1024).await.unwrap_or_default();
+    let bytes = read_bounded(resp, 4 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
     let val = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
     Ok((code, val))
 }
 
-async fn pathfinder_query(
+pub(super) async fn pathfinder_query(
     tok: &Token,
     op: &str,
     variables: Value,
 ) -> Result<(Value, Option<Token>)> {
-    let c = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| "Network unavailable")?;
+    let c = client()?;
     let (mut active, mut refreshed) = ensure_active_token(tok).await?;
 
     // Ensure client-token is attached for WebPlayer Pathfinder requests.
@@ -1367,10 +1393,7 @@ async fn pathfinder_query(
         }
         let data = body.get("data").cloned().unwrap_or(Value::Null);
         if data.is_null() {
-            if let Some(err_msg) = body
-                .pointer("/errors/0/message")
-                .and_then(Value::as_str)
-            {
+            if let Some(err_msg) = body.pointer("/errors/0/message").and_then(Value::as_str) {
                 if err_msg.to_ascii_lowercase().contains("rate limit") {
                     return Err("Rate limit reached. Please try again later.");
                 }
@@ -1545,15 +1568,18 @@ fn pf_map_playlist(p: &Value) -> Option<Value> {
         .pointer("/ownerV2/data/name")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let imgs = p
-        .pointer("/images/items/0/sources")
-        .unwrap_or(&Value::Null);
+    let owner = pf_id(
+        p.pointer("/ownerV2/data/uri")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    );
+    let imgs = p.pointer("/images/items/0/sources").unwrap_or(&Value::Null);
     Some(json!({
         "type": "playlist",
         "id": id,
         "uri": uri,
         "name": p["name"].as_str().unwrap_or(""),
-        "owner": { "display_name": owner_name },
+        "owner": { "display_name": owner_name, "id": owner },
         "images": pf_imgs(imgs),
     }))
 }
@@ -1577,15 +1603,18 @@ fn pf_map_library_playlist(x: &Value) -> Option<Value> {
         .pointer("/ownerV2/data/name")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let imgs = d
-        .pointer("/images/items/0/sources")
-        .unwrap_or(&Value::Null);
+    let owner = pf_id(
+        d.pointer("/ownerV2/data/uri")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    );
+    let imgs = d.pointer("/images/items/0/sources").unwrap_or(&Value::Null);
     Some(json!({
         "type": "playlist",
         "id": id,
         "uri": uri,
         "name": d["name"].as_str().unwrap_or(""),
-        "owner": { "display_name": owner_name },
+        "owner": { "display_name": owner_name, "id": owner },
         "images": pf_imgs(imgs),
     }))
 }
@@ -1720,165 +1749,186 @@ async fn spotify_pathfinder_get(
 
     // /me
     if path == "/me" {
-        return Some(async {
-            let (d, r) = pathfinder_query(tok, "profileAttributes", json!({})).await?;
-            let me = pf_map_profile(&d).ok_or("Could not read your Spotify profile")?;
-            Ok((me, r))
-        }.await);
+        return Some(
+            async {
+                let (d, r) = pathfinder_query(tok, "profileAttributes", json!({})).await?;
+                let me = pf_map_profile(&d).ok_or("Could not read your Spotify profile")?;
+                Ok((me, r))
+            }
+            .await,
+        );
     }
 
     // /me/tracks
     if path == "/me/tracks" {
-        return Some(async {
-            let (d, r) = pathfinder_query(
-                tok,
-                "fetchLibraryTracks",
-                json!({ "offset": off, "limit": lim }),
-            )
-            .await?;
-            let tracks = d.pointer("/me/library/tracks").unwrap_or(&Value::Null);
-            let items: Vec<Value> = tracks["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| {
-                    let raw = x
-                        .pointer("/track/data")
-                        .or_else(|| x.pointer("/itemV2/data"))
-                        .or_else(|| x.get("track"))?;
-                    let mut raw_owned = raw.clone();
-                    if raw_owned.get("uri").and_then(Value::as_str).is_none() {
-                        if let Some(u) = x
-                            .pointer("/track/_uri")
-                            .or_else(|| x.pointer("/track/uri"))
-                            .or_else(|| x.pointer("/itemV2/_uri"))
-                            .or_else(|| x.get("uri"))
-                            .and_then(Value::as_str)
-                        {
-                            raw_owned["uri"] = Value::String(u.to_owned());
+        return Some(
+            async {
+                let (d, r) = pathfinder_query(
+                    tok,
+                    "fetchLibraryTracks",
+                    json!({ "offset": off, "limit": lim }),
+                )
+                .await?;
+                let tracks = d.pointer("/me/library/tracks").unwrap_or(&Value::Null);
+                let items: Vec<Value> = tracks["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| {
+                        let raw = x
+                            .pointer("/track/data")
+                            .or_else(|| x.pointer("/itemV2/data"))
+                            .or_else(|| x.get("track"))?;
+                        let mut raw_owned = raw.clone();
+                        if raw_owned.get("uri").and_then(Value::as_str).is_none() {
+                            if let Some(u) = x
+                                .pointer("/track/_uri")
+                                .or_else(|| x.pointer("/track/uri"))
+                                .or_else(|| x.pointer("/itemV2/_uri"))
+                                .or_else(|| x.get("uri"))
+                                .and_then(Value::as_str)
+                            {
+                                raw_owned["uri"] = Value::String(u.to_owned());
+                            }
                         }
-                    }
-                    let t = pf_map_track(&raw_owned, None)?;
-                    Some(json!({ "track": t }))
-                })
-                .collect();
-            let total = tracks["totalCount"]
-                .as_u64()
-                .unwrap_or(off.saturating_add(items.len() as u64));
-            Ok((pf_page(&parsed, items, total, off, lim), r))
-        }.await);
+                        let t = pf_map_track(&raw_owned, None)?;
+                        Some(json!({ "track": t }))
+                    })
+                    .collect();
+                let total = tracks["totalCount"]
+                    .as_u64()
+                    .unwrap_or(off.saturating_add(items.len() as u64));
+                Ok((pf_page(&parsed, items, total, off, lim), r))
+            }
+            .await,
+        );
     }
 
     // /me/playlists
     if path == "/me/playlists" {
-        return Some(async {
-            let (d, r) = pathfinder_query(
-                tok,
-                "libraryV3",
-                pf_library_vars("Playlists", off, lim, true),
-            )
-            .await?;
-            let lib = d.pointer("/me/libraryV3").unwrap_or(&Value::Null);
-            let items: Vec<Value> = lib["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(pf_map_library_playlist)
-                .collect();
-            let total = lib["totalCount"]
-                .as_u64()
-                .unwrap_or(off.saturating_add(items.len() as u64));
-            Ok((pf_page(&parsed, items, total, off, lim), r))
-        }.await);
+        return Some(
+            async {
+                let (d, r) = pathfinder_query(
+                    tok,
+                    "libraryV3",
+                    pf_library_vars("Playlists", off, lim, true),
+                )
+                .await?;
+                let lib = d.pointer("/me/libraryV3").unwrap_or(&Value::Null);
+                let items: Vec<Value> = lib["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(pf_map_library_playlist)
+                    .collect();
+                let total = lib["totalCount"]
+                    .as_u64()
+                    .unwrap_or(off.saturating_add(items.len() as u64));
+                Ok((pf_page(&parsed, items, total, off, lim), r))
+            }
+            .await,
+        );
     }
 
     // /me/albums
     if path == "/me/albums" {
-        return Some(async {
-            let (d, r) = pathfinder_query(
-                tok,
-                "libraryV3",
-                pf_library_vars("Albums", off, lim, false),
-            )
-            .await?;
-            let lib = d.pointer("/me/libraryV3").unwrap_or(&Value::Null);
-            let items: Vec<Value> = lib["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| {
-                    let raw = x.pointer("/item/data").or_else(|| x.get("item"))?;
-                    let mut raw_owned = raw.clone();
-                    if raw_owned.get("uri").and_then(Value::as_str).is_none() {
-                        if let Some(u) = x.pointer("/item/_uri").and_then(Value::as_str) {
-                            raw_owned["uri"] = Value::String(u.to_owned());
+        return Some(
+            async {
+                let (d, r) =
+                    pathfinder_query(tok, "libraryV3", pf_library_vars("Albums", off, lim, false))
+                        .await?;
+                let lib = d.pointer("/me/libraryV3").unwrap_or(&Value::Null);
+                let items: Vec<Value> = lib["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| {
+                        let raw = x.pointer("/item/data").or_else(|| x.get("item"))?;
+                        let mut raw_owned = raw.clone();
+                        if raw_owned.get("uri").and_then(Value::as_str).is_none() {
+                            if let Some(u) = x.pointer("/item/_uri").and_then(Value::as_str) {
+                                raw_owned["uri"] = Value::String(u.to_owned());
+                            }
                         }
-                    }
-                    Some(json!({ "album": pf_map_album(&raw_owned)? }))
-                })
-                .collect();
-            let total = lib["totalCount"]
-                .as_u64()
-                .unwrap_or(off.saturating_add(items.len() as u64));
-            Ok((pf_page(&parsed, items, total, off, lim), r))
-        }.await);
+                        Some(json!({ "album": pf_map_album(&raw_owned)? }))
+                    })
+                    .collect();
+                let total = lib["totalCount"]
+                    .as_u64()
+                    .unwrap_or(off.saturating_add(items.len() as u64));
+                Ok((pf_page(&parsed, items, total, off, lim), r))
+            }
+            .await,
+        );
     }
 
     // /me/following?type=artist
     if path == "/me/following" && q_get("type").as_deref() == Some("artist") {
-        return Some(async {
-            let (d, r) = pathfinder_query(
-                tok,
-                "libraryV3",
-                pf_library_vars("Artists", off, lim, false),
-            )
-            .await?;
-            let lib = d.pointer("/me/libraryV3").unwrap_or(&Value::Null);
-            let items: Vec<Value> = lib["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| {
-                    let raw = x.pointer("/item/data").or_else(|| x.get("item"))?;
-                    let mut raw_owned = raw.clone();
-                    if raw_owned.get("uri").and_then(Value::as_str).is_none() {
-                        if let Some(u) = x.pointer("/item/_uri").and_then(Value::as_str) {
-                            raw_owned["uri"] = Value::String(u.to_owned());
+        return Some(
+            async {
+                let (d, r) = pathfinder_query(
+                    tok,
+                    "libraryV3",
+                    pf_library_vars("Artists", off, lim, false),
+                )
+                .await?;
+                let lib = d.pointer("/me/libraryV3").unwrap_or(&Value::Null);
+                let items: Vec<Value> = lib["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| {
+                        let raw = x.pointer("/item/data").or_else(|| x.get("item"))?;
+                        let mut raw_owned = raw.clone();
+                        if raw_owned.get("uri").and_then(Value::as_str).is_none() {
+                            if let Some(u) = x.pointer("/item/_uri").and_then(Value::as_str) {
+                                raw_owned["uri"] = Value::String(u.to_owned());
+                            }
                         }
-                    }
-                    pf_map_artist(&raw_owned)
-                })
-                .collect();
-            let total = lib["totalCount"].as_u64().unwrap_or(items.len() as u64);
-            Ok((json!({ "artists": { "items": items, "total": total } }), r))
-        }.await);
+                        pf_map_artist(&raw_owned)
+                    })
+                    .collect();
+                let total = lib["totalCount"].as_u64().unwrap_or(items.len() as u64);
+                Ok((
+                    json!({ "artists": pf_page(&parsed, items, total, off, lim) }),
+                    r,
+                ))
+            }
+            .await,
+        );
     }
 
     // /me/shows
     if path == "/me/shows" {
-        return Some(async {
-            let (d, r) = pathfinder_query(
-                tok,
-                "libraryV3",
-                pf_library_vars("Podcasts & Shows", off, lim, false),
-            )
-            .await?;
-            let lib = d.pointer("/me/libraryV3").unwrap_or(&Value::Null);
-            let items: Vec<Value> = lib["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| {
-                    let fallback = x.pointer("/item/_uri").and_then(Value::as_str).unwrap_or("");
-                    let raw = x.pointer("/item/data").or_else(|| x.get("item"))?;
-                    Some(json!({ "show": pf_map_show(raw, fallback)? }))
-                })
-                .collect();
-            let total = lib["totalCount"]
-                .as_u64()
-                .unwrap_or(off.saturating_add(items.len() as u64));
-            Ok((pf_page(&parsed, items, total, off, lim), r))
-        }.await);
+        return Some(
+            async {
+                let (d, r) = pathfinder_query(
+                    tok,
+                    "libraryV3",
+                    pf_library_vars("Podcasts & Shows", off, lim, false),
+                )
+                .await?;
+                let lib = d.pointer("/me/libraryV3").unwrap_or(&Value::Null);
+                let items: Vec<Value> = lib["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| {
+                        let fallback = x
+                            .pointer("/item/_uri")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let raw = x.pointer("/item/data").or_else(|| x.get("item"))?;
+                        Some(json!({ "show": pf_map_show(raw, fallback)? }))
+                    })
+                    .collect();
+                let total = lib["totalCount"]
+                    .as_u64()
+                    .unwrap_or(off.saturating_add(items.len() as u64));
+                Ok((pf_page(&parsed, items, total, off, lim), r))
+            }
+            .await,
+        );
     }
 
     // /playlists/{id}/tracks
@@ -1888,33 +1938,36 @@ async fn spotify_pathfinder_get(
             .or_else(|| rest.strip_suffix("/items"))
         {
             if valid_id(SP, id) {
-                return Some(async {
-                    let (d, r) = pathfinder_query(
-                        tok,
-                        "fetchPlaylist",
-                        json!({
-                            "uri": format!("spotify:playlist:{id}"),
-                            "offset": off,
-                            "limit": lim,
-                            "enableWatchFeedEntrypoint": false,
-                        }),
-                    )
-                    .await?;
-                    let content = d.pointer("/playlistV2/content").unwrap_or(&Value::Null);
-                    let items: Vec<Value> = content["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|x| {
-                            let t = pf_map_track(x.pointer("/itemV2/data")?, None)?;
-                            Some(json!({ "track": t }))
-                        })
-                        .collect();
-                    let total = content["totalCount"]
-                        .as_u64()
-                        .unwrap_or(off.saturating_add(items.len() as u64));
-                    Ok((pf_page(&parsed, items, total, off, lim), r))
-                }.await);
+                return Some(
+                    async {
+                        let (d, r) = pathfinder_query(
+                            tok,
+                            "fetchPlaylist",
+                            json!({
+                                "uri": format!("spotify:playlist:{id}"),
+                                "offset": off,
+                                "limit": lim,
+                                "enableWatchFeedEntrypoint": false,
+                            }),
+                        )
+                        .await?;
+                        let content = d.pointer("/playlistV2/content").unwrap_or(&Value::Null);
+                        let items: Vec<Value> = content["items"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|x| {
+                                let t = pf_map_track(x.pointer("/itemV2/data")?, None)?;
+                                Some(json!({ "track": t }))
+                            })
+                            .collect();
+                        let total = content["totalCount"]
+                            .as_u64()
+                            .unwrap_or(off.saturating_add(items.len() as u64));
+                        Ok((pf_page(&parsed, items, total, off, lim), r))
+                    }
+                    .await,
+                );
             }
         }
     }
@@ -1923,30 +1976,33 @@ async fn spotify_pathfinder_get(
     if let Some(rest) = path.strip_prefix("/albums/") {
         if let Some(id) = rest.strip_suffix("/tracks") {
             if valid_id(SP, id) {
-                return Some(async {
-                    let (d, r) = pathfinder_query(
-                        tok,
-                        "getAlbum",
-                        json!({
-                            "uri": format!("spotify:album:{id}"),
-                            "locale": "",
-                            "offset": off,
-                            "limit": lim,
-                        }),
-                    )
-                    .await?;
-                    let tracks = d.pointer("/albumUnion/tracksV2").unwrap_or(&Value::Null);
-                    let items: Vec<Value> = tracks["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|x| pf_map_track(&x["track"], None))
-                        .collect();
-                    let total = tracks["totalCount"]
-                        .as_u64()
-                        .unwrap_or(off.saturating_add(items.len() as u64));
-                    Ok((pf_page(&parsed, items, total, off, lim), r))
-                }.await);
+                return Some(
+                    async {
+                        let (d, r) = pathfinder_query(
+                            tok,
+                            "getAlbum",
+                            json!({
+                                "uri": format!("spotify:album:{id}"),
+                                "locale": "",
+                                "offset": off,
+                                "limit": lim,
+                            }),
+                        )
+                        .await?;
+                        let tracks = d.pointer("/albumUnion/tracksV2").unwrap_or(&Value::Null);
+                        let items: Vec<Value> = tracks["items"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|x| pf_map_track(&x["track"], None))
+                            .collect();
+                        let total = tracks["totalCount"]
+                            .as_u64()
+                            .unwrap_or(off.saturating_add(items.len() as u64));
+                        Ok((pf_page(&parsed, items, total, off, lim), r))
+                    }
+                    .await,
+                );
             }
         }
     }
@@ -1955,59 +2011,63 @@ async fn spotify_pathfinder_get(
     if let Some(rest) = path.strip_prefix("/artists/") {
         if let Some(id) = rest.strip_suffix("/albums") {
             if valid_id(SP, id) {
-                return Some(async {
-                    let disc_res = pathfinder_query(
-                        tok,
-                        "queryArtistDiscographyAll",
-                        json!({
-                            "uri": format!("spotify:artist:{id}"),
-                            "offset": off,
-                            "limit": lim,
-                            "order": "DATE_DESC",
-                        }),
-                    )
-                    .await;
-                    if let Ok((d, r)) = disc_res {
-                        let all = d
-                            .pointer("/artistUnion/discography/all")
-                            .unwrap_or(&Value::Null);
-                        let items: Vec<Value> = all["items"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|x| pf_map_album(x.pointer("/releases/items/0")?))
-                            .collect();
-                        let total = all["totalCount"]
-                            .as_u64()
-                            .unwrap_or(off.saturating_add(items.len() as u64));
-                        return Ok((pf_page(&parsed, items, total, off, lim), r));
-                    }
-                    // Fallback to queryArtistOverview discography sections
-                    let (d, r) = pathfinder_query(
-                        tok,
-                        "queryArtistOverview",
-                        json!({
-                            "uri": format!("spotify:artist:{id}"),
-                            "locale": "",
-                            "includePrerelease": false,
-                        }),
-                    )
-                    .await?;
-                    let mut items = Vec::new();
-                    for sec in ["albums", "singles"] {
-                        let arr = d
-                            .pointer(&format!("/artistUnion/discography/{sec}/items"))
-                            .and_then(Value::as_array);
-                        for x in arr.into_iter().flatten() {
-                            if let Some(al) = x.pointer("/releases/items/0").and_then(pf_map_album)
-                            {
-                                items.push(al);
+                return Some(
+                    async {
+                        let disc_res = pathfinder_query(
+                            tok,
+                            "queryArtistDiscographyAll",
+                            json!({
+                                "uri": format!("spotify:artist:{id}"),
+                                "offset": off,
+                                "limit": lim,
+                                "order": "DATE_DESC",
+                            }),
+                        )
+                        .await;
+                        if let Ok((d, r)) = disc_res {
+                            let all = d
+                                .pointer("/artistUnion/discography/all")
+                                .unwrap_or(&Value::Null);
+                            let items: Vec<Value> = all["items"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|x| pf_map_album(x.pointer("/releases/items/0")?))
+                                .collect();
+                            let total = all["totalCount"]
+                                .as_u64()
+                                .unwrap_or(off.saturating_add(items.len() as u64));
+                            return Ok((pf_page(&parsed, items, total, off, lim), r));
+                        }
+                        // Fallback to queryArtistOverview discography sections
+                        let (d, r) = pathfinder_query(
+                            tok,
+                            "queryArtistOverview",
+                            json!({
+                                "uri": format!("spotify:artist:{id}"),
+                                "locale": "",
+                                "includePrerelease": false,
+                            }),
+                        )
+                        .await?;
+                        let mut items = Vec::new();
+                        for sec in ["albums", "singles"] {
+                            let arr = d
+                                .pointer(&format!("/artistUnion/discography/{sec}/items"))
+                                .and_then(Value::as_array);
+                            for x in arr.into_iter().flatten() {
+                                if let Some(al) =
+                                    x.pointer("/releases/items/0").and_then(pf_map_album)
+                                {
+                                    items.push(al);
+                                }
                             }
                         }
+                        let total = items.len() as u64;
+                        Ok((pf_page(&parsed, items, total, 0, lim), r))
                     }
-                    let total = items.len() as u64;
-                    Ok((pf_page(&parsed, items, total, 0, lim), r))
-                }.await);
+                    .await,
+                );
             }
         }
     }
@@ -2016,31 +2076,34 @@ async fn spotify_pathfinder_get(
     if let Some(rest) = path.strip_prefix("/shows/") {
         if let Some(id) = rest.strip_suffix("/episodes") {
             if valid_id(SP, id) {
-                return Some(async {
-                    let (d, r) = pathfinder_query(
-                        tok,
-                        "queryPodcastEpisodes",
-                        json!({
-                            "uri": format!("spotify:show:{id}"),
-                            "offset": off,
-                            "limit": lim,
-                        }),
-                    )
-                    .await?;
-                    let eps = d
-                        .pointer("/podcastUnionV2/episodesV2")
-                        .unwrap_or(&Value::Null);
-                    let items: Vec<Value> = eps["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(pf_map_episode)
-                        .collect();
-                    let total = eps["totalCount"]
-                        .as_u64()
-                        .unwrap_or(off.saturating_add(items.len() as u64));
-                    Ok((pf_page(&parsed, items, total, off, lim), r))
-                }.await);
+                return Some(
+                    async {
+                        let (d, r) = pathfinder_query(
+                            tok,
+                            "queryPodcastEpisodes",
+                            json!({
+                                "uri": format!("spotify:show:{id}"),
+                                "offset": off,
+                                "limit": lim,
+                            }),
+                        )
+                        .await?;
+                        let eps = d
+                            .pointer("/podcastUnionV2/episodesV2")
+                            .unwrap_or(&Value::Null);
+                        let items: Vec<Value> = eps["items"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(pf_map_episode)
+                            .collect();
+                        let total = eps["totalCount"]
+                            .as_u64()
+                            .unwrap_or(off.saturating_add(items.len() as u64));
+                        Ok((pf_page(&parsed, items, total, off, lim), r))
+                    }
+                    .await,
+                );
             }
         }
     }
@@ -2053,92 +2116,106 @@ async fn spotify_pathfinder_get(
             .split(',')
             .map(|s| s.trim().to_ascii_lowercase())
             .collect();
-        return Some(async {
-            let (d, r) = pathfinder_query(
-                tok,
-                "searchDesktop",
-                json!({
-                    "searchTerm": term,
-                    "offset": off,
-                    "limit": lim,
-                    "numberOfTopResults": 5,
-                    "includeAudiobooks": false,
-                    "includePreReleases": false,
-                    "includeLocalConcertsField": false,
-                    "includeArtistHasConcertsField": false,
-                }),
-            )
-            .await?;
-            let s = d.get("searchV2").unwrap_or(&Value::Null);
-            let mut out = json!({});
-            if types.iter().any(|t| t == "track") {
-                let sec = &s["tracksV2"];
-                let items: Vec<Value> = sec["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| pf_map_track(x.pointer("/item/data")?, None))
-                    .collect();
-                let total = sec["totalCount"].as_u64().unwrap_or(items.len() as u64);
-                out["tracks"] = pf_page(&parsed, items, total, off, lim);
+        return Some(
+            async {
+                let (d, r) = pathfinder_query(
+                    tok,
+                    "searchDesktop",
+                    json!({
+                        "searchTerm": term,
+                        "offset": off,
+                        "limit": lim,
+                        "numberOfTopResults": 5,
+                        "includeAudiobooks": false,
+                        "includePreReleases": false,
+                        "includeLocalConcertsField": false,
+                        "includeArtistHasConcertsField": false,
+                    }),
+                )
+                .await?;
+                let s = d.get("searchV2").unwrap_or(&Value::Null);
+                let mut out = json!({});
+                if types.iter().any(|t| t == "track") {
+                    let sec = &s["tracksV2"];
+                    let items: Vec<Value> = sec["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| pf_map_track(x.pointer("/item/data")?, None))
+                        .collect();
+                    let total = sec["totalCount"].as_u64().unwrap_or(items.len() as u64);
+                    out["tracks"] = pf_page(&parsed, items, total, off, lim);
+                }
+                if types.iter().any(|t| t == "album") {
+                    let sec = &s["albumsV2"];
+                    let items: Vec<Value> = sec["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| pf_map_album(&x["data"]))
+                        .collect();
+                    let total = sec["totalCount"].as_u64().unwrap_or(items.len() as u64);
+                    out["albums"] = pf_page(&parsed, items, total, off, lim);
+                }
+                if types.iter().any(|t| t == "artist") {
+                    let sec = &s["artists"];
+                    let items: Vec<Value> = sec["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| pf_map_artist(&x["data"]))
+                        .collect();
+                    let total = sec["totalCount"].as_u64().unwrap_or(items.len() as u64);
+                    out["artists"] = pf_page(&parsed, items, total, off, lim);
+                }
+                if types.iter().any(|t| t == "playlist") {
+                    let sec = &s["playlists"];
+                    let items: Vec<Value> = sec["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| pf_map_playlist(&x["data"]))
+                        .collect();
+                    let total = sec["totalCount"].as_u64().unwrap_or(items.len() as u64);
+                    out["playlists"] = pf_page(&parsed, items, total, off, lim);
+                }
+                if types.iter().any(|t| t == "show") {
+                    let sec = &s["podcasts"];
+                    let items: Vec<Value> = sec["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| pf_map_show(&x["data"], ""))
+                        .collect();
+                    let total = sec["totalCount"].as_u64().unwrap_or(items.len() as u64);
+                    out["shows"] = pf_page(&parsed, items, total, off, lim);
+                }
+                Ok((out, r))
             }
-            if types.iter().any(|t| t == "album") {
-                let sec = &s["albumsV2"];
-                let items: Vec<Value> = sec["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| pf_map_album(&x["data"]))
-                    .collect();
-                let total = sec["totalCount"].as_u64().unwrap_or(items.len() as u64);
-                out["albums"] = pf_page(&parsed, items, total, off, lim);
-            }
-            if types.iter().any(|t| t == "artist") {
-                let sec = &s["artists"];
-                let items: Vec<Value> = sec["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| pf_map_artist(&x["data"]))
-                    .collect();
-                let total = sec["totalCount"].as_u64().unwrap_or(items.len() as u64);
-                out["artists"] = pf_page(&parsed, items, total, off, lim);
-            }
-            if types.iter().any(|t| t == "playlist") {
-                let sec = &s["playlists"];
-                let items: Vec<Value> = sec["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| pf_map_playlist(&x["data"]))
-                    .collect();
-                let total = sec["totalCount"].as_u64().unwrap_or(items.len() as u64);
-                out["playlists"] = pf_page(&parsed, items, total, off, lim);
-            }
-            if types.iter().any(|t| t == "show") {
-                let sec = &s["podcasts"];
-                let items: Vec<Value> = sec["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| pf_map_show(&x["data"], ""))
-                    .collect();
-                let total = sec["totalCount"].as_u64().unwrap_or(items.len() as u64);
-                out["shows"] = pf_page(&parsed, items, total, off, lim);
-            }
-            Ok((out, r))
-        }.await);
+            .await,
+        );
     }
 
     None
 }
-fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| "Network unavailable")
+/// One client for every call, so an open connection is used again. Building a client anew
+/// reads the system's certificates and makes each call start with a new TLS handshake.
+pub(super) fn client() -> Result<reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(20))
+                .build()
+                .ok()
+        })
+        .clone()
+        .ok_or("Network unavailable")
 }
+/// The service no longer takes this sign-in.
+const EXPIRED: &str = "Your sign-in has expired. Please sign in again.";
 pub(super) async fn request(r: reqwest::RequestBuilder) -> Result<Value> {
     let retry_req = r.try_clone();
     let mut resp = r
@@ -2164,9 +2241,8 @@ pub(super) async fn request(r: reqwest::RequestBuilder) -> Result<Value> {
     }
     match resp.status().as_u16() {
         200 => {}
-        400 | 401 | 403 => {
-            return Err("Access denied. Check your developer app, sign-in and API quota.")
-        }
+        401 => return Err(EXPIRED),
+        400 | 403 => return Err("Access denied. Check your developer app, sign-in and API quota."),
         429 => return Err("Rate limit reached. Please try again later."),
         _ => return Err("The music service could not complete the request"),
     }
@@ -2309,17 +2385,83 @@ fn normalize_match_text(s: &str) -> String {
         .join(" ")
 }
 
-fn pick_best_ytm_match<'a>(target: &Track, candidates: &'a [Track]) -> Option<&'a Track> {
+/// Songs that were found on YouTube Music for Spotify songs. Safe to delete at any time.
+fn matches_path() -> PathBuf {
+    root().join("spotify-matches.json")
+}
+/// Find a song on YouTube Music that plays here, and its sound. Many album songs are not
+/// available in every country, and then another version of the same song (its video) often is.
+pub(super) async fn sound_for(target: &Track, known: Option<String>) -> Result<(String, Url)> {
+    // A song that may still play with yt-dlp, which is slow.
+    let mut slow = None;
+    if let Some(id) = &known {
+        match ytm::direct(id).await {
+            Ok(url) => return Ok((id.clone(), url)),
+            Err(ytm::No::Robot) => return Err(ytm::ROBOT),
+            Err(ytm::No::Failed) => slow = Some(id.clone()),
+            Err(ytm::No::Blocked) => {}
+        }
+    }
+    let q = format!("{} {}", target.artist, target.title);
+    let (songs, all) = tokio::join!(ytm::search(q.clone(), 1, None), ytm::search(q, 0, None));
+    let mut rows = vec![];
+    let mut failed = None;
+    for part in [songs, all] {
+        match part {
+            Ok((more, _)) => rows.extend(more),
+            Err(e) => failed = Some(e),
+        }
+    }
+    let ids: Vec<String> = ytm_matches(target, &rows)
+        .into_iter()
+        .map(|t| t.id.clone())
+        .filter(|id| known.as_ref() != Some(id))
+        .take(3)
+        .collect();
+    if ids.is_empty() && known.is_none() {
+        return Err(failed.unwrap_or("Not found on YouTube Music."));
+    }
+    for id in ids {
+        match ytm::direct(&id).await {
+            Ok(url) => return Ok((id, url)),
+            Err(ytm::No::Robot) => return Err(ytm::ROBOT),
+            Err(ytm::No::Failed) => slow = slow.or(Some(id)),
+            Err(ytm::No::Blocked) => {}
+        }
+    }
+    const NOT_HERE: &str = "YouTube Music doesn't play this song here.";
+    let id = slow.ok_or(NOT_HERE)?;
+    match ytm::stream(&id).await {
+        Some(url) => Ok((id, url)),
+        None => Err(NOT_HERE),
+    }
+}
+/// The candidates that are the same song, the best first.
+fn ytm_matches<'a>(target: &Track, candidates: &'a [Track]) -> Vec<&'a Track> {
     let t_title = normalize_match_text(&target.title);
     let t_artist = normalize_match_text(&target.artist);
     let artist_words: Vec<&str> = t_artist
         .split_whitespace()
         .filter(|w| w.len() >= 2)
         .collect();
-    candidates
+    // Other people's versions, unless that is what was asked for.
+    const OTHER: [&str; 11] = [
+        "karaoke",
+        "originally performed",
+        "made popular",
+        "tribute",
+        "backing",
+        "instrumental",
+        "cover",
+        "nightcore",
+        "sped up",
+        "slowed",
+        "8d",
+    ];
+    let mut ranked: Vec<(i32, &Track)> = candidates
         .iter()
         .filter(|c| c.kind == "track" && c.service == YT)
-        .max_by_key(|c| {
+        .filter_map(|c| {
             let mut score: i32 = 0;
             let c_title = normalize_match_text(&c.title);
             let c_artist = normalize_match_text(&c.artist);
@@ -2335,7 +2477,10 @@ fn pick_best_ytm_match<'a>(target: &Track, candidates: &'a [Track]) -> Option<&'
                     .iter()
                     .filter(|w| c_artist.contains(**w) || c_title.contains(**w))
                     .count() as i32;
-                score += hits * 15;
+                if hits == 0 {
+                    return None;
+                }
+                score += hits.min(4) * 15;
             }
             if target.dur > 0 && c.dur > 0 {
                 let diff_ms = target.dur.abs_diff(c.dur);
@@ -2349,11 +2494,22 @@ fn pick_best_ytm_match<'a>(target: &Track, candidates: &'a [Track]) -> Option<&'
                     score -= 35;
                 }
             }
-            score
+            if OTHER
+                .iter()
+                .any(|w| c_title.contains(w) && !t_title.contains(w))
+            {
+                score -= 80;
+            }
+            (score >= 60).then_some((score, c))
         })
+        .collect();
+    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    let mut seen = std::collections::HashSet::new();
+    ranked.retain(|(_, c)| seen.insert(c.id.clone()));
+    ranked.into_iter().map(|(_, c)| c).collect()
 }
 
-async fn spotify_api_send(
+pub(super) async fn spotify_api_send(
     tok: &Token,
     method: reqwest::Method,
     url: &str,
@@ -2366,15 +2522,14 @@ async fn spotify_api_send(
     if let Some(b) = body {
         req = req.json(&b);
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|_| "Unable to contact Spotify")?;
+    let resp = req.send().await.map_err(|_| "Unable to contact Spotify")?;
     let code = resp.status().as_u16();
     if code == 204 {
         return Ok((code, None, refreshed));
     }
-    let bytes = read_bounded(resp, 2 * 1024 * 1024).await.unwrap_or_default();
+    let bytes = read_bounded(resp, 2 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
     let val = if bytes.is_empty() {
         None
     } else {
@@ -2409,6 +2564,8 @@ impl App {
             self.catalog.clear_connect_device();
             self.lib.sp_account.take();
             self.lib.sp_playlists.borrow_mut().clear();
+            self.lib.sp_user.take();
+            self.lib.sp_own.take();
             self.lib.sp_albums.take();
             self.lib.sp_artists.take();
             self.lib.sp_shows.take();
@@ -2444,7 +2601,7 @@ impl App {
             "Spotify Premium"
         }
     }
-    fn sp_creds(&self) -> Option<Token> {
+    pub(super) fn sp_creds(&self) -> Option<Token> {
         self.catalog.spotify.borrow().clone()
     }
     pub fn connect_catalog(self: &Rc<Self>) {
@@ -2657,10 +2814,7 @@ impl App {
         }
         false
     }
-    fn restore_spotify_premium_session(
-        self: &Rc<Self>,
-        saved: SavedSpotifyPremiumSession,
-    ) -> bool {
+    fn restore_spotify_premium_session(self: &Rc<Self>, saved: SavedSpotifyPremiumSession) -> bool {
         self.cancel_sp_login();
         let n = self.catalog.login.get();
         self.show_sp_login(Some("Restoring saved Spotify Premium session…"));
@@ -2716,8 +2870,7 @@ impl App {
             return false;
         };
         let now = now_unix_secs();
-        if let (Some(access), Some(ct)) = (saved.access_token.clone(), saved.client_token.clone())
-        {
+        if let (Some(access), Some(ct)) = (saved.access_token.clone(), saved.client_token.clone()) {
             if !access.is_empty() && !ct.is_empty() && saved.expires_at_unix > now + 60 {
                 let remaining = saved.expires_at_unix.saturating_sub(now);
                 let tok = Token {
@@ -2937,9 +3090,7 @@ impl App {
     pub(super) fn connect_spotify_premium(self: &Rc<Self>, raw_id: String) {
         let id = raw_id.trim().to_owned();
         if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            self.set_sp_login_error(
-                "That does not look like a Client ID (32 letters/numbers).",
-            );
+            self.set_sp_login_error("That does not look like a Client ID (32 letters/numbers).");
             return;
         }
         {
@@ -2951,52 +3102,119 @@ impl App {
     }
     pub(super) fn play_spotify_via_ytm(self: &Rc<Self>, track: Track) {
         if track.uri.as_str().contains("/episode/") {
-            self.status("Podcast episodes cannot play via YouTube Music");
+            self.song_failed("Podcast episodes need Spotify Premium");
             return;
         }
         let id = self.play_id.get();
-        let cached = self.catalog.ytm_id(&track.id);
+        let cached = self.matched(&track.id);
         let sp_id = track.id.clone();
         let target = track.clone();
         self.status(&format!("Finding on YouTube Music: {}…", track.title));
         let app = self.clone();
         self.services.task(
-            async move {
-                let vid = if let Some(v) = cached {
-                    v
-                } else {
-                    let q = format!("{} {}", target.artist, target.title);
-                    let found = match ytm::search(q.clone(), 1, None).await {
-                        Ok((rows, _)) if pick_best_ytm_match(&target, &rows).is_some() => {
-                            pick_best_ytm_match(&target, &rows).map(|t| t.id.clone())
-                        }
-                        _ => ytm::search(q, 0, None)
-                            .await
-                            .ok()
-                            .and_then(|(rows, _)| {
-                                pick_best_ytm_match(&target, &rows).map(|t| t.id.clone())
-                            }),
-                    };
-                    found?
-                };
-                let url = ytm::stream(&vid).await?;
-                Some((vid, url))
-            },
+            async move { sound_for(&target, cached).await },
             move |res| {
                 if app.play_id.get() != id {
                     return;
                 }
                 match res {
-                    Some((vid, url)) => {
-                        app.catalog.sp_ytm_cache.borrow_mut().insert(sp_id, vid);
+                    Ok((vid, url)) => {
+                        app.keep_match(sp_id, vid);
                         let mut playable = track;
                         playable.uri = url;
                         app.start(playable);
                     }
-                    None => app.status("Not found on YouTube Music"),
+                    Err(why) => app.song_failed(why),
                 }
             },
         );
+    }
+    /// The YouTube Music song that plays for a Spotify song: the user's pick, or the one
+    /// found before.
+    pub(super) fn matched(&self, id: &str) -> Option<String> {
+        let pick = self.cfg.borrow().sp_picks.get(id).cloned();
+        pick.or_else(|| self.catalog.ytm_id(id))
+    }
+    fn keep_match(&self, id: String, vid: String) {
+        let mut all = self.catalog.sp_ytm_cache.borrow_mut();
+        if all.get(&id) != Some(&vid) {
+            all.insert(id, vid);
+            let _ = std::fs::write(matches_path(), json!(*all).to_string());
+        }
+    }
+    /// Look for the next song while this one plays, so it starts without a pause.
+    pub(super) fn prepare_spotify(self: &Rc<Self>, next: Track) {
+        if next.uri.path().starts_with("/episode/") {
+            return;
+        }
+        let (a, id, known) = (self.clone(), next.id.clone(), self.matched(&next.id));
+        self.services.task(
+            async move { sound_for(&next, known).await.ok() },
+            move |found| {
+                if let Some((vid, _)) = found {
+                    a.keep_match(id, vid)
+                }
+            },
+        );
+    }
+    /// "Wrong song? Pick another": choose what plays for a Spotify song.
+    pub(super) fn pick_match(self: &Rc<Self>, t: &Track) {
+        let (a, t) = (self.clone(), t.clone());
+        let q = format!("{} {}", t.title, t.artist);
+        self.status("Searching YouTube Music…");
+        self.services
+            .task(async move { ytm::search(q, 1, None).await }, move |res| {
+                let rows = match res {
+                    Ok((rows, _)) => rows,
+                    Err(e) => return a.status(e),
+                };
+                let now = a.matched(&t.id);
+                let mut items: Actions = vec![];
+                for r in rows.into_iter().filter(|r| r.kind == "track").take(12) {
+                    let on = if now.as_ref() == Some(&r.id) {
+                        "● "
+                    } else {
+                        ""
+                    };
+                    let label = format!("{on}{} ({})", r.label(), ui::duration(r.dur));
+                    let (b, t) = (a.clone(), t.clone());
+                    items.push((
+                        label,
+                        Box::new(move || {
+                            b.cfg
+                                .borrow_mut()
+                                .sp_picks
+                                .insert(t.id.clone(), r.id.clone());
+                            b.play_again(&t)
+                        }),
+                    ))
+                }
+                let (b, t) = (a.clone(), t.clone());
+                items.push((
+                    "Automatic match".into(),
+                    Box::new(move || {
+                        b.cfg.borrow_mut().sp_picks.remove(&t.id);
+                        b.catalog.sp_ytm_cache.borrow_mut().remove(&t.id);
+                        b.play_again(&t)
+                    }),
+                ));
+                a.status("Pick the song that should play");
+                menu(items)
+            });
+    }
+    /// Start a song from its beginning when it is the one that plays.
+    fn play_again(self: &Rc<Self>, t: &Track) {
+        let now = self
+            .p
+            .borrow()
+            .queue
+            .current()
+            .is_some_and(|c| c.id == t.id);
+        if now {
+            self.play()
+        } else {
+            self.status("Saved. It plays the next time.")
+        }
     }
     pub(super) fn play_spotify(self: &Rc<Self>, track: Track) {
         if self.spotify_is_free_mode() {
@@ -3006,6 +3224,7 @@ impl App {
         let tok = self
             .sp_creds()
             .filter(|t| matches!(t.auth, SpotifyAuth::OAuth { .. }));
+        let signed_in = tok.is_some();
         let id = self.play_id.get();
         let eng = self.ensure_librespot_engine();
         let app = self.clone();
@@ -3035,35 +3254,8 @@ impl App {
                     }
                     match res {
                         Ok(true) => {
-                            if app.p.borrow().auto {
-                                let cfg = app.cfg.borrow();
-                                let mut p = app.p.borrow_mut();
-                                p.gains = track
-                                    .key()
-                                    .and_then(|k| cfg.song_eq.get(&k).copied())
-                                    .unwrap_or(cfg.base_eq);
-                                for v in &mut p.gains {
-                                    *v = v.clamp(-12., 12.)
-                                }
-                                p.apply();
-                            }
-                            let output = app.cfg.borrow().sink.clone();
-                            if matches!(
-                                output.as_str(),
-                                "" | "autoaudiosink"
-                                    | "alsasink"
-                                    | "pipewiresink"
-                                    | "pulsesink"
-                                    | "wasapi2sink"
-                                    | "wasapisink"
-                                    | "directsoundsink"
-                                    | "osxaudiosink"
-                            ) {
-                                let sink = if output.is_empty() {
-                                    None
-                                } else {
-                                    gst::ElementFactory::make(&output).build().ok()
-                                };
+                            app.recall_eq(&track);
+                            if let Some(sink) = app.desktop.sink.take() {
                                 app.p.borrow().a.player.set_property("audio-sink", sink);
                             }
                             if app.p.borrow_mut().a.load_pcm().is_ok() {
@@ -3074,6 +3266,8 @@ impl App {
                                     p.khz = 44;
                                     drop(p);
                                     app.notify_song(&track);
+                                    app.song_cover(&track);
+                                    app.views[0].set_tooltip_text(Some(&track.label()));
                                     app.status(&format!("{} (Spotify 320 kbps)", track.label()));
                                     app.update_timer();
                                     return;
@@ -3099,13 +3293,10 @@ impl App {
             if let Some(tok) = tok {
                 let uri_for_connect = track_uri.clone();
                 let job = app.services.rt.spawn(async move {
-                    let (devs, refreshed) = spotify_get(
-                        &tok,
-                        "https://api.spotify.com/v1/me/player/devices",
-                        &[],
-                    )
-                    .await
-                    .ok()?;
+                    let (devs, refreshed) =
+                        spotify_get(&tok, "https://api.spotify.com/v1/me/player/devices", &[])
+                            .await
+                            .ok()?;
                     let active_tok = refreshed.clone().unwrap_or(tok);
                     let list = devs["devices"].as_array()?;
                     let chosen = list
@@ -3147,6 +3338,11 @@ impl App {
                 return;
             }
             if app.play_id.get() != id {
+                return;
+            }
+            if !signed_in {
+                // Nobody signed in and no Spotify app: the way it plays without Premium.
+                app.play_spotify_via_ytm(track);
                 return;
             }
             if let Some(err) = direct_err {
@@ -3242,29 +3438,21 @@ impl App {
         let Some(creds) = self.sp_creds() else {
             return;
         };
-        let need_me = self.lib.sp_account.borrow().is_none();
+        let mut user = self.lib.sp_user.borrow().clone();
+        let need_me = self.lib.sp_account.borrow().is_none() || user.is_none();
         let app = self.clone();
         let login = self.catalog.login.get();
         self.services.task(
             async move {
+                const LISTS: &str = "https://api.spotify.com/v1/me/playlists?limit=50";
                 let (me_res, pl_res) = if need_me {
                     let (m, p) = tokio::join!(
                         spotify_get(&creds, "https://api.spotify.com/v1/me", &[]),
-                        spotify_get(
-                            &creds,
-                            "https://api.spotify.com/v1/me/playlists",
-                            &[("limit", "50")],
-                        ),
+                        spotify::all(&creds, LISTS, None),
                     );
                     (Some(m), p)
                 } else {
-                    let p = spotify_get(
-                        &creds,
-                        "https://api.spotify.com/v1/me/playlists",
-                        &[("limit", "50")],
-                    )
-                    .await;
-                    (None, p)
+                    (None, spotify::all(&creds, LISTS, None).await)
                 };
                 let mut refreshed = None;
                 let mut product = None;
@@ -3275,6 +3463,7 @@ impl App {
                             refreshed = t;
                         }
                         product = v["product"].as_str().map(String::from);
+                        user = v["id"].as_str().map(String::from).or(user);
                         v["display_name"]
                             .as_str()
                             .or_else(|| v["id"].as_str())
@@ -3286,23 +3475,21 @@ impl App {
                     }
                     None => None,
                 };
-                let pls = pl_res
-                    .ok()
-                    .map(|(v, t)| {
-                        if t.is_some() {
-                            refreshed = t;
-                        }
-                        v["items"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(decode_sp_playlist)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                (name, product, pls, refreshed, me_err)
+                let (lists, t) = pl_res.unwrap_or_default();
+                refreshed = t.or(refreshed);
+                let mut own = std::collections::HashSet::new();
+                for p in &lists {
+                    let owner = p["owner"]["id"].as_str().filter(|s| !s.is_empty());
+                    if owner.is_some() && owner == user.as_deref()
+                        || p["collaborative"].as_bool() == Some(true)
+                    {
+                        own.extend(p["id"].as_str().map(String::from));
+                    }
+                }
+                let pls: Vec<Track> = lists.iter().filter_map(decode_sp_playlist).collect();
+                (name, product, (user, pls, own), refreshed, me_err)
             },
-            move |(name, product, pls, tok, me_err)| {
+            move |(name, product, (user, pls, own), tok, me_err)| {
                 if app.catalog.login.get() != login {
                     return;
                 }
@@ -3317,6 +3504,8 @@ impl App {
                 } else if let Some(e) = me_err {
                     app.set_sp_login_error(e);
                 }
+                app.lib.sp_user.replace(user);
+                app.lib.sp_own.replace(own);
                 app.lib.sp_playlists.replace(pls);
                 if app.svc() == SP {
                     app.render_sp_sidebar();
@@ -3353,16 +3542,18 @@ impl App {
                         if let Some(t) = tok {
                             app.catalog.spotify.replace(Some(t));
                         }
-                        let mut rows = if append {
-                            app.lib.rows.take()
-                        } else {
-                            vec![]
-                        };
+                        let mut rows = if append { app.lib.rows.take() } else { vec![] };
                         rows.extend(decode(SP, &v));
                         let next_url = v["next"].as_str().map(String::from);
                         app.lib.show(rows, "Liked Songs");
                         app.lib.count.set_text("Spotify");
-                        app.lib.next.replace(next_url);
+                        let liked = Track {
+                            service: SP,
+                            kind: "liked".into(),
+                            title: "Liked Songs".into(),
+                            ..Track::empty()
+                        };
+                        app.lib.came_from(&liked, next_url);
                     }
                     Err(msg) => app.status(msg),
                 }
@@ -3484,7 +3675,7 @@ impl App {
             self.status("Connect to Spotify to view Saved Albums");
             return;
         };
-        let append = next.is_some();
+        let (append, before) = (next.is_some(), next.clone());
         let url = next.unwrap_or_else(|| "https://api.spotify.com/v1/me/albums?limit=50".into());
         let app = self.clone();
         let serial = self.lib.request_id();
@@ -3508,11 +3699,7 @@ impl App {
                         if let Some(t) = tok {
                             app.catalog.spotify.replace(Some(t));
                         }
-                        let mut rows = if append {
-                            app.lib.rows.take()
-                        } else {
-                            vec![]
-                        };
+                        let mut rows = if append { app.lib.rows.take() } else { vec![] };
                         rows.extend(
                             v["items"]
                                 .as_array()
@@ -3524,7 +3711,13 @@ impl App {
                         app.show_cards(rows, "Saved Albums", "Spotify");
                         app.lib.next.replace(next_url);
                     }
-                    Err(msg) => app.status(msg),
+                    Err(msg) => {
+                        // (the page can be asked for again)
+                        if append {
+                            app.lib.next.replace(before);
+                        }
+                        app.status(msg)
+                    }
                 }
             },
         );
@@ -3543,8 +3736,8 @@ impl App {
         self.services.task(
             async move {
                 let fallback_genres = ["indie", "rock", "electronic", "hip hop", "jazz", "soul"];
-                let mut genre = fallback_genres[rand::random::<usize>() % fallback_genres.len()]
-                    .to_string();
+                let mut genre =
+                    fallback_genres[rand::random::<usize>() % fallback_genres.len()].to_string();
                 let mut refreshed = None;
                 if let Ok((top, t)) = spotify_get(
                     &creds,
@@ -3575,27 +3768,22 @@ impl App {
                     }
                 }
                 let q = format!("genre:\"{genre}\"");
-                let (v, t2) = spotify_get(
-                    &creds,
-                    "https://api.spotify.com/v1/search",
-                    &[("q", q.as_str()), ("type", "track"), ("limit", "25")],
-                )
-                .await?;
+                // (a few at a time: some logins may not ask for more at once)
+                let songs = |v: &Value| -> Vec<Track> {
+                    let items = v["items"].as_array().into_iter().flatten();
+                    items.filter_map(|t| decode_sp_track(t, "", "")).collect()
+                };
+                let (v, t2) = spotify::search(&creds, &q, "track", None).await?;
                 if t2.is_some() {
                     refreshed = t2;
                 }
-                let mut rows = decode(SP, &v);
+                let mut rows = songs(&v);
                 if rows.is_empty() {
-                    let (v2, t3) = spotify_get(
-                        &creds,
-                        "https://api.spotify.com/v1/search",
-                        &[("q", genre.as_str()), ("type", "track"), ("limit", "25")],
-                    )
-                    .await?;
+                    let (v2, t3) = spotify::search(&creds, &genre, "track", None).await?;
                     if t3.is_some() {
                         refreshed = t3;
                     }
-                    rows = decode(SP, &v2);
+                    rows = songs(&v2);
                 }
                 Ok::<_, &'static str>((genre, rows, refreshed))
             },
@@ -3643,14 +3831,7 @@ impl App {
         self.lib.count.set_text("Spotify");
         self.status("Loading podcasts…");
         self.services.task(
-            async move {
-                spotify_get(
-                    &creds,
-                    "https://api.spotify.com/v1/search",
-                    &[("q", topic), ("type", "show"), ("limit", "20")],
-                )
-                .await
-            },
+            async move { spotify::search(&creds, topic, "show", None).await },
             move |res| {
                 if !app.lib.is_current(serial)
                     || app.svc() != SP
@@ -3663,9 +3844,8 @@ impl App {
                         if let Some(t) = tok {
                             app.catalog.spotify.replace(Some(t));
                         }
-                        let rows: Vec<Track> = v
-                            .pointer("/shows/items")
-                            .and_then(Value::as_array)
+                        let rows: Vec<Track> = v["items"]
+                            .as_array()
                             .into_iter()
                             .flatten()
                             .filter_map(decode_sp_show)
@@ -3717,16 +3897,8 @@ impl App {
         let q_req = query.clone();
         self.services.task(
             async move {
-                if let Some(url) = next {
-                    spotify_get(&creds, &url, &[]).await
-                } else {
-                    spotify_get(
-                        &creds,
-                        "https://api.spotify.com/v1/search",
-                        &[("q", q_req.as_str()), ("type", tab), ("limit", "25")],
-                    )
-                    .await
-                }
+                let q = searchcmd::Search::parse(&q_req).for_spotify();
+                spotify::search(&creds, &q, tab, next.as_deref()).await
             },
             move |res| {
                 if !app.lib.is_current(serial)
@@ -3740,18 +3912,8 @@ impl App {
                         if let Some(t) = tok {
                             app.catalog.spotify.replace(Some(t));
                         }
-                        let mut rows = if append {
-                            app.lib.rows.take()
-                        } else {
-                            vec![]
-                        };
-                        let section = match tab {
-                            "album" => &v["albums"],
-                            "artist" => &v["artists"],
-                            "playlist" => &v["playlists"],
-                            "show" => &v["shows"],
-                            _ => &v["tracks"],
-                        };
+                        let mut rows = if append { app.lib.rows.take() } else { vec![] };
+                        let section = &v;
                         let next_url = section["next"].as_str().map(String::from);
                         rows.extend(
                             section["items"]
@@ -3789,71 +3951,7 @@ impl App {
         );
     }
     pub(super) fn spotify_browse(self: &Rc<Self>, item: &Track) {
-        let Some(creds) = self.sp_creds() else {
-            self.status("Connect to Spotify first");
-            return;
-        };
-        let kind = item.kind.clone();
-        let id = item.id.clone();
-        let title = item.title.clone();
-        let cover = item.cover.clone();
-        let url = match kind.as_str() {
-            "album" => format!("https://api.spotify.com/v1/albums/{id}/tracks"),
-            "artist" => format!("https://api.spotify.com/v1/artists/{id}/albums"),
-            "playlist" => format!("https://api.spotify.com/v1/playlists/{id}/tracks"),
-            "show" => format!("https://api.spotify.com/v1/shows/{id}/episodes"),
-            _ => return,
-        };
-        let app = self.clone();
-        let serial = self.lib.request_id();
-        let login = self.catalog.login.get();
-        self.lib.show(vec![], &title);
-        self.lib.count.set_text("Spotify");
-        self.status("Loading…");
-        self.services.task(
-            async move { spotify_get(&creds, &url, &[("limit", "50")]).await },
-            move |res| {
-                if !app.lib.is_current(serial)
-                    || app.svc() != SP
-                    || app.catalog.login.get() != login
-                {
-                    return;
-                }
-                match res {
-                    Ok((v, tok)) => {
-                        if let Some(t) = tok {
-                            app.catalog.spotify.replace(Some(t));
-                        }
-                        if kind == "artist" {
-                            let rows: Vec<Track> = v["items"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(decode_sp_album)
-                                .collect();
-                            app.show_cards(rows, &title, "Spotify");
-                        } else {
-                            let rows: Vec<Track> = v["items"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|row| match kind.as_str() {
-                                    "album" => decode_sp_track(row, &title, &cover),
-                                    "playlist" => {
-                                        decode_sp_track(row.get("track").unwrap_or(row), "", "")
-                                    }
-                                    "show" => decode_sp_episode(row, &title, &cover),
-                                    _ => None,
-                                })
-                                .collect();
-                            app.lib.show(rows, &title);
-                            app.lib.count.set_text("Spotify");
-                        }
-                    }
-                    Err(msg) => app.status(msg),
-                }
-            },
-        );
+        self.spotify_open(item.clone(), None)
     }
     pub(super) fn spotify_load_chip(self: &Rc<Self>, chip: &'static str) {
         if chip == "playlists" {
@@ -3864,52 +3962,43 @@ impl App {
         };
         let app = self.clone();
         let login = self.catalog.login.get();
-        let (url, query): (&str, &[(&str, &str)]) = match chip {
-            "podcasts" => ("https://api.spotify.com/v1/me/shows", &[("limit", "50")]),
-            "albums" => ("https://api.spotify.com/v1/me/albums", &[("limit", "50")]),
+        let (url, section) = match chip {
+            "podcasts" => ("https://api.spotify.com/v1/me/shows?limit=50", None),
+            "albums" => ("https://api.spotify.com/v1/me/albums?limit=50", None),
             "artists" => (
-                "https://api.spotify.com/v1/me/following",
-                &[("type", "artist"), ("limit", "50")],
+                "https://api.spotify.com/v1/me/following?type=artist&limit=50",
+                Some("artists"),
             ),
             _ => return,
         };
         self.services.task(
-            async move { spotify_get(&creds, url, query).await },
+            async move { spotify::all(&creds, url, section).await },
             move |res| {
                 if app.catalog.login.get() != login {
                     return;
                 }
-                if let Ok((v, tok)) = res {
+                if let Ok((rows, tok)) = res {
                     if let Some(t) = tok {
                         app.catalog.spotify.replace(Some(t));
                     }
                     match chip {
                         "podcasts" => {
-                            let items: Vec<Track> = v["items"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
+                            let items: Vec<Track> = rows
+                                .iter()
                                 .filter_map(|row| decode_sp_show(&row["show"]))
                                 .collect();
                             app.lib.sp_shows.replace(Some(items));
                         }
                         "albums" => {
-                            let items: Vec<Track> = v["items"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
+                            let items: Vec<Track> = rows
+                                .iter()
                                 .filter_map(|row| decode_sp_album(&row["album"]))
                                 .collect();
                             app.lib.sp_albums.replace(Some(items));
                         }
                         "artists" => {
-                            let items: Vec<Track> = v
-                                .pointer("/artists/items")
-                                .and_then(Value::as_array)
-                                .into_iter()
-                                .flatten()
-                                .filter_map(decode_sp_artist)
-                                .collect();
+                            let items: Vec<Track> =
+                                rows.iter().filter_map(decode_sp_artist).collect();
                             app.lib.sp_artists.replace(Some(items));
                         }
                         _ => {}
@@ -4080,7 +4169,7 @@ mod tests {
             ..Track::empty()
         };
         let candidates = [wrong_cover, exact];
-        let picked = pick_best_ytm_match(&target, &candidates).unwrap();
+        let picked = ytm_matches(&target, &candidates)[0];
         assert_eq!(picked.id, "bbbbbbbbbbb");
     }
     #[test]
@@ -4109,7 +4198,10 @@ mod tests {
         );
         let mut hashes = std::collections::HashMap::new();
         scan_hashes_in_js(&js, &mut hashes);
-        assert_eq!(hashes.get("fetchLibraryTracks").map(String::as_str), Some(h1));
+        assert_eq!(
+            hashes.get("fetchLibraryTracks").map(String::as_str),
+            Some(h1)
+        );
         assert_eq!(hashes.get("addToPlaylist").map(String::as_str), Some(h2));
 
         let chunks = parse_rspack_chunk_urls(
@@ -4122,8 +4214,7 @@ mod tests {
                 && u == "https://open.spotifycdn.com/cdn/build/web-player/xpui-routes-search.aaaa1111.js"
         }));
         assert!(chunks.iter().any(|(n, u)| {
-            n == "789"
-                && u == "https://open.spotifycdn.com/cdn/build/web-player/789.cccc3333.js"
+            n == "789" && u == "https://open.spotifycdn.com/cdn/build/web-player/789.cccc3333.js"
         }));
     }
     #[test]
@@ -4230,5 +4321,28 @@ mod tests {
         let ep = decode_sp_episode(&ep_json, "Tech Cast", "").unwrap();
         assert_eq!(ep.title, "Ep 1");
         assert_eq!(ep.dur, 1800000);
+    }
+}
+#[test]
+#[ignore = "network"]
+fn songs_play_without_an_account() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    // The album version of the second one is not available everywhere.
+    for (artist, title, dur) in [
+        ("Rick Astley", "Never Gonna Give You Up", 213_000),
+        ("Pitbull, TJR", "Don't Stop the Party (feat. TJR)", 206_000),
+    ] {
+        let t = Track {
+            service: SP,
+            kind: "track".into(),
+            artist: artist.into(),
+            title: title.into(),
+            dur,
+            ..Track::empty()
+        };
+        let at = std::time::Instant::now();
+        let found = rt.block_on(sound_for(&t, None)).map(|(id, _)| id);
+        println!("{}: {found:?} after {:?}", t.label(), at.elapsed());
+        assert!(found.is_ok() || found == Err(ytm::ROBOT));
     }
 }

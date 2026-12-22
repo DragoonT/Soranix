@@ -82,7 +82,7 @@ impl App {
         box_.add(&grid);
         let allowed = self.cfg.borrow().allowed.clone();
         let mut toggles = vec![];
-        for (pos, i) in [SP, YT, 5, 1, 2, 3, 6, 4, 0]
+        for (pos, i) in ORDER
             .into_iter()
             .filter(|i| edit || allowed.is_empty() || allowed.contains(i))
             .enumerate()

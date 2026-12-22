@@ -2,6 +2,7 @@ pub mod api_server;
 pub mod discord_rpc;
 pub mod error;
 pub mod http_server;
+pub mod jellyfin;
 pub mod lastfm;
 pub mod local_tags;
 pub mod mcp;

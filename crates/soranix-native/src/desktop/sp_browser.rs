@@ -137,8 +137,8 @@ pub(super) fn find_login_browser() -> Option<PathBuf> {
 }
 
 fn free_local_port() -> Result<u16, &'static str> {
-    let listener =
-        std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "Unable to allocate debug port")?;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|_| "Unable to allocate debug port")?;
     let port = listener
         .local_addr()
         .map_err(|_| "Unable to inspect debug port")?
@@ -168,7 +168,11 @@ fn encode_ws_frame(opcode: u8, payload: &[u8], mask_key: [u8; 4]) -> Vec<u8> {
 }
 
 enum DecodedFrame {
-    Complete { fin: bool, opcode: u8, payload: Vec<u8> },
+    Complete {
+        fin: bool,
+        opcode: u8,
+        payload: Vec<u8>,
+    },
     NeedMore,
     Invalid,
 }
@@ -296,8 +300,8 @@ impl CdpWs {
             }
             buf.extend_from_slice(&tmp[..n]);
         };
-        let header_str = std::str::from_utf8(&buf[..header_end])
-            .map_err(|_| "Invalid WebSocket handshake")?;
+        let header_str =
+            std::str::from_utf8(&buf[..header_end]).map_err(|_| "Invalid WebSocket handshake")?;
         let status_line = header_str.lines().next().unwrap_or("");
         if !status_line.contains(" 101 ") {
             return Err("DevTools WebSocket upgrade rejected");
@@ -507,7 +511,10 @@ impl CdpCaptureState {
         let params = &ev["params"];
         match method {
             "Network.requestWillBeSent" => {
-                let url = params.pointer("/request/url").and_then(Value::as_str).unwrap_or("");
+                let url = params
+                    .pointer("/request/url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 if !is_spotify_host_url(url) {
                     return;
                 }
@@ -535,7 +542,10 @@ impl CdpCaptureState {
                 }
             }
             "Network.responseReceived" => {
-                let url = params.pointer("/response/url").and_then(Value::as_str).unwrap_or("");
+                let url = params
+                    .pointer("/response/url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let req_id = params["requestId"].as_str().unwrap_or("");
                 if req_id.is_empty() {
                     return;
@@ -971,14 +981,13 @@ pub(super) async fn capture_spotify_login(
         }
         state.fetch_ready_bodies(&mut ws).await;
 
-        let cookies_val = match cdp_call_state(&mut ws, &mut state, "Storage.getCookies", json!({}))
-            .await
-        {
-            Ok(v) => v,
-            Err(_) => cdp_call_state(&mut ws, &mut state, "Network.getAllCookies", json!({}))
-                .await
-                .unwrap_or(Value::Null),
-        };
+        let cookies_val =
+            match cdp_call_state(&mut ws, &mut state, "Storage.getCookies", json!({})).await {
+                Ok(v) => v,
+                Err(_) => cdp_call_state(&mut ws, &mut state, "Network.getAllCookies", json!({}))
+                    .await
+                    .unwrap_or(Value::Null),
+            };
         let sp_dc = extract_sp_dc_from_cdp(&cookies_val);
         let cur_url = cdp_call_state(
             &mut ws,
@@ -988,7 +997,11 @@ pub(super) async fn capture_spotify_login(
         )
         .await
         .ok()
-        .and_then(|v| v.pointer("/result/value").and_then(Value::as_str).map(String::from))
+        .and_then(|v| {
+            v.pointer("/result/value")
+                .and_then(Value::as_str)
+                .map(String::from)
+        })
         .unwrap_or_default();
 
         let Some(dc) = sp_dc else {
@@ -1228,7 +1241,10 @@ mod tests {
         // 64-bit extended length header
         let mut big = vec![0x81, 127];
         big.extend_from_slice(&(70_000u64).to_be_bytes());
-        assert!(matches!(try_decode_ws_frame(&big).0, DecodedFrame::NeedMore));
+        assert!(matches!(
+            try_decode_ws_frame(&big).0,
+            DecodedFrame::NeedMore
+        ));
         big.extend(std::iter::repeat_n(b'x', 70_000));
         let (decoded, used) = try_decode_ws_frame(&big);
         assert_eq!(used, big.len());
@@ -1240,7 +1256,9 @@ mod tests {
 
     #[tokio::test]
     async fn ws_fragmented_and_ping_handling() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
@@ -1264,7 +1282,9 @@ mod tests {
             let n = sock.read(&mut pong_buf).await.unwrap();
             let (frame, _) = try_decode_ws_frame(&pong_buf[..n]);
             match frame {
-                DecodedFrame::Complete { opcode, payload, .. } => {
+                DecodedFrame::Complete {
+                    opcode, payload, ..
+                } => {
                     assert_eq!(opcode, 0xA);
                     assert_eq!(payload, b"hi");
                 }

@@ -227,3 +227,7 @@ window#native.csd decoration,
     color:#ff7070;
     font:12px Arial,sans-serif;
 }
+
+#corner { background: #000; border: 1px solid #00e000; }
+#corner-title { color: #fff; font: bold 13px Tahoma, Arial, Sans; }
+#corner-text { color: #00e000; font: 12px Tahoma, Arial, Sans; }
