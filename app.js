@@ -615,12 +615,14 @@ function drawVis() {
   const cv = $('#viscv'), c = cv.getContext('2d'), W = cv.width, H = cv.height;
   const playing = S.track && !S.paused && !S.stopped, t = performance.now() / 1000;
   // (the oscilloscope has no bars to fall: it's done as soon as the music stops)
-  const settled = !playing && (S.visMode !== 0 || (vis.bars.every(b => b < 0.01) && vis.peaks.every(p => p < 0.02)));
+  // (turned off: wiped once, not 30 times a second)
+  const settled = S.visMode === 2 || !playing && (S.visMode !== 0 || (vis.bars.every(b => b < 0.01) && vis.peaks.every(p => p < 0.02)));
   if (settled && visIdle) return; // already blank: no repaint
   visIdle = settled;
   c.clearRect(0, 0, W, H);
   if (S.visMode === 2) return;
   if (!settled) visBg(c, W, H);
+  if (playing && AUD.rest) audWake();
   if (playing && audioLive()) return drawRealVis(c, W, H);
   if (S.visMode === 1) {
     for (let x = 0; x < W; x++) {
@@ -676,7 +678,7 @@ let lastFrame = 0;
    (the browser doesn't: background throttling is off so playback keeps going). */
 S.layerHidden = false;
 const unseen = () => document.visibilityState === 'hidden' || S.layerHidden;
-window.desktop?.onLayerShown?.(v => { S.layerHidden = !v; if (v) { lastTimeKey = ''; visIdle = false; VZ.idle = false; } });
+window.desktop?.onLayerShown?.(v => { S.layerHidden = !v; if (v) { lastTimeKey = ''; visIdle = false; VZ.idle = false; } setTimeout(audRestTick, 0); });
 /* While nothing moves (paused or stopped, the visualizer settled, no Visualizer window), and
    while nobody can see Soranix, the next look comes from a light timer instead of every screen
    refresh, so Chromium's drawing (and the graphics process) can rest. Playing is unchanged. */
@@ -684,8 +686,11 @@ const frameCalm = () => unseen() || (!(S.track && !S.paused && !S.stopped) && vi
 function frame(now) {
   // ~30 frames a second is plenty: after one, the screen's next refreshes are slept through (a fast
   // screen has 120 a second or more, and each one asked for costs Chromium work even if nothing's drawn)
-  const calm = frameCalm(), early = !calm && now - lastFrame < 1000 / 30 - 2;
-  if (calm) setTimeout(() => frame(performance.now()), unseen() ? 250 : 70);
+  const calm = frameCalm(), early = !calm && isShown('vz') && now - lastFrame < 1000 / 30 - 2;
+  // (the Visualizer window moves with the screen's refreshes. Without it a plain timer does, 20 times a second: asking for
+  // a refresh makes Chromium put the whole screen together again, also when nothing on it changed: #84)
+  const timed = !calm && !isShown('vz');
+  if (calm || timed) setTimeout(() => frame(performance.now()), timed ? 1000 / 20 : unseen() ? 250 : 70);
   else if (early) requestAnimationFrame(frame);
   else setTimeout(() => requestAnimationFrame(frame), 24);
   if (unseen() || early) return;                              // minimized / in the tray: draw nothing
@@ -4834,9 +4839,10 @@ async function showAbout(tab = 'about') {
    player and SoundCloud play here) and, while YouTube Music plays, the hidden YouTube Music
    window (see capture-target in main.js). Both go into one analyser, locally. If nothing can be
    heard, the visualizers fall back to the simulated beat. */
-const AUD = { ctx: null, src: null, mix: null, an: null, freq: null, time: null, start: null, ok: false, heardAt: 0, srcs: {}, busy: {} };
+const AUD = { ctx: null, src: null, mix: null, an: null, freq: null, time: null, start: null, ok: false, heardAt: 0, srcs: {}, busy: {}, rest: false, had: new Set() };
 // listen to one of Soranix's windows: 'page' or 'ytm'
 async function audioListen(which) {
+  if (AUD.rest) { AUD.had.add(which); return true; }   // (nothing to draw now: when it wakes)
   if (AUD.srcs[which] || AUD.busy[which]) return !!AUD.srcs[which];
   AUD.busy[which] = true;
   try {
@@ -4873,9 +4879,31 @@ async function audioStart() {
   AUD.ok = await audioListen('page');
   if (AUD.ok) AUD.src = AUD.mix;
   // YouTube Music plays in its own window: listened to as well while it's the service
-  setInterval(() => { if (AUD.ok && YT.on && YT.svc === 'ytm' && !AUD.srcs.ytm) audioListen('ytm'); }, 3000);
+  setInterval(() => { if (AUD.ok && !AUD.rest && YT.on && YT.svc === 'ytm' && !AUD.srcs.ytm) audioListen('ytm'); }, 3000);
   return AUD.ok;
 }
+/* Nobody sees Soranix, or nothing has played for a while: the listening ends, as nothing is drawn from
+   it (it costs the processor as long as it's on: #84). Back as soon as there's something to show, or
+   when the lyrics listener needs it. */
+let audQuietAt = 0;
+function audRestTick() {
+  if (!AUD.ok) return;
+  const playing = S.track && !S.paused && !S.stopped, listener = typeof LSN !== 'undefined' && LSN.on;
+  if (playing && (listener || !unseen())) { audQuietAt = 0; if (AUD.rest) audWake(); return; }
+  audQuietAt ||= Date.now();
+  if (Date.now() - audQuietAt < 5000) return;
+  AUD.rest = true;
+  for (const [k, src] of Object.entries(AUD.srcs)) { AUD.had.add(k); delete AUD.srcs[k]; src.mediaStream.getTracks().forEach(t => t.stop()); src.disconnect(); }
+  if (AUD.ctx.state === 'running') AUD.ctx.suspend().catch(() => {});
+}
+function audWake() {
+  if (!AUD.rest) return;
+  AUD.rest = false; audQuietAt = 0; AUD.heardAt = performance.now();   // (no simulated beat while it starts)
+  AUD.ctx.resume().catch(() => {});
+  for (const k of new Set(['page', ...AUD.had])) audioListen(k);
+  AUD.had.clear();
+}
+setInterval(audRestTick, 1000);
 /* true while the capture actually hears something (checked a few times a second) */
 function audioLive() {
   if (!AUD.ok) return false;
