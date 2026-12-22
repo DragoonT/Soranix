@@ -1196,7 +1196,7 @@ function renderTreeHead() {
 const DC_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M20.32 4.37a19.8 19.8 0 0 0-4.89-1.52c-.21.38-.45.87-.61 1.25a18.3 18.3 0 0 0-5.49 0c-.16-.38-.4-.87-.62-1.25a19.7 19.7 0 0 0-4.88 1.52C.53 9.05-.32 13.58.1 18.06a19.9 19.9 0 0 0 6.07 3.06c.49-.67.93-1.38 1.3-2.12-.71-.27-1.4-.6-2.04-.98.17-.13.34-.26.5-.4 3.93 1.8 8.18 1.8 12.06 0 .16.14.33.27.5.4-.65.38-1.33.71-2.04.98.37.74.81 1.45 1.3 2.12a19.8 19.8 0 0 0 6.07-3.06c.5-5.18-.84-9.67-3.55-13.69zM8.02 15.33c-1.18 0-2.16-1.09-2.16-2.42s.96-2.42 2.16-2.42 2.18 1.1 2.16 2.42c0 1.33-.96 2.42-2.16 2.42zm7.98 0c-1.18 0-2.16-1.09-2.16-2.42s.95-2.42 2.16-2.42 2.18 1.1 2.16 2.42c0 1.33-.95 2.42-2.16 2.42z"/></svg>';
 function thToggles() {
   return `<button class="btn sm th-tog${isShown('eq') ? ' on' : ''}" id="tog-eq" title="Up Next (the play queue)"><i></i>UP</button>` +
-    `<button class="btn sm th-tog${DCA.on && !dcOff() ? ' on' : ''}" id="tog-dc"${dcOff() ? ' disabled' : ''} title="${dcOff() ? 'Discord activity is not available with Spotify Free' : "Discord: show what you're listening to"}"><i></i>${DC_ICON}</button>` +
+    (dcOff() ? '' : `<button class="btn sm th-tog${DCA.on ? ' on' : ''}" id="tog-dc" title="Discord: show what you're listening to"><i></i>${DC_ICON}</button>`) +
     // Spotify only: the crown switches Spotify Premium (lit) and Spotify Free
     (YT.on || !window.desktop?.spw ? '' : `<button class="btn sm th-tog${spPremium() ? ' on' : ''}" id="tog-sp" title="${spPremium() ? 'Spotify Premium: click for Spotify Free (no Premium needed)' : 'Spotify Free: click for Spotify Premium'}"><i></i>${CROWN_ICON}</button>`);
 }
@@ -1204,7 +1204,7 @@ const spPremium = () => !(typeof spfOn === 'function' && spfOn());
 const CROWN_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M2 7l5 4 5-7 5 7 5-4-2 11H4L2 7zm2 13h16v2H4v-2z"/></svg>';
 function thTogglesWire() {
   $('#tog-eq').onclick = () => showWin('eq', !isShown('eq'));
-  $('#tog-dc').onclick = () => toggleDiscord();
+  if ($('#tog-dc')) $('#tog-dc').onclick = () => toggleDiscord();
   if ($('#tog-sp')) $('#tog-sp').onclick = async () => {
     const free = spPremium();   // (Premium now: going to Free)
     const r = await winDialog({ title: 'SPOTIFY', ok: 'Switch',
@@ -2462,7 +2462,7 @@ function mainMenu(e) {
     ['Open file(s)...', () => typeof lfOpenFiles === 'function' && lfOpenFiles()],
     ['Add folder...', () => typeof lfAddFolder === 'function' && lfAddFolder()],
     // (also the library header's Discord button)
-    ...(!(typeof locOn === 'function' && locOn()) ? [{ label: 'Discord: show what I am listening to', check: DCA.on && !dcOff(), disabled: dcOff(), fn: () => toggleDiscord() }] : []),
+    ...(!dcOff() ? [{ label: 'Discord: show what I am listening to', check: DCA.on, fn: () => toggleDiscord() }] : []),
     '-',
     { label: 'Size', sub: () => {
       const cur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z')) || 1;
@@ -6165,8 +6165,9 @@ const DCA = { on: LS.get('discord', false), last: '', sentAt: 0, warned: '', cle
 const DC_LOGO = 'https://raw.githubusercontent.com/mixooo/Soranix/main/icons/';
 const DC_LOGOS = { spotify: DC_LOGO + 'discord-spotify.png', ytm: DC_LOGO + 'discord-ytm.png', sc: DC_LOGO + 'discord-sc.png' };
 const dcSvc = () => (YT.on ? YT.svc : 'spotify');
-// Spotify Free: no Discord activity (its button is off); the setting is kept for Premium and the other services
-const dcOff = () => typeof spfOn === 'function' && spfOn();
+// only Spotify Premium, YouTube Music and SoundCloud have Discord activity: anywhere else its button and menu line
+// aren't there and nothing is sent. The on/off choice is kept for when you're back in one of the three
+const dcOff = () => !['spotify', 'ytm', 'sc'].includes(dcSvc()) || (typeof spfOn === 'function' && spfOn());
 const dcAppId = () => (dcOff() ? '' : String(LS.get('discordApps', {})[dcSvc()] || '').trim());
 function dcActivity() {
   const t = S.track;
@@ -6205,7 +6206,7 @@ async function dcUpdate(force = false) {
 setInterval(() => dcUpdate(false), 2000);
 function toggleDiscord() {
   if (!window.desktop?.discord) return showMsg('DISCORD ACTIVITY NEEDS THE DESKTOP APP', 2500);
-  if (dcOff()) return showMsg('DISCORD ACTIVITY IS NOT AVAILABLE WITH SPOTIFY FREE', 3000);
+  if (dcOff()) return;
   if (!DCA.on && !dcAppId()) { showMsg(`ADD THE DISCORD APP ID FOR ${SVC_NAME[dcSvc()].toUpperCase()} FIRST`, 3000); return discordSettings(); }
   DCA.on = !DCA.on; LS.set('discord', DCA.on);
   $('#tog-dc')?.classList.toggle('on', DCA.on);

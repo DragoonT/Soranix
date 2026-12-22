@@ -259,7 +259,7 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 - Sign in with any Spotify account, free ones too. Your library, playlists, podcasts, artists and search come from Spotify's web player; each song plays from YouTube Music.
 - Each song is matched on YouTube Music by title, artist and length. Wrong one? Song info > **Wrong song? Pick another** fixes it for good.
 - Your changes save on Spotify: like and unlike, add songs to a playlist (also by dragging a song onto it), remove songs, drag to reorder, create and delete playlists, save other people's.
-- The **crown** button in the library (next to Discord) switches between Spotify Premium (lit) and Spotify Free in one click, without signing in again.
+- The **crown** button in the library's header switches between Spotify Premium (lit) and Spotify Free in one click, without signing in again.
 
 **Local player: your own music files**
 - MP3, FLAC, M4A, OGG / Opus and WAV, with their tags, covers (embedded, or `cover.jpg` / `folder.jpg`) and lyrics (an `.lrc` file next to the song, or lyrics in the file).
@@ -330,7 +330,7 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 - Clicking an artist opens the artist window with a Wikipedia bio, details and links (MusicBrainz), looked up by name.
 
 **Discord activity**
-- The Discord button (next to shuffle) shows **"Listening to YouTube Music"** or **"Listening to SoundCloud"** on your Discord profile, with the song, artist, cover and a progress bar. Nothing shows while paused.
+- The Discord button (in the library's header, with Spotify Premium, YouTube Music and SoundCloud only) shows **"Listening to YouTube Music"** or **"Listening to SoundCloud"** on your Discord profile, with the song, artist, cover and a progress bar. Nothing shows while paused.
 - One-time setup in **Settings > Discord activity...**: make a Discord application per service in Discord's Developer Portal (named "YouTube Music" / "SoundCloud", which is what the title shows) and paste its Application ID. For Spotify, Discord already shows your listening by itself when Spotify is connected in Discord.
 
 **Last.fm scrobbling**
