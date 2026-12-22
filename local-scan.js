@@ -2,7 +2,8 @@
    the new and changed ones. main.js calls scanInBackground(); this same file is the worker thread
    that does the reading, so a big music folder never holds up the windows or the music.
    job: { folders, files, known: { path: 'mtime:size:tags version' }, force }
-   answer: [[path, tags]] for every music file found; tags is null when the file is as it was. */
+   answer: [[path, tags]] for every music file found; tags is null when the file is as it was, or
+   can't be read just now (another program has it open): it's kept as it was, and tried again next time. */
 const fs = require('fs');
 const path = require('path');
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
@@ -29,13 +30,14 @@ function scan({ folders, files, known = {}, force = false }, told) {
   let last = Date.now(), n = 0;
   for (const fp of found) {
     n++;
-    let st; try { st = fs.statSync(fp); } catch { continue; }
+    const unread = e => { if (known[fp] && e.code !== 'ENOENT') out.push([fp, null]); };
+    let st; try { st = fs.statSync(fp); } catch (e) { unread(e); continue; }
     if (!force && known[fp] === stamp({ mtimeMs: st.mtimeMs, size: st.size, v: TAGS_V })) { out.push([fp, null]); continue; }
     try {
       const c = readTags(fp, false, covers);
       delete c.cover; delete c.lyrics;
       out.push([fp, c]);
-    } catch { continue; }
+    } catch (e) { unread(e); continue; }
     if (told && Date.now() - last > 500) { last = Date.now(); told(n, found.size); }
   }
   return out;

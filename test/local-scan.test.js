@@ -33,6 +33,16 @@ test('files read before and not changed are not read again', () => {
   fs.writeFileSync(b, 'changed, and longer than it was');
   assert.deepEqual(scan({ ...job, known }).filter(x => x[1]).map(x => x[0]), [b]);
 });
+test('a song that cannot be opened now (another program has it) stays as it was; one that is gone does not', () => {
+  const known = Object.fromEntries(scan(job).map(([fp, t]) => [fp, stamp(t)])), real = fs.openSync, lost = put('Album/Gone.mp3');
+  known[lost] = known[a]; fs.rmSync(lost);
+  fs.openSync = (p, ...rest) => { if (p === a) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real(p, ...rest); };
+  try {
+    const got = new Map(scan({ ...job, known, force: true }));
+    assert.equal(got.get(a), null); assert.ok(got.has(a), 'still in the answer'); assert.ok(got.get(b)); assert.ok(!got.has(lost));
+    assert.ok(!new Map(scan(job)).has(a), 'never read before: nothing to keep');
+  } finally { fs.openSync = real; }
+});
 test('a cover is looked for once in a folder', () => {
   const covers = new Map(); readTags(a, false, covers); const [one] = covers.values();
   covers.set(path.dirname(b), 'asked before'); assert.equal(readTags(b, false, covers).folderCover, 'asked before'); assert.match(one, /cover\.jpg$/);
