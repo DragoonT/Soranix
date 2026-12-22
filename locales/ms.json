@@ -2094,5 +2094,19 @@
   "Classic": "Klasik",
   "8-bit": "8-bit",
   "TEXT FONT: __I18N_0__": "FON TEKS: __I18N_0__",
-  "Text fonts: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous and Varela Round (SIL Open Font License)": "Fon teks: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous dan Varela Round (SIL Open Font License)"
+  "Text fonts: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous and Varela Round (SIL Open Font License)": "Fon teks: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous dan Varela Round (SIL Open Font License)",
+  "DOWNLOAD SONGS": "MUAT TURUN LAGU",
+  "From people you follow": "Daripada orang yang anda ikuti",
+  "Open this song's page on SoundCloud": "Buka halaman lagu ini di SoundCloud",
+  "SOUNDCLOUD": "SOUNDCLOUD",
+  "SOUNDCLOUD SONGS LEFT OUT: THEY CAN'T BE DOWNLOADED": "LAGU SOUNDCLOUD DIKETEPIKAN: TIDAK BOLEH DIMUAT TURUN",
+  "SoundCloud songs can't be downloaded: SoundCloud's rules for apps don't allow it.": "Lagu SoundCloud tidak boleh dimuat turun: peraturan SoundCloud untuk aplikasi tidak membenarkannya.",
+  "SoundCloud's sign-in page opens in your browser. Sign in there and let it open Soranix again.": "Halaman log masuk SoundCloud dibuka dalam pelayar anda. Log masuk di sana dan benarkan ia membuka Soranix semula.",
+  "Uploaded by": "Dimuat naik oleh",
+  "Uploaded by __I18N_0__ • Listen on SoundCloud": "Dimuat naik oleh __I18N_0__ • Dengar di SoundCloud",
+  "You are logged out here, but SoundCloud could not be told. To take Soranix's access away there too, open soundcloud.com > Settings > Connections.": "Anda telah log keluar di sini, tetapi SoundCloud tidak dapat dimaklumkan. Untuk menarik balik akses Soranix di sana juga, buka soundcloud.com > Settings > Connections.",
+  "• Listen on SoundCloud": "• Dengar di SoundCloud",
+  "SoundCloud: SoundCloud API. Songs belong to the people who uploaded them": "SoundCloud: SoundCloud API. Lagu adalah milik orang yang memuat naiknya",
+  "YouTube Music: played through its own web player": "YouTube Music: dimainkan melalui pemain webnya sendiri",
+  "YouTube asked to slow down": "YouTube meminta supaya perlahan"
 }

@@ -180,7 +180,7 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 
 **YouTube Music needs no setup:** pick **YouTube Music** when Soranix starts (or click the logo on the player to switch). Sign in with your Google account from the library to get your Liked music and playlists; searching and Discover work without signing in.
 
-**SoundCloud needs no setup either:** pick **SoundCloud**; searching, Discover and playing work right away. For your Likes and playlists, use **Sign in to SoundCloud** in the library: SoundCloud's own sign-in page opens in a window, and once you're in, Soranix keeps the login fresh by itself. SoundCloud's bot check sometimes refuses sign-ins from some networks; then use **Sign in with authorized token** instead: open soundcloud.com in Firefox or Chrome, signed in, press F12 and copy the value of the `oauth_token` cookie (Firefox: Storage > Cookies; Chrome: Application > Cookies), then paste it into Soranix. It stays on your PC, is only sent to SoundCloud, and lasts about a day; Log out removes it.
+**SoundCloud needs no setup either:** pick **SoundCloud**; searching, Discover and playing work right away. For your Likes and playlists, use **Sign in to SoundCloud** in the library: SoundCloud's own sign-in page opens in your browser, which then opens Soranix again. Log out takes Soranix's access away at SoundCloud too.
 
 **Radio and TuneIn need no setup:** pick **Radio** or **TuneIn**. No account needed.
 
@@ -275,8 +275,7 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 - **YouTube Music:** the video's comments with replies; like them, post your own and subscribe. Times written in a comment jump to that moment.
 
 **Download and import**
-- Right-click songs or a playlist > **Download...**: M4A or MP3 with title, artist, album and cover, in a folder named after the playlist, plus an optional `.m3u8`. Spotify songs are matched on YouTube Music; SoundCloud songs come from SoundCloud, as the artist's original file when they allow downloads.
-- My lists > **SoundCloud link...**: paste a SoundCloud song, playlist, album or someone's page to download it.
+- Right-click songs or a playlist > **Download...**: M4A or MP3 with title, artist, album and cover, in a folder named after the playlist, plus an optional `.m3u8`. Spotify songs are matched on YouTube Music; SoundCloud songs can't be downloaded (SoundCloud's rules for apps).
 - My lists > **Import...**: open a playlist file (CSV from TuneMyMusic, Exportify, Soundiiz and others). Each song is found on YouTube Music and marked green, yellow or red; save it as a mixed playlist or download it.
 - The download tools ([yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg) aren't included: the first download fetches them from their official releases and checks their fingerprints.
 
@@ -291,9 +290,9 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 
 **SoundCloud (in test)**
 - A third service, with the skin in SoundCloud orange. Same windows and controls as the other two.
-- Search with Everything / Tracks / People / Albums / Playlists, Discover (SoundCloud's own sections as a grid of covers), your Likes and playlists.
+- Search with Tracks / People / Playlists, Discover (a few genres, and songs of the people you follow when you're signed in), your Likes and playlists.
 - Right-click a song to like it or add it to one of your SoundCloud playlists; right-click an album, artist or playlist to play, queue or add it without opening it.
-- Songs only on SoundCloud Go+ are marked "(Go+)" and skipped. If SoundCloud asks to check you're human, **Verify SoundCloud** appears in the library.
+- Songs only on SoundCloud Go+ are marked "(Go+)" and skipped. Now Playing names who uploaded the song, with a link to its SoundCloud page.
 
 **Radio (live stations)**
 - Tens of thousands of live internet radio stations from [Radio Browser](https://www.radio-browser.info/), a free, open directory. No account needed.
@@ -409,7 +408,7 @@ Saved copies take very little space (well under 1 MB for a typical library). Any
 - The visualizers analyse Soranix's own sound locally. Nothing is recorded or sent anywhere.
 - Outside Spotify (and Last.fm, if you connect it), Soranix only contacts public music databases: LRCLIB (lyrics), MusicBrainz and Wikipedia (artist info) and Deezer (related artists). It sends them song or artist names only.
 - In YouTube Music mode, Soranix plays through YouTube Music's own website in a hidden window, signed in with your Google account (if you sign in). Lyrics there also come from a public lyrics service, looked up by the song's YouTube ID.
-- In SoundCloud mode, Soranix asks SoundCloud's web API itself (with the public client ID SoundCloud's website uses) and plays SoundCloud's own stream links. Your SoundCloud token, if you add one, is kept on your PC and only sent to SoundCloud.
+- In SoundCloud mode, Soranix uses SoundCloud's official API. Not signed in, your searches and the songs you play are asked through a small server of Soranix's, which holds the app's key and saves nothing about you. Signed in, Soranix asks SoundCloud directly with your own token; that server only finishes and renews the sign-in. The token is kept encrypted on your PC. What SoundCloud answers isn't kept on disk.
 - The Discord activity is only sent to the Discord app on your PC (its local connection), and only while it's on and something plays.
 - Last.fm, only if you connect it: the song, artist, album, length and time you played it, sent to Last.fm with your Last.fm login. Your Last.fm API key and login stay on your PC.
 - Songs of other people's Spotify playlists come from Spotify's public embed player page (open.spotify.com/embed); nothing about you is sent with it.
@@ -421,7 +420,7 @@ Saved copies take very little space (well under 1 MB for a typical library). Any
 - Radio asks Radio Browser's public servers for stations (what you search, and a station's ID when you play it), then plays the station's own stream. Your favorite stations stay on your PC.
 - Navidrome talks only to the server you enter. Your password is never saved: only the server, user name and a login token (salt + hash), encrypted with Windows' own protection.
 - Song comments are read from the playing song's YouTube or SoundCloud page. Likes and posts are only sent when you press them, with your own account.
-- Downloads: the first one fetches yt-dlp and ffmpeg from their official GitHub releases; songs then come from YouTube Music or SoundCloud.
+- Downloads: the first one fetches yt-dlp and ffmpeg from their official GitHub releases; songs then come from YouTube Music.
 
 ## Building from source
 
@@ -472,6 +471,7 @@ lipo -create voice-arm64 voice-x86_64 -output helpers/voice-mac && rm voice-arm6
 | `plex.js`, `plex-main.js` | Plex: the player side, and the Plex client in the main process |
 | `pandora.js`, `pandora-main.js` | Pandora: stations in the player, and Pandora's JSON API (login, Blowfish, playlists) in the main process |
 | `tunein.js`, `tunein-main.js` | TuneIn: stations and podcasts in the player, and TuneIn's directory in the main process |
+| `soundcloud-main.js` | SoundCloud: its official API, sign-in (OAuth with PKCE), likes, playlists and streams, in the main process |
 | `radio.js`, `radio-main.js` | Radio: stations in the player, and the Radio Browser client in the main process |
 | `api.js`, `api-main.js` | Local API: the player's answers, and the server on `127.0.0.1:8889` |
 | `mcp-main.js` | Local API for AI agents: the MCP server on `127.0.0.1:8889/mcp`, and the setups it copies |

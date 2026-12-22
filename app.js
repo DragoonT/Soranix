@@ -312,7 +312,7 @@ setInterval(async () => {
 const curPos = () => (S.paused ? S.pos : S.dur > 0 ? Math.min(S.dur, S.pos + performance.now() - S.ts) : S.pos + performance.now() - S.ts);
 
 function ready() {
-  if (YT.on) { if (!YT.ready) showMsg(YT.blocked ? 'SOUNDCLOUD IS BLOCKING THIS CONNECTION FOR NOW - TRY AGAIN LATER' : W().up + ' IS STILL STARTING - ONE MOMENT', 2500); return YT.ready; }
+  if (YT.on) { if (!YT.ready) showMsg(W().up + ' IS STILL STARTING - ONE MOMENT', 2500); return YT.ready; }
   if (typeof spfOn === 'function' && spfOn()) {
     if (!S.deviceId) { showMsg('PLAYER STILL STARTING - TRY AGAIN IN A SECOND', 2500); return false; }
     return true;
@@ -2506,7 +2506,7 @@ async function songMenu(e, tracks, src) {
       { label: tracks.length > 1 ? 'Copy "Artist - Title" (all)' : 'Copy "Artist - Title"', fn: () => copyText(tracks.map(t => `${t.artist} - ${t.name}`).join('\n'), 'TITLE') },
     ].filter(Boolean) },
     // save as audio files (import-dl.js; hidden when only local songs are selected)
-    window.desktop?.dl && tracks.some(t => svcOfRow(t) !== 'lf') && { label: tracks.length > 1 ? `Download ${songs(tracks.length)}...` : 'Download...', fn: () => downloadSongs(tracks.filter(t => svcOfRow(t) !== 'lf'), src.playlist?.name || (L.view?.mixId ? L.view.title : '')) },
+    window.desktop?.dl && tracks.some(t => !/^(lf|sc)$/.test(svcOfRow(t))) && { label: tracks.length > 1 ? `Download ${songs(tracks.length)}...` : 'Download...', fn: () => downloadSongs(tracks.filter(t => svcOfRow(t) !== 'lf'), src.playlist?.name || (L.view?.mixId ? L.view.title : '')) },
   ].filter(Boolean);
   openMenu(pos, items);
   // open instantly, then flip the Like item once Spotify answers
@@ -2764,14 +2764,14 @@ async function boot() {
   if (svc === 'spotify') setTimeout(() => spwReady(), 4000);   // the Spotify web session starts in the background   // (YouTube Music / SoundCloud: once ytStart below has begun)
   // (each start shows the windows after its first, instant part: theme, library, account)
   if (svc === 'lf') {
-    window.desktop?.ytm?.('stop'); window.desktop?.sc?.('stop'); window.desktop?.spw?.('stop');
+    window.desktop?.ytm?.('stop'); window.desktop?.spw?.('stop');
     S._wantLf = true;
     const started = typeof lfStart === 'function' ? lfStart() : Promise.resolve();
     reveal(); return started;
   }
   if (WEB[svc]) { const started = ytStart(svc); reveal(); return started; }
   if (!LS.get('spFree', false)) window.desktop?.ytm?.('stop');
-  window.desktop?.sc?.('stop');
+ 
   if (p.has('code') || p.has('error')) {
     reveal();
     history.replaceState(null, '', REDIRECT);
@@ -3713,6 +3713,7 @@ function renderNowInfo() {
   $('#np-artist').innerHTML = t
     ? t.artists.map(a => `<a class="art-name-link" data-id="${esc(idOf(a.uri))}" data-name="${esc(a.name)}" title="About ${esc(a.name)}">${esc(a.name)}</a>`).join(', ')
     : 'Pick a song and press play';
+  if (typeof scCredit === 'function') scCredit();
   const imgs = t?.album?.images || [];
   // biggest cover available (the SDK gives sizes as width/height or as SMALL/LARGE)
   const score = i => i.width || i.height || ({ LARGE: 640, UNKNOWN: 300, SMALL: 64 }[i.size] ?? 0);
@@ -4659,7 +4660,8 @@ const ABOUT_TEXT = [
 const ABOUT_CREDITS = [
   'MUSIC',
   'Spotify: Spotify Web API and Web Playback SDK',
-  'YouTube Music and SoundCloud: played through their own web players',
+  'YouTube Music: played through its own web player',
+  'SoundCloud: SoundCloud API. Songs belong to the people who uploaded them',
   '',
   'LYRICS',
   'LRCLIB (lrclib.net), and NetEase for Smart lyrics',

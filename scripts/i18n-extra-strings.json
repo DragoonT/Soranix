@@ -1061,5 +1061,8 @@
   "lyrics: in the file",
   "lyrics: local .lrc",
   "- More MilkDrop presets: right-click MilkDrop > MilkDrop presets > Get more presets (or drop a .milk or Butterchurn .json preset on Soranix)",
-  "Classic .milk presets: milkdrop-preset-converter by Jordan Berg (MIT)"
+  "Classic .milk presets: milkdrop-preset-converter by Jordan Berg (MIT)",
+  "SoundCloud: SoundCloud API. Songs belong to the people who uploaded them",
+  "YouTube Music: played through its own web player",
+  "YouTube asked to slow down"
 ]

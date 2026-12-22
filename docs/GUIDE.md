@@ -382,7 +382,7 @@ It works without an account. Sign in from the library to get your Liked music an
 
 ### SoundCloud
 
-It works without an account. Sign in from the library for your likes and playlists. Songs marked "(Go+)" need SoundCloud's own subscription and are skipped.
+It works without an account. For your likes and playlists, press **Sign in to SoundCloud** in the library: SoundCloud's page opens in your browser, and your browser then opens Soranix again. Songs marked "(Go+)" need SoundCloud's own subscription and are skipped. SoundCloud songs can't be downloaded.
 
 ### Your own music files
 
@@ -425,10 +425,6 @@ Soranix first fetches two free tools, yt-dlp and ffmpeg, so it takes a little lo
 ### Download from a YouTube link
 
 Main menu > **Download a YouTube link...**, paste a YouTube or YouTube Music link (a song, video, album or playlist) and press **Download link**.
-
-### Download from a SoundCloud link
-
-In the My playlists window press **SoundCloud link...** and paste a song, a playlist or an artist's page.
 
 ### Play your downloads
 

@@ -146,11 +146,3 @@ test('the hidden Spotify window is closed a while after a refused or a cancelled
     assert.ok(await until(() => w.gone, 1000), how + ': the window is closed');
   }
 });
-
-test('SoundCloud answers 400: its reason is shown, not an error of ours', async () => {
-  const scText = answer => run({ fetch: async () => answer }, between('  async function scText(', '\n  }\n') + 'return scText;')('https://soundcloud.com');
-  await assert.rejects(scText(new Response('{"errors":[{"error_message":"bad client"}]}', { status: 400 })), /SoundCloud rejected request \(400: bad client\)/);
-  await assert.rejects(scText(new Response('', { status: 400 })), /SoundCloud request failed \(400\)/);
-  await assert.rejects(scText(new Response('x', { status: 500 })), /SoundCloud request failed \(500\)/);
-  assert.equal(await scText(new Response('page')), 'page');
-});

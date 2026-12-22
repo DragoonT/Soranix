@@ -335,6 +335,9 @@ input:not([type]):focus{box-shadow:inset 0 0 0 1px #0a0}
 .np-sub{display:flex;align-items:center;gap:6px;min-height:20px}
 .np-sub .np-artist{flex:1;min-width:0}
 .np-sub .lcdtag{flex:none}
+.np-sc{display:block;color:#9aa0c4;font:11px/1.4 var(--font);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-decoration:none}
+.np-sc[hidden]{display:none}
+.np-sc:hover{text-decoration:underline}
 .mode-lyrics .np-title{font-size:13px}
 
 /* ---------------- in-app dialogs ---------------- */
@@ -987,7 +990,6 @@ html.no-rowart .grid th.num,html.no-rowart .grid td.num{width:36px}   /* Setting
 .idl-folder{flex:1;min-width:0;color:var(--g);font:11px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .idl-opts label{display:flex;gap:4px;align-items:center}
 .idl-opts label[hidden],.idl-opts[hidden]{display:none}
-.idl-orig{font-style:normal;font-size:9px;color:#1a1a1a;background:#e0c040;border-radius:2px;padding:0 3px;margin-left:4px}
 .idl-list{background:#000;border:1px solid #000;box-shadow:1px 1px 0 var(--hi);height:300px;overflow-y:auto}
 .idl-empty{color:#8a8ea8;padding:12px;font:12px/1.5 var(--font);text-align:center}
 .idl-row{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);column-gap:8px;padding:2px 8px;font:11px/17px var(--font);border-bottom:1px solid #12131c;cursor:default;color:#c8cad8}

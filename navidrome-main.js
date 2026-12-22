@@ -1,7 +1,7 @@
 /* Soranix: Navidrome (and other Subsonic / OpenSubsonic servers), the background part.
    Your own music server, asked through its Subsonic API (https://www.subsonic.org/pages/api.jsp,
    https://opensubsonic.netlify.app). Answers come back in the same shapes as from SoundCloud
-   (see SC_FN in main.js), so the player treats every web service alike.
+   (soundcloud-main.js), so the player treats every web service alike.
    Login: the Subsonic token way. Your password is used once, to make the token
    (md5(password + salt)); only the server address, user name, salt and token are kept, in
    navidrome.json in Soranix's settings folder (encrypted with the system keyring where there is

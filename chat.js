@@ -30,7 +30,6 @@ const CHAT = {
   ytPosted: [],         // comments posted by the user in this session (shown at very top only when posted)
 };
 
-const CHAT_KEEP = 864e5; // 1 day
 const CHAT_DELAY_WIN = 200; // instant feel when Comments window is open (tiny skip debounce)
 const CHAT_DELAY_MD = 3000; // short wait when only MilkDrop overlay is active
 const CHAT_MAX_LEN = 260;
@@ -476,18 +475,6 @@ async function chatFetchNow(t) {
     if (CHAT.key === key) chatApplyData(CHAT.mem.get(key));
     return;
   }
-  const dbKey = `${svc}:cmt5:${id}`;
-  if (svc === 'sc') {
-    try {
-      const cached = await DB.get(dbKey);
-      if (cached && Date.now() - cached.at < CHAT_KEEP && cached.v) {
-        CHAT.mem.set(key, cached.v);
-        if (CHAT.key === key) chatApplyData(cached.v);
-        return;
-      }
-    } catch {}
-  }
-
   if (CHAT.key !== key) return;
   CHAT.loading = true;
   if (!CHAT.loadTimer) chatStartLoadingAnim();
@@ -505,7 +492,6 @@ async function chatFetchNow(t) {
     return;
   }
   CHAT.mem.set(key, data);
-  if (svc === 'sc') DB.set(dbKey, { at: Date.now(), v: data }).catch(() => {});
   chatApplyData(data);
 }
 
@@ -563,20 +549,9 @@ async function chatOnTrack(t) {
 
   if (!chatNeedActive()) return;
 
-  // Check memory cache (and 1-day DB cache for SoundCloud; YouTube always fetches fresh on new session)
+  // Check memory cache (only this session: nothing is kept on disk)
   const key = t.uri, id = idOf(key);
   if (CHAT.mem.has(key)) { chatApplyData(CHAT.mem.get(key)); return; }
-  if (CHAT.svc === 'sc') {
-    try {
-      const cached = await DB.get(`${CHAT.svc}:cmt5:${id}`);
-      if (CHAT.key !== key) return;
-      if (cached && Date.now() - cached.at < CHAT_KEEP && cached.v) {
-        CHAT.mem.set(key, cached.v);
-        chatApplyData(cached.v);
-        return;
-      }
-    } catch {}
-  }
 
   // Fetch almost immediately when the Comments window is open; short delay for background MilkDrop overlay
   const delay = isShown('chat') ? CHAT_DELAY_WIN : CHAT_DELAY_MD;
@@ -865,7 +840,6 @@ function setupChat() {
           if (log) log.scrollTop = 0;
         } else {
           CHAT.mine.push(entry);
-          DB.set('cmt-mine:' + key, CHAT.mine).catch(() => {});
           CHAT.list = chatBuildSchedule(CHAT.raw);
           chatRebuildToPos(Math.max(curPos(), ts));
           chatUpdateMdOverlay(true);

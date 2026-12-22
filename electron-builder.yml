@@ -47,8 +47,11 @@ mac:
   hardenedRuntime: false
   gatekeeperAssess: false
   protocols:
-    name: Spotify links
-    schemes: [spotify]
+    - name: Spotify links
+      schemes: [spotify]
+    # (the browser comes back this way after signing in to SoundCloud)
+    - name: Soranix sign-in
+      schemes: [soranix]
   extendInfo:
     NSAudioCaptureUsageDescription: Soranix checks how loud voice chat apps are, to lower the music while someone talks. Nothing is recorded.
 
@@ -58,6 +61,7 @@ dmg:
 linux:
   icon: icons/icon-512.png
   category: AudioVideo
+  mimeTypes: [x-scheme-handler/soranix]
   executableName: soranix
   # the see-through, click-through windows need X11 (XWayland on Wayland desktops)
   executableArgs: ["--ozone-platform=x11"]

@@ -2138,5 +2138,19 @@
   "Classic": "Классический",
   "8-bit": "8-битный",
   "TEXT FONT: __I18N_0__": "ШРИФТ ТЕКСТА: __I18N_0__",
-  "Text fonts: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous and Varela Round (SIL Open Font License)": "Шрифты текста: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous и Varela Round (SIL Open Font License)"
+  "Text fonts: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous and Varela Round (SIL Open Font License)": "Шрифты текста: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous и Varela Round (SIL Open Font License)",
+  "DOWNLOAD SONGS": "СКАЧАТЬ ПЕСНИ",
+  "From people you follow": "От тех, на кого вы подписаны",
+  "Open this song's page on SoundCloud": "Открыть страницу этой песни в SoundCloud",
+  "SOUNDCLOUD": "SOUNDCLOUD",
+  "SOUNDCLOUD SONGS LEFT OUT: THEY CAN'T BE DOWNLOADED": "ПЕСНИ SOUNDCLOUD ПРОПУЩЕНЫ: ИХ НЕЛЬЗЯ СКАЧАТЬ",
+  "SoundCloud songs can't be downloaded: SoundCloud's rules for apps don't allow it.": "Песни SoundCloud нельзя скачать: этого не разрешают правила SoundCloud для приложений.",
+  "SoundCloud's sign-in page opens in your browser. Sign in there and let it open Soranix again.": "Страница входа SoundCloud откроется в вашем браузере. Войдите там и разрешите ему снова открыть Soranix.",
+  "Uploaded by": "Загрузил(а)",
+  "Uploaded by __I18N_0__ • Listen on SoundCloud": "Загрузил(а) __I18N_0__ • Слушать в SoundCloud",
+  "You are logged out here, but SoundCloud could not be told. To take Soranix's access away there too, open soundcloud.com > Settings > Connections.": "Здесь вы вышли, но сообщить об этом SoundCloud не удалось. Чтобы закрыть доступ Soranix и там, откройте soundcloud.com > Settings > Connections.",
+  "• Listen on SoundCloud": "• Слушать в SoundCloud",
+  "SoundCloud: SoundCloud API. Songs belong to the people who uploaded them": "SoundCloud: SoundCloud API. Песни принадлежат тем, кто их загрузил",
+  "YouTube Music: played through its own web player": "YouTube Music: воспроизводится через собственный веб-плеер",
+  "YouTube asked to slow down": "YouTube просит помедленнее"
 }

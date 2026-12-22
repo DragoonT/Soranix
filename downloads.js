@@ -11,20 +11,19 @@
    the computer is used instead when there is one. yt-dlp can be updated from the Download window
    (it needs updating whenever YouTube changes something).
 
-   SoundCloud songs are downloaded from SoundCloud itself (their soundcloud.com page), everything
-   else from YouTube Music. When the artist allows downloads, SoundCloud's original file (WAV,
-   FLAC, MP3...) is taken and kept as it is (Settings in the Download window: Original files).
+   Everything comes from YouTube Music, except SoundCloud songs: SoundCloud's rules for apps don't
+   allow downloading them, so they're never downloaded.
 
    Navidrome songs are your own files: they're copied from your server as they are (FLAC stays
    FLAC, with the tags and cover already in it); yt-dlp and ffmpeg aren't needed for them.
 
-   Only YouTube video ids (11 letters, digits, - and _) and soundcloud.com song pages reach yt-dlp,
+   Only YouTube video ids (11 letters, digits, - and _) reach yt-dlp,
    and every program gets its arguments as a list (no shell), so nothing in a song's name can run
    as a command. */
 const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
 const { spawn } = require('child_process');
 
-module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin = async () => null }) {
+module.exports = function setupDownloads({ ipcMain, app, shell, getWin }) {
   const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
   const TOOLS = path.join(app.getPath('userData'), 'tools');
   const SET_FILE = path.join(app.getPath('userData'), 'downloads.json');
@@ -40,7 +39,7 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
   // ---------------------------------------------------------------- settings
   // (portable mode, main.js: everything stays in Soranix's own "data" folder)
   const PORTABLE = process.env.SORANIX_PORTABLE === '1';
-  const DEF = { folder: PORTABLE ? path.join(app.getPath('userData'), 'Downloads') : path.join(app.getPath('music'), 'Soranix'), format: 'm4a', m3u: true, original: true };
+  const DEF = { folder: PORTABLE ? path.join(app.getPath('userData'), 'Downloads') : path.join(app.getPath('music'), 'Soranix'), format: 'm4a', m3u: true };
   const tmpDir = () => {
     if (!PORTABLE) return os.tmpdir();
     fs.mkdirSync(app.getPath('temp'), { recursive: true, mode: 0o700 });
@@ -178,27 +177,10 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
       fs.writeFileSync(dest, b); return true;
     } catch { return false; }
   }
-  // SoundCloud: the artist's own file when they allow downloads (yt-dlp's "download" format) comes
-  // in whatever they uploaded (WAV, FLAC, AIFF, MP3...) and is kept as it is
-  const ORIGINAL_EXTS = ['flac', 'wav', 'aiff', 'aif', 'mp3', 'm4a', 'ogg', 'opus'];
   // what else can be in a download folder (the playlist, half-done files, pictures, lyrics...);
   // a song saved twice in different kinds: the playlist takes the first kind of AUDIO_EXTS
   const NOT_SONGS = /^\.(m3u8?|part|jpe?g|png|webp|gif|txt|lrc|nfo|cue|log|json|srt|vtt)$/i;
   const AUDIO_EXTS = ['m4a', 'mp3', 'flac', 'wav', 'aiff', 'aif', 'ogg', 'opus'];
-  const TAGGABLE = new Set(['mp3', 'm4a', 'flac']);
-  // Your SoundCloud login goes to yt-dlp in a cookie file (never on its command line, where other
-  // programs could read it), only for SoundCloud songs, in a folder of its own that's deleted
-  // when the download ends.
-  async function scCookieFile(job) {
-    if (job.scCookies !== undefined) return job.scCookies;
-    job.scCookies = null;
-    const tok = await scLogin().catch(() => null);
-    if (!tok || !/^[\w.\-~+/=]+$/.test(tok)) return null;
-    job.scDir = fs.mkdtempSync(path.join(tmpDir(), 'soranix-sc-'));
-    const f = path.join(job.scDir, 'cookies.txt');
-    fs.writeFileSync(f, '# Netscape HTTP Cookie File\n.soundcloud.com\tTRUE\t/\tTRUE\t' + (Math.floor(Date.now() / 1000) + 86400) + '\toauth_token\t' + tok + '\n', { mode: 0o600 });
-    return (job.scCookies = f);
-  }
   // a Navidrome, Plex or Jellyfin song: the original file, straight from your server
   async function ndSong(job, it, i, say) {
     const f = it.px
@@ -238,27 +220,22 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
     }
     const ext = job.format === 'mp3' ? 'mp3' : 'm4a';
     const base = baseOf(it);
-    const page = it.sc || 'https://www.youtube.com/watch?v=' + it.id;
-    const original = !!(it.sc && job.original);
-    // already in the folder (with an original file: in any of the kinds it can be)
-    const there = (original ? [ext, ...ORIGINAL_EXTS] : [ext]).map(e => base + '.' + e).find(f => fs.existsSync(path.join(job.dir, f)));
-    if (there) { job.files[i] = { file: there, it }; return say({ state: 'exists', file: there }); }
+    const page = 'https://www.youtube.com/watch?v=' + it.id;
+    // already in the folder
+    const there = base + '.' + ext;
+    if (fs.existsSync(path.join(job.dir, there))) { job.files[i] = { file: there, it }; return say({ state: 'exists', file: there }); }
     const work = fs.mkdtempSync(path.join(tmpDir(), 'soranix-dl-'));
     try {
       say({ state: 'downloading', pct: 0 });
-      // SoundCloud sends MP3 (128 kbps) or Opus; AAC where it has it. The best of those, so an
-      // M4A / MP3 that matches is kept as it is instead of being converted a second time.
-      const fmt = it.sc ? (original ? 'download/' : '') + 'bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio'
-        : ext === 'm4a' ? 'bestaudio[ext=m4a]/bestaudio' : 'bestaudio';
+      const fmt = ext === 'm4a' ? 'bestaudio[ext=m4a]/bestaudio' : 'bestaudio';
       const args = ['--ignore-config', '--no-playlist', '--no-warnings', '--no-mtime', '--no-part', '-f', fmt,
         '-o', path.join(work, 'a.%(ext)s'), '--no-simulate',
         '--print', 'after_move:SXJ %(.{filepath,format_id,format_note,abr,ext,genre,upload_date})j',
         '--progress', '--newline', '--progress-template', 'download:SXP %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s',
         ...(job.ff && job.ff !== 'ffmpeg' ? ['--ffmpeg-location', job.ff] : []),
-        ...(original && await scCookieFile(job) ? ['--cookies', job.scCookies] : []),
         page];
       let lastPct = -1, r, info = null;
-      // (SoundCloud's "too many requests": one wait and one more try, not a hammering)
+      // ("too many requests": one wait and one more try, not a hammering)
       for (let tries = 0; ; tries++) {
         info = null;
         r = await run(bin('yt-dlp'), args, l => {
@@ -269,37 +246,26 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
         }, job);
         if (job.cancelled) throw new Error('cancelled');
         if (r.code === 0 || tries || !/\b429\b|too many requests/i.test(r.err + r.out)) break;
-        say({ state: 'waiting', note: 'SoundCloud asked to slow down' });
+        say({ state: 'waiting', note: 'YouTube asked to slow down' });
         for (let k = 0; k < 30 && !job.cancelled; k++) await new Promise(res => setTimeout(res, 1000));
         if (job.cancelled) throw new Error('cancelled');
         say({ state: 'downloading', pct: 0 }); lastPct = -1;
       }
       const src = info?.filepath && fs.existsSync(info.filepath) ? info.filepath : null;
       if (r.code !== 0 || !src) throw new Error(lastError(r.err || r.out));
-      // a Go+ song's 30-second preview is not the song: refused, never saved as if it were
-      if (/preview/i.test(`${info.format_id || ''} ${info.format_note || ''}`)) throw new Error('SoundCloud only gives a 30-second preview of this song (Go+)');
       const srcExt = path.extname(src).slice(1).toLowerCase();
-      const isOriginal = info.format_id === 'download';
-      const outExt = isOriginal ? srcExt : ext;
+      const outExt = ext;
       const name = base + '.' + outExt;
-      const note = (isOriginal ? 'original ' + srcExt.toUpperCase() : info.abr ? `${Math.round(info.abr)} kbps${srcExt === outExt || (srcExt === 'mp4' && outExt === 'm4a') ? '' : ' (converted)'}` : '')
-        + (!isOriginal && original && it.orig && !job.scCookies ? '; the original file needs you signed in to SoundCloud' : '');
+      const note = (info.abr ? `${Math.round(info.abr)} kbps${srcExt === outExt || (srcExt === 'mp4' && outExt === 'm4a') ? '' : ' (converted)'}` : '');
       fs.mkdirSync(job.dir, { recursive: true });
-      if (isOriginal && !TAGGABLE.has(srcExt)) {
-        // WAV, AIFF...: the artist's file exactly as they uploaded it
-        fs.copyFileSync(src, path.join(job.dir, name));
-        job.files[i] = { file: name, it };
-        return say({ state: 'done', file: name, note });
-      }
       say({ state: 'tagging' });
       const cover = path.join(work, 'cover.img');
       const hasCover = await getCover(it.cover, cover)
-        || (it.sc && /-original\./.test(it.cover) && await getCover(it.cover.replace('-original.', '-t500x500.'), cover))
-        || (!it.sc && (await getCover(`https://i.ytimg.com/vi/${it.id}/maxresdefault.jpg`, cover) || await getCover(`https://i.ytimg.com/vi/${it.id}/hqdefault.jpg`, cover)));
+        || (await getCover(`https://i.ytimg.com/vi/${it.id}/maxresdefault.jpg`, cover) || await getCover(`https://i.ytimg.com/vi/${it.id}/hqdefault.jpg`, cover));
       const year = it.year || String(info.upload_date || '').slice(0, 4);
       const meta = [['title', it.title], ['artist', it.artist], ['album_artist', it.albumArtist || it.artist], ['album', it.album || job.name || ''],
         ['track', it.n ? String(it.n) : ''], ['genre', it.genre || info.genre || ''], ['date', /^\d{4}$/.test(year) ? year : ''],
-        ['comment', it.sc || 'https://music.youtube.com/watch?v=' + it.id]]
+        ['comment', 'https://music.youtube.com/watch?v=' + it.id]]
         .filter(([, v]) => v).flatMap(([k, v]) => ['-metadata', `${k}=${String(v).slice(0, 500)}`]);
       // the sound is copied as it is whenever it's already in the kind asked for
       const same = srcExt === outExt || (outExt === 'm4a' && srcExt === 'mp4');
@@ -353,7 +319,6 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
         try { fs.writeFileSync(path.join(job.dir, m3u), body, 'utf8'); } catch { m3u = ''; }
       }
     }
-    if (job.scDir) fs.rmSync(job.scDir, { recursive: true, force: true });
     jobs.delete(job.id);
     send({ type: 'end', job: job.id, cancelled: !!job.cancelled, dir: job.dir, m3u });
   }
@@ -367,12 +332,10 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
     const onlyNd = (Array.isArray(d?.items) ? d.items : []).every(own);
     const ff = onlyNd ? null : await findFfmpeg();
     if (!onlyNd && (!fs.existsSync(bin('yt-dlp')) || !ff)) throw new Error('yt-dlp and ffmpeg are not ready yet');
-    // a YouTube video id, or a SoundCloud song's page
-    const SC_PAGE = /^https:\/\/soundcloud\.com\/[\w%.~-]+\/[\w%.~-]+(\/s-[\w-]+)?$/;
-    const items = (Array.isArray(d?.items) ? d.items : []).filter(x => /^[\w-]{11}$/.test(String(x?.id || '')) || SC_PAGE.test(String(x?.sc || '')) || own(x)).slice(0, 5000).map(x => ({
-      id: /^[\w-]{11}$/.test(String(x.id || '')) ? String(x.id) : '', sc: SC_PAGE.test(String(x.sc || '')) ? String(x.sc) : '', nd: ND_ID.test(String(x.nd || '')) ? String(x.nd) : '', px: ND_ID.test(String(x.px || '')) ? String(x.px) : '', jf: ND_ID.test(String(x.jf || '')) ? String(x.jf) : '', title: s(x.title), artist: s(x.artist), albumArtist: s(x.albumArtist), album: s(x.album), n: Math.max(0, Math.floor(+x.n || 0)),
+    const items = (Array.isArray(d?.items) ? d.items : []).filter(x => /^[\w-]{11}$/.test(String(x?.id || '')) || own(x)).slice(0, 5000).map(x => ({
+      id: /^[\w-]{11}$/.test(String(x.id || '')) ? String(x.id) : '', nd: ND_ID.test(String(x.nd || '')) ? String(x.nd) : '', px: ND_ID.test(String(x.px || '')) ? String(x.px) : '', jf: ND_ID.test(String(x.jf || '')) ? String(x.jf) : '', title: s(x.title), artist: s(x.artist), albumArtist: s(x.albumArtist), album: s(x.album), n: Math.max(0, Math.floor(+x.n || 0)),
       dur: dur(x.dur), cover: /^https:\/\//i.test(String(x.cover || '')) ? String(x.cover).slice(0, 2000) : '',
-      genre: s(x.genre).slice(0, 80), year: /^\d{4}$/.test(String(x.year || '')) ? String(x.year) : '', orig: !!x.orig,
+      genre: s(x.genre).slice(0, 80), year: /^\d{4}$/.test(String(x.year || '')) ? String(x.year) : '',
     }));
     if (!items.length) throw new Error('no songs to download');
     const name = s(d?.name);
@@ -382,7 +345,7 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
     const root = SET.folder;
     const dir = name ? path.join(root, safeName(name)) : root;
     fs.mkdirSync(dir, { recursive: true });
-    const job = { id: ++jobN, items, list, name, dir, ff, format: SET.format, m3u: !!SET.m3u, original: SET.original !== false, files: [], cancelled: false, kids: new Set() };
+    const job = { id: ++jobN, items, list, name, dir, ff, format: SET.format, m3u: !!SET.m3u, files: [], cancelled: false, kids: new Set() };
     jobs.set(job.id, job);
     setImmediate(() => runJob(job));
     return { job: job.id, dir };
@@ -394,7 +357,6 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
     if (fn === 'set') {
       if (arg && (arg.format === 'm4a' || arg.format === 'mp3')) SET.format = arg.format;
       if (arg && typeof arg.m3u === 'boolean') SET.m3u = arg.m3u;
-      if (arg && typeof arg.original === 'boolean') SET.original = arg.original;
       saveSet(); return { ...SET };
     }
     if (fn === 'pick-folder') {
@@ -422,6 +384,5 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
   });
   app.on('before-quit', () => {
     for (const k of kids) { try { k.kill(); } catch {} }
-    for (const j of jobs.values()) if (j.scDir) { try { fs.rmSync(j.scDir, { recursive: true, force: true }); } catch {} }
   });
 };
