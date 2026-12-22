@@ -412,6 +412,10 @@ input:not([type]):focus{box-shadow:inset 0 0 0 1px #0a0}
 html.desktop,html.desktop body{background:transparent!important}
 html.desktop .dlg-back{background:transparent}
 html.desktop .win{filter:drop-shadow(0 3px 6px #0007)}
+/* the player's windows are always moving (analyser, time, title): the same shadow as a plain box, as
+   a filter has the graphics card blur the whole window again for every frame */
+html.desktop .win.classic{filter:none;isolation:isolate}
+html.desktop .win.classic::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;box-shadow:0 3px 12px #0007}
 
 /* ---------------- lighter classic buttons + orange volume ---------------- */
 /* volume: warm orange bar, balance: green bar (no longer change colour with the value) */

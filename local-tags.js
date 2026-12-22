@@ -384,7 +384,12 @@ function parseOgg(fd, size) {
   return out;
 }
 
-function findFolderCover(dir) {
+/* (covers: a folder's answer, kept while many of its files are read: it's asked once, not for every song) */
+function findFolderCover(dir, covers) {
+  if (covers?.has(dir)) return covers.get(dir);
+  const found = lookForCover(dir); covers?.set(dir, found); return found;
+}
+function lookForCover(dir) {
   for (const name of COVER_NAMES) {
     const p = path.join(dir, name);
     try { if (fs.statSync(p).isFile()) return p; } catch {}
@@ -392,7 +397,7 @@ function findFolderCover(dir) {
   return '';
 }
 
-function readTags(filePath, wantCover = false) {
+function readTags(filePath, wantCover = false, covers = null) {
   const ext = path.extname(filePath).toLowerCase();
   const base = path.basename(filePath, ext);
   const st = fs.statSync(filePath);
@@ -418,7 +423,7 @@ function readTags(filePath, wantCover = false) {
   const lrcPath = path.join(path.dirname(filePath), base + '.lrc');
   let hasLrc = false;
   try { hasLrc = fs.statSync(lrcPath).isFile(); } catch {}
-  const folderCover = !meta.hasCover ? findFolderCover(path.dirname(filePath)) : '';
+  const folderCover = !meta.hasCover ? findFolderCover(path.dirname(filePath), covers) : '';
   return {
     title, artist, album: meta.album || '', track: meta.track || 0, year: meta.year || 0,
     albumArtist: meta.albumArtist || '', disc: meta.disc || 0, comp: !!meta.comp, v: TAGS_V,

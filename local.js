@@ -537,6 +537,7 @@ async function lfStart() {
 function setupLocalMusic() {
   if (S._wantLf && !locOn()) lfStart();
   window.desktop?.onLf?.(ev => {
+    if (ev?.type === 'reading' && locOn()) showMsg(`READING YOUR MUSIC: ${ev.n} OF ${ev.all}`, 1500);
     if (ev?.type === 'changed') {
       lfApplyList(ev);
       if (locOn()) { lfRenderTree(); if (LF_STATE.node?.startsWith('lf:')) lfOpenNode(LF_STATE.node, false); }

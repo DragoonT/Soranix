@@ -653,12 +653,19 @@ function drawMarquee(now) {
     if (span.dataset.mode !== 'msg' || span.dataset.txt !== ub) { span.dataset.mode = 'msg'; setPx(span, ub); span.style.transform = ''; }
     return;
   }
+  // it fits, and nothing about it changed: left as it is (not measured again by drawing it twice)
+  const fit = S.marqFit;
+  if (span.dataset.mode === 'fit' && fit.base === S.marqBase && span.dataset.txt === S.marqBase && fit.box === box.clientWidth && fit.text === span.offsetWidth) return;
   const loop = S.marqBase + '  ***  ';
   if (span.dataset.mode !== 'scroll' || span.dataset.base !== loop) {
     span.dataset.mode = 'scroll'; span.dataset.base = loop; setPx(span, loop + loop); S.marqX = 0;
   }
   const half = span.offsetWidth / 2;
-  if (half <= box.clientWidth) { if (span.dataset.txt !== S.marqBase) setPx(span, S.marqBase); span.dataset.base = ''; span.style.transform = ''; return; }
+  if (half <= box.clientWidth) {
+    setPx(span, S.marqBase); span.dataset.mode = 'fit'; span.dataset.base = ''; span.style.transform = '';
+    S.marqFit = { base: S.marqBase, box: box.clientWidth, text: span.offsetWidth };
+    return;
+  }
   if (now - S.marqT > 140) { S.marqT = now; S.marqX = (S.marqX + 2) % half; span.style.transform = `translateX(${-S.marqX}px)`; }
 }
 let lastFrame = 0;
@@ -672,10 +679,13 @@ window.desktop?.onLayerShown?.(v => { S.layerHidden = !v; if (v) { lastTimeKey =
    refresh, so Chromium's drawing (and the graphics process) can rest. Playing is unchanged. */
 const frameCalm = () => unseen() || (!(S.track && !S.paused && !S.stopped) && visIdle && !isShown('vz') && !S.seeking);
 function frame(now) {
-  if (frameCalm()) setTimeout(() => frame(performance.now()), unseen() ? 250 : 70);
-  else requestAnimationFrame(frame);
-  if (unseen()) return;                                       // minimized / in the tray: draw nothing
-  if (now - lastFrame < 1000 / 30 - 2) return;                // ~30 frames a second is plenty
+  // ~30 frames a second is plenty: after one, the screen's next refreshes are slept through (a fast
+  // screen has 120 a second or more, and each one asked for costs Chromium work even if nothing's drawn)
+  const calm = frameCalm(), early = !calm && now - lastFrame < 1000 / 30 - 2;
+  if (calm) setTimeout(() => frame(performance.now()), unseen() ? 250 : 70);
+  else if (early) requestAnimationFrame(frame);
+  else setTimeout(() => requestAnimationFrame(frame), 24);
+  if (unseen() || early) return;                              // minimized / in the tray: draw nothing
   lastFrame = now;
   drawTime(); drawVis(); drawMarquee(now); lyricsTick();
   if (isShown('vz')) vzDraw();

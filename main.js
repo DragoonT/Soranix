@@ -6,7 +6,8 @@
 // classic desktop player. The page is served from http://127.0.0.1:8888/ (the Redirect
 // URI registered with Spotify) by a tiny built-in server, so no Python is needed.
 const { app, BrowserWindow, components, screen, ipcMain, shell, Menu, session, webFrameMain, Notification, Tray, dialog, clipboard } = require('electron');
-const { PLAYABLE_EXT, UNSUPPORTED_EXT, MIME_BY_EXT, TAGS_V, readTags } = require('./local-tags');
+const { PLAYABLE_EXT, UNSUPPORTED_EXT, MIME_BY_EXT, readTags } = require('./local-tags');
+const { scanInBackground, stamp } = require('./local-scan');
 const http = require('http');
 const { spawn, execFile, execFileSync } = require('child_process');
 const fs = require('fs');
@@ -2295,19 +2296,6 @@ app.whenReady().then(async () => {
     } catch {}
     return IS_PORTABLE ? path.join(app.getPath('userData'), 'Downloads') : path.join(app.getPath('music'), 'Soranix Downloads');
   };
-  const lfWalkDir = (dir, out) => {
-    let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      if (e.name.startsWith('.')) continue;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) lfWalkDir(full, out);
-      else if (e.isFile()) {
-        const ext = path.extname(e.name).toLowerCase();
-        if (PLAYABLE_EXT.has(ext) || UNSUPPORTED_EXT.has(ext)) out.push(full);
-      }
-    }
-  };
   const lfPublicRow = (fp, c) => ({
     id: String(c.id), path: fp, dir: path.dirname(fp), file: path.basename(fp),
     title: c.title || path.basename(fp, path.extname(fp)), artist: c.artist || '', album: c.album || '',
@@ -2315,41 +2303,29 @@ app.whenReady().then(async () => {
     track: c.track || 0, year: c.year || 0, dur: c.dur || 0, kbps: c.kbps || 0, khz: c.khz || 0,
     fmt: c.fmt || '', playable: !!c.playable, hasCover: !!c.hasCover, hasLyrics: !!c.hasLyrics,
   });
-  const lfScanAll = (force = false) => {
-    const found = new Set();
-    for (const f of LF.folders) lfWalkDir(f, { push: p => found.add(lfNorm(p)) });
-    for (const f of LF.files) {
-      try {
-        const st = fs.statSync(f);
-        if (st.isFile()) {
-          const ext = path.extname(f).toLowerCase();
-          if (PLAYABLE_EXT.has(ext) || UNSUPPORTED_EXT.has(ext)) found.add(lfNorm(f));
-        }
-      } catch {}
-    }
+  /* Every song of your folders and files. They're read in a worker thread (local-scan.js), so the
+     windows and the music go on meanwhile; one reading at a time, the next starts when it's done. */
+  const lfTitles = new Intl.Collator(undefined, { sensitivity: 'base' });
+  let lfScanning = Promise.resolve();
+  const lfScanAll = (force = false) => (lfScanning = lfScanning.catch(() => {}).then(() => lfScanNow(force)));
+  const lfScanNow = async force => {
+    const known = {};
+    for (const [fp, c] of Object.entries(LF.cache)) if (c) known[fp] = stamp(c);
+    const found = await scanInBackground({ folders: LF.folders, files: LF.files, known, force },
+      (n, all) => { if (win && !win.isDestroyed()) win.webContents.send('lf-event', { type: 'reading', n, all }); });
+    const cache = {}, tracks = [];
     LF.byId.clear();
-    const tracks = [];
-    for (const fp of found) {
-      let st;
-      try { st = fs.statSync(fp); } catch { continue; }
-      let c = LF.cache[fp];
-      if (force || !c || c.mtimeMs !== st.mtimeMs || c.size !== st.size || c.v !== TAGS_V) {
-        try {
-          const prevId = c?.id || LF.nextId++;
-          const meta = readTags(fp, false);
-          c = { id: prevId, ...meta };
-          delete c.cover; delete c.lyrics;
-          LF.cache[fp] = c;
-        } catch { continue; }
-      }
+    for (const [fp, read] of found) {
+      const old = LF.cache[fp], c = read ? { ...read, id: old?.id } : old;
+      if (!c) continue;
       if (!c.id) c.id = LF.nextId++;
       if (c.id >= LF.nextId) LF.nextId = c.id + 1;
+      cache[fp] = c;   // (files that are gone aren't kept)
       LF.byId.set(String(c.id), fp);
       tracks.push(lfPublicRow(fp, c));
     }
-    // Prune deleted files from cache
-    for (const k of Object.keys(LF.cache)) if (!found.has(k)) delete LF.cache[k];
-    tracks.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }));
+    LF.cache = cache;
+    tracks.sort((a, b) => lfTitles.compare(a.title, b.title));
     lfSaveCfg();
     return tracks;
   };
@@ -2361,8 +2337,8 @@ app.whenReady().then(async () => {
       try {
         const w = fs.watch(dir, { recursive: !IS_LINUX }, () => {
           clearTimeout(LF.watchTimer);
-          LF.watchTimer = setTimeout(() => {
-            const tracks = lfScanAll(false);
+          LF.watchTimer = setTimeout(async () => {
+            const tracks = await lfScanAll(false);
             if (win && !win.isDestroyed()) win.webContents.send('lf-event', { type: 'changed', folders: LF.folders, tracks });
           }, 1500);
         });
@@ -2422,8 +2398,8 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('lf', async (_e, fn, arg) => {
     lfStart();
-    if (fn === 'list') return { folders: LF.folders, tracks: lfScanAll(false), dlFolder: lfDlFolder() };
-    if (fn === 'rescan') return { folders: LF.folders, tracks: lfScanAll(true), dlFolder: lfDlFolder() };
+    if (fn === 'list') return { folders: LF.folders, tracks: await lfScanAll(false), dlFolder: lfDlFolder() };
+    if (fn === 'rescan') return { folders: LF.folders, tracks: await lfScanAll(true), dlFolder: lfDlFolder() };
     if (fn === 'pick-files') {
       const r = await dialog.showOpenDialog(win, {
         title: nativeText('Open music files'), properties: ['openFile', 'multiSelections'],
@@ -2432,7 +2408,7 @@ app.whenReady().then(async () => {
       if (r.canceled || !r.filePaths.length) return null;
       const added = [];
       for (const p of r.filePaths) { const n = lfNorm(p); if (!LF.files.includes(n)) LF.files.push(n); added.push(n); }
-      const tracks = lfScanAll(false);
+      const tracks = await lfScanAll(false);
       return { folders: LF.folders, tracks, added: tracks.filter(t => added.includes(t.path)), dlFolder: lfDlFolder() };
     }
     if (fn === 'pick-folder') {
@@ -2440,25 +2416,25 @@ app.whenReady().then(async () => {
       if (r.canceled || !r.filePaths.length) return null;
       const picked = [];
       for (const p of r.filePaths) { const n = lfNorm(p); if (!LF.folders.includes(n)) LF.folders.push(n); picked.push(n); }
-      const tracks = lfScanAll(false); lfWatchSync();
+      const tracks = await lfScanAll(false); lfWatchSync();
       return { folders: LF.folders, tracks, picked, dlFolder: lfDlFolder() };
     }
     if (fn === 'add-dl-folder') {
       const dir = lfDlFolder();
       try { fs.mkdirSync(dir, { recursive: true }); } catch {}
       if (!LF.folders.includes(dir)) LF.folders.push(dir);
-      const tracks = lfScanAll(false); lfWatchSync();
+      const tracks = await lfScanAll(false); lfWatchSync();
       return { folders: LF.folders, tracks, dlFolder: dir };
     }
     if (fn === 'add-paths') {
-      const addedPaths = new Set();
+      const addedPaths = new Set(), addedDirs = [];
       for (const raw of (Array.isArray(arg) ? arg : [])) {
         if (!raw) continue;
         const n = lfNorm(raw);
         let st; try { st = fs.statSync(n); } catch { continue; }
         if (st.isDirectory()) {
           if (!LF.folders.includes(n)) LF.folders.push(n);
-          lfWalkDir(n, { push: p => addedPaths.add(lfNorm(p)) });
+          addedDirs.push(n.endsWith(path.sep) ? n : n + path.sep);
         } else if (st.isFile()) {
           const ext = path.extname(n).toLowerCase();
           if (PLAYABLE_EXT.has(ext) || UNSUPPORTED_EXT.has(ext)) {
@@ -2467,14 +2443,15 @@ app.whenReady().then(async () => {
           }
         }
       }
-      if (!addedPaths.size) return null;
-      const tracks = lfScanAll(false); lfWatchSync();
-      return { folders: LF.folders, tracks, added: tracks.filter(t => addedPaths.has(t.path)), dlFolder: lfDlFolder() };
+      if (!addedPaths.size && !addedDirs.length) return null;
+      const tracks = await lfScanAll(false); lfWatchSync();
+      const added = tracks.filter(t => addedPaths.has(t.path) || addedDirs.some(d => t.path.startsWith(d)));
+      return added.length ? { folders: LF.folders, tracks, added, dlFolder: lfDlFolder() } : null;
     }
     if (fn === 'remove-folder') {
       const n = lfNorm(arg);
       LF.folders = LF.folders.filter(f => f !== n);
-      const tracks = lfScanAll(false); lfWatchSync();
+      const tracks = await lfScanAll(false); lfWatchSync();
       return { folders: LF.folders, tracks, dlFolder: lfDlFolder() };
     }
     if (fn === 'show-in-folder') {
