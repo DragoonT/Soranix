@@ -6,18 +6,18 @@ const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8').replace
 const src = read('app.js');
 const cut = (a, b) => src.slice(src.indexOf(a), src.indexOf(b, src.indexOf(a)));
 
-function setup(mode, on = true) {
+function setup(mode, on = true, spf = false) {
   const calls = [];
   const t = (uri) => ({ type: 'track', uri, dur: 1000 });
   const S = { pl: [t('own:1')], lib: [t('yt:1'), t('yt:2'), t('yt:3')], src: 'lib', plSel: new Set(), plCur: 0, shuffle: false,
     get now() { return this.src === 'lib' ? this.lib : this.pl; } };
   const UPN = { items: [t('yt:q'), t('yt:2'), t('yt:3')] }, QU = { items: [t('yt:q')] };
-  const names = ['LS', 'S', 'UPN', 'QU', 'YT', 'RADIO', 'svcOfRow', 'curRow', 'addToQueue', 'playFromPl', 'playIndex', 'jumpQueue', 'jumpUpNext', 'renderPL', 'showWin', 'showMsg', 'saveQueue', 'renderQueue', 'saveNow', 'upNextSoon', 'setPx', '$', 'tr'];
+  const names = ['LS', 'S', 'UPN', 'QU', 'YT', 'RADIO', 'svcOfRow', 'curRow', 'addToQueue', 'playFromPl', 'playIndex', 'jumpQueue', 'jumpUpNext', 'renderPL', 'showWin', 'showMsg', 'saveQueue', 'renderQueue', 'saveNow', 'upNextSoon', 'setPx', '$', 'tr', 'spfOn', 'renderUpNext'];
   const log = n => (...a) => { calls.push([n, ...a]); };
-  const env = { LS: { get: (k, d) => (k === 'plMode' ? mode : d), set() {} }, S, UPN, QU, YT: { on }, RADIO: {}, svcOfRow: x => x.uri.split(':')[0], curRow: () => 'yt' };
+  const env = { LS: { get: (k, d) => (k === 'plMode' ? mode : d), set() {} }, S, UPN, QU, YT: { on }, RADIO: {}, svcOfRow: x => x.uri.split(':')[0], curRow: () => 'yt', spfOn: () => spf };
   const code = cut('const plUp = ', 'function setupPL()') + cut('function plUpRemove()', 'function renderPL(') + cut('function plAdd(', '/* ----');
   const f = new Function(...names, code + '\nreturn { plAdd, plPlay, plRemove, plRows };')(...names.map(n => env[n] ?? log(n)));
-  return { ...f, S, QU, calls, t };
+  return { ...f, S, QU, UPN, calls, t };
 }
 
 test('your own list: songs are added to it and played from it', () => {
@@ -47,3 +47,19 @@ test('Spotify Premium: at most 50 songs are queued at once, and none can be remo
   x.S.plSel = new Set([0]); x.plRemove(); assert.equal(x.QU.items.length, 1);
 });
 test('every function local.js calls to change the playlist exists', () => { assert.doesNotMatch(read('local.js'), /savePL/); });
+test('Up Next: a queued song that is in the playing list too is played from the queue', () => {
+  for (const [on, spf, want] of [[true, false, 'jumpQueue'], [false, true, 'jumpQueue'], [false, false, 'jumpUpNext']]) {
+    const x = setup('up', on, spf); x.S.lib.push(x.t('yt:q'));
+    x.plPlay(0); assert.deepEqual(x.calls.at(-1), [want, 0]);
+  }
+});
+test('a queued song is played by the service you are on, and the ones before it are skipped', async () => {
+  const code = cut('async function jumpQueue(', 'function toggleQueueWin(');
+  for (const [on, loc, spf, want] of [[true, false, false, 'yt'], [true, true, false, 'lf'], [false, false, true, 'spf']]) {
+    const calls = [], QU = { items: ['a', 'a', 'b'].map(uri => ({ uri, name: uri })) }, play = n => () => calls.push([n, QU.items[0].uri]);
+    const S = { player: { nextTrack: async () => calls.push(['next']) } };
+    await new Function('QU', 'UPN', 'S', 'YT', 'ready', 'saveQueue', 'renderQueue', 'sameSong', 'showMsg', 'sleep', 'locOn', 'spfOn', 'ytPlayQueued', 'lfPlayQueued', 'spfPlayQueued', code + 'return jumpQueue;')(
+      QU, { items: QU.items.slice(1) }, S, { on }, () => true, () => {}, () => {}, (a, b) => a.uri === b.uri, () => {}, async () => {}, () => loc, () => spf, play('yt'), play('lf'), play('spf'))(2);
+    assert.deepEqual(calls, [[want, 'b']]);
+  }
+});

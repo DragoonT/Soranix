@@ -720,7 +720,8 @@ function plTitle() { setPx($('#w-pl .tname'), tr(plUp() ? 'SORANIX UP NEXT' : 'S
 function plPlay(i) {
   if (!plUp()) return playFromPl(i);
   const t = UPN.items[i]; if (!t) return;
-  const q = YT.on && !S.now.some(x => x.uri === t.uri) ? QU.items.findIndex(x => x.uri === t.uri) : -1;
+  // (queued songs come first in Up Next, also ones that are in the playing list too)
+  const q = YT.on || (typeof spfOn === 'function' && spfOn()) ? QU.items.findIndex(x => x.uri === t.uri) : -1;
   return q >= 0 ? jumpQueue(q) : jumpUpNext(i);
 }
 /* Play with nothing playing, while PL shows Up Next: what's listed, or the last list again */
@@ -5798,7 +5799,11 @@ function renderQueue() {
 /* Jump to a queued song: skip forward through Spotify's queue until it plays. */
 async function jumpQueue(i) {
   const t = QU.items[i]; if (!t || !ready()) return;
-  if (YT.on) { QU.items.splice(0, i); saveQueue(); renderQueue(); return ytPlayQueued(); }
+  const free = typeof spfOn === 'function' && spfOn();
+  if (YT.on || free) {
+    QU.items.splice(0, i); saveQueue(); renderQueue();
+    return free ? spfPlayQueued() : typeof locOn === 'function' && locOn() ? lfPlayQueued() : ytPlayQueued();
+  }
   const k = UPN.items.findIndex(x => sameSong(t, x));
   showMsg('SKIPPING TO ' + t.name.toUpperCase(), 2000);
   for (let n = 0; n <= Math.max(0, k); n++) { await S.player.nextTrack(); await sleep(250); }
