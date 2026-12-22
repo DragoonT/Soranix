@@ -97,3 +97,10 @@ function drawPl(rows) {
 test('"Save playlist window" can be pressed as soon as PL has songs', () => {
   assert.equal(drawPl([{ uri: 'a' }])['#mx-save'].disabled, false); assert.equal(drawPl([])['#mx-save'].disabled, true);
 });
+test('Up Next: when the list moves on, the start of a Shift-click range moves with its song', () => {
+  const S = { plSel: new Set([2]), plAnchor: 2 }, UPN = { items: [{ uri: 'b' }, { uri: 'c' }], plShown: ['a', 'b', 'c'] };
+  const code = cut('function renderUpNext(', '  const box = ') + '}';
+  const run = () => new Function('plUp', 'UPN', 'S', 'renderPL', code + 'renderUpNext();')(() => true, UPN, S, () => {});
+  run(); assert.deepEqual([...S.plSel], [1]); assert.equal(S.plAnchor, 1);
+  UPN.items = [{ uri: 'b' }]; run(); assert.equal(S.plAnchor, -1, 'gone: the next click starts a new range');
+});

@@ -5714,7 +5714,7 @@ async function loadUpNext(fromSpotify = false) {
 function renderUpNext() {
   if (plUp()) {   // the same songs in the playlist window; what was selected stays selected
     const now = UPN.items.map(t => t.uri), was = UPN.plShown || [];
-    if (now.join() !== was.join()) { S.plSel = new Set([...S.plSel].map(i => now.indexOf(was[i])).filter(i => i >= 0)); UPN.plShown = now; }
+    if (now.join() !== was.join()) { S.plSel = new Set([...S.plSel].map(i => now.indexOf(was[i])).filter(i => i >= 0)); S.plAnchor = now.indexOf(was[S.plAnchor]); UPN.plShown = now; }
     renderPL(false);
   }
   const box = $('#upn-list');
