@@ -243,7 +243,7 @@ function skinCursorStop() {
 }
 // an animated cursor moves only while the mouse is over its part
 function skinCursorOver(e) {
-  const el = e.target; if (el === SKIN_CUR.el) return;
+  const el = e.target; if (el === SKIN_CUR.el && e.type !== 'mouseout') return;
   skinCursorStop();
   if (!el?.closest || e.type === 'mouseout') return;
   const now = getComputedStyle(el).cursor, c = SKIN_CUR.on.find(c => c.steps.length > 1 && now.includes(c.urls[c.steps[0][0]])); if (!c) return;

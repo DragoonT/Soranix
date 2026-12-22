@@ -64,3 +64,12 @@ test('skin cursors: an ordinary one is one frame; a broken file is none', () => 
   assert.equal(K.skinCurFrames(new Uint8Array([...word('RIFF'), ...u32(900), ...word('ACON'), ...chunk('LIST', word('fram'))])), null, 'no frames in it');
   assert.equal(K.skinCurFrames(new Uint8Array([...word('RIFF'), ...u32(9e8), ...word('ACONLIST'), ...u32(9e8), 0, 0, 0, 0]))  , null, 'sizes past its end');
 });
+test('skin cursors: an animated one stops when the mouse leaves its part', () => {
+  const code = src.slice(src.indexOf('const SKIN_CUR = '), src.indexOf('function skinCursors()')), timers = new Set(); let n = 0;
+  const { SKIN_CUR, over } = new Function('getComputedStyle', 'setTimeout', 'clearTimeout', code + 'return { SKIN_CUR, over: skinCursorOver };')(
+    () => ({ cursor: 'url(a)' }), () => { timers.add(++n); return n; }, t => timers.delete(t));
+  SKIN_CUR.on = [{ urls: ['a', 'b'], steps: [[0, 100], [1, 100]] }];
+  const el = { closest() {}, style: { setProperty() {}, removeProperty() {} } };
+  over({ type: 'mouseover', target: el }); over({ type: 'mouseover', target: el }); assert.equal(timers.size, 1); assert.equal(n, 1, 'not started again on the same part');
+  over({ type: 'mouseout', target: el }); assert.equal(timers.size, 0); assert.equal(SKIN_CUR.el, null);
+});
