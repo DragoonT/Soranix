@@ -35,7 +35,7 @@ function toggleSettingsWin(on = !isShown('set')) {
 /* 'Sound output: Speakers (some more words)' -> the name, what it's set to, and the note */
 function setLabel(it) {
   const all = String(tr(it.label)).replace(/\s{2,}/g, ' ').trim();
-  const [, head, note] = /^(.*?)(?:\s*\((.{4,})\))?$/.exec(all) || [0, all];
+  const [, head, note] = /^(.*?)(?:\s*\((?=.{5,}$)((?:[^()]|\([^()]*\))+)\))?$/.exec(all) || [0, all];
   const m = it.sub ? /^([^:]{2,}): (.+)$/.exec(head) : null;
   return { name: m ? m[1] : head, value: m ? m[2] : '', note: note || '' };
 }
