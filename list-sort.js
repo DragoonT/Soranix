@@ -33,13 +33,13 @@ const SORT_WORDS = new Intl.Collator(undefined, { sensitivity: 'base', numeric: 
 function sortedOrder(rows, key, desc) {
   const get = LIST_SORTS[key][1], val = rows.map(get), way = desc ? -1 : 1;
   const cmp = (a, b) => (typeof a === 'number' ? a - b : SORT_WORDS.compare(a, b));
-  const track = r => (r.track ? (r.disc || 1) * 10000 + r.track : 0);
+  const track = r => (r.track ? (r.disc || 1) * 10000 + r.track : 1e9);
   return rows.map((_, i) => i).sort((a, b) => {
     const x = val[a], y = val[b];
     if (!x || !y) return (x ? 0 : 1) - (y ? 0 : 1) || a - b;
     const d = cmp(x, y) * way; if (d) return d;
     if (key === 'artist' || key === 'album') {
-      const s = SORT_WORDS.compare(rows[a].album || '', rows[b].album || '') || track(rows[a]) - track(rows[b]); if (s) return s;
+      const s = !rows[a].album - !rows[b].album || SORT_WORDS.compare(rows[a].album || '', rows[b].album || '') || track(rows[a]) - track(rows[b]); if (s) return s;
     }
     return a - b;
   });
