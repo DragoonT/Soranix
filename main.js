@@ -2228,7 +2228,8 @@ app.whenReady().then(async () => {
   // SoundCloud (its official API): its own file. (old test builds' sign-in browsers and their data go)
   scBack = require('./soundcloud-main').register(ipcMain, app, { shell, safeStorage, root: ROOT, lang: APP_LANGUAGE || 'en',
     tell: m => { if (win && !win.isDestroyed()) win.webContents.send('ytm-event', m); } });
-  for (const old of ['sc-login', 'sc-signin']) try { fs.rmSync(path.join(app.getPath('userData'), 'Partitions', old), { recursive: true, force: true }); } catch {}
+  // ('sc': up to 1.0.349 SoundCloud's website was signed in there; nothing uses it any more)
+  for (const old of ['sc', 'sc-login', 'sc-signin']) fs.rm(path.join(app.getPath('userData'), 'Partitions', old), { recursive: true, force: true }, () => {});
 
   // ---------------------------------------------------------------- Discord activity
   // "Listening to YouTube Music / SoundCloud / Spotify" on your Discord profile: Soranix talks to

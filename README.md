@@ -221,11 +221,11 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 <p align="center"><img src="docs/screenshots/mini-mode.png" alt="Soranix in mini mode" width="440"></p>
 
 **Languages**
-- **Settings > Language**: English or Swedish. The first start follows your system's language.
+- **Settings > Language**: English, Bahasa Melayu, Brazilian Portuguese, Russian or Swedish. The first start follows your system's language.
 
 **Skins and equalizer**
 - Classic Winamp skins (`.wsz`): drop one in or pick it from the skin menu. The player, equalizer, playlist, library and every other window follow it. **Default skin** goes back.
-- **Built-in skins:** new installs start with the **Classic** skin. Also included: Classic Amber, Classic Cherry, Classic Emerald, Bento Classified and Nucleo NLog.
+- **Built-in skins:** new installs start with Soranix's own look, no skin. Included: Classic, Classic Amber, Classic Cherry, Classic Emerald, Bento Classified and Nucleo NLog.
 - **The logo:** a skin shows its own logo. Turn on **Settings > Soranix's logo on skins** to have Soranix's there, in its service's color (green Spotify, red YouTube Music, orange SoundCloud, light blue Local player, violet Navidrome, orange and black Plex, mint green Radio, teal TuneIn, blue Pandora). Either way, a click there switches the music service. The library's and Now Playing's buttons wear the skin's colors.
 - A 10-band **equalizer** with presets (Classical, Club, Dance, Full Bass and more), in its own window.
 
@@ -415,7 +415,7 @@ Saved copies take very little space (well under 1 MB for a typical library). Any
 
 ## Privacy
 
-- Your login and settings stay on your PC (`%APPDATA%\Soranix`). There's no Soranix server.
+- Your login and settings stay on your PC (`%APPDATA%\Soranix`). The only server of Soranix's own is a small one for SoundCloud (below).
 - The visualizers analyse Soranix's own sound locally. Nothing is recorded or sent anywhere.
 - Outside Spotify (and Last.fm, if you connect it), Soranix only contacts public music databases: LRCLIB (lyrics), MusicBrainz and Wikipedia (artist info) and Deezer (related artists). It sends them song or artist names only.
 - In YouTube Music mode, Soranix plays through YouTube Music's own website in a hidden window, signed in with your Google account (if you sign in). Lyrics there also come from a public lyrics service, looked up by the song's YouTube ID.
