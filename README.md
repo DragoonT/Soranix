@@ -499,7 +499,24 @@ Electron ([castLabs build with Widevine](https://github.com/castlabs/electron-re
 
 Built-in skins: Classic (the default) in four colors, Bento Classified by [Victhor](https://victhor.deviantart.com/) and Nucleo NLog. All rights stay with their authors; see [skins/CREDITS.txt](skins/CREDITS.txt).
 
-Thanks to everyone who sent pull requests, including **nowimhere3**, **brandonpierce**, **seegerd89**, **zubir2k**, **jasonkemm**, **ChrisNourse**, **guiserrao85**, **ktxed** and **yeager** (Swedish).
+Thanks to everyone who helped build Soranix:
+
+- **[mixooo](https://github.com/mixooo)**: made Soranix
+- **[jasonkemm](https://github.com/jasonkemm)**: Pandora, TuneIn, Favorites and Recent, startup sound, skinned window frames, and many fixes
+- **[brandonpierce](https://github.com/brandonpierce)**: Mac fixes, the Windows build on GitHub, FLAC and download fixes, skin colours
+- **[zubir2k](https://github.com/zubir2k)**: Plex, Radio, portable mode, Bahasa Melayu, Local API additions
+- **[UsefAyman](https://github.com/UsefAyman)**: the first Mac and Linux builds
+- **[seegerd89](https://github.com/seegerd89)**: Navidrome, Linux window fixes, skin colours in Now Playing
+- **[guiserrao85](https://github.com/guiserrao85)**: Brazilian Portuguese, sorting your music, windows that snap while you resize them
+- **[ChrisNourse](https://github.com/ChrisNourse)**: Go to album, a resizable Up Next window, YouTube Music fixes
+- **[GhettoBarbieHoodRat](https://github.com/GhettoBarbieHoodRat)**: windows that keep their place, skin fixes
+- **[yeager](https://github.com/yeager)**: Swedish, and the translation system
+- **[csekri](https://github.com/csekri)**: Jellyfin
+- **[Breakerz](https://github.com/Breakerz)**: the Local API, and MCP for AI agents
+- **[Yodalus](https://github.com/Yodalus)**: Russian
+- **[SDNick484](https://github.com/SDNick484)**: support for Linux distribution packages
+- **[ktxed](https://github.com/ktxed)**: sharp sizes on Retina screens
+- **[nowimhere3](https://github.com/nowimhere3)**: MilkDrop fullscreen across two screens
 
 ## License
 
