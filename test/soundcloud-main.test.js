@@ -137,6 +137,20 @@ test('likes and comments use the official calls', async () => {
   assert.deepEqual(w.calls.find(c => /comments/.test(c.path)).body, { comment: { body: 'hi', timestamp: 1235 } });
   await assert.rejects(w.FN.like(['7/../../me']), /could not find/);
 });
+test('is it liked: from the list, the song itself or your own change, with few questions', async () => {
+  let list = [track(1), track(2)];
+  const w = world({ login: ME(), answer: c => reply(c.path === '/me/likes/tracks' ? { collection: list } : c.path === '/tracks' ? { collection: [track(8, { user_favorite: true })] } : c.path.startsWith('/tracks/') ? track(9, { user_favorite: true }) : {}) });
+  const looks = () => w.calls.filter(c => c.path === '/me/likes/tracks').length, is = (...ids) => w.FN.isLiked(ids);
+  assert.deepEqual([await is('1'), await is('3'), await is('1', '2'), await is('1', '3'), looks()], [true, false, true, false, 1]);
+  await w.FN.like(['3']); await w.FN.unlike(['1']);
+  assert.deepEqual([await is('3'), await is('1'), await is('4'), looks()], [true, false, false, 1], 'your own changes need no new look');
+  await w.FN.find('x', 'songs'); assert.deepEqual([await is('8'), looks()], [true, 1]);
+  await w.FN.logout(); await assert.rejects(is('3'), /Sign in/);
+  // more likes than the list shows
+  list = Array.from({ length: 200 }, (_, i) => track(100 + i));
+  const big = world({ login: ME(), answer: c => reply(c.path === '/me/likes/tracks' ? { collection: list } : track(9, { user_favorite: true })) });
+  assert.equal(await big.FN.isLiked(['9']), true);
+});
 test('Discover asks for one section only', async () => {
   const w = world({ answer: () => reply({ collection: [track(1)] }) }), h = await w.FN.home();
   assert.deepEqual([w.calls.length, h[0].items.length, h[0].lazy, h[1].items.length, h[1].lazy], [1, 1, false, 0, true]);

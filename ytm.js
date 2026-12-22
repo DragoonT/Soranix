@@ -11,7 +11,7 @@ const WEB = {
   // hue: the service's colour; lf: lightness factor (SoundCloud: the text green #3f3 becomes exactly #FF5500)
   ytm: { name: 'YouTube Music', up: 'YOUTUBE MUSIC', pre: 'ytm:', row: 'yt', cls: 'svc-ytm', hue: 0, lf: 1, logo: 'redLogo3', logoColor: '#FF0033', queue: 'myQueueYT', liked: 'Liked music' },
   // (snap: every ordinary text green, whatever its exact shade, becomes exactly #FF5500)
-  sc: { name: 'SoundCloud', up: 'SOUNDCLOUD', pre: 'sc:', row: 'sc', cls: 'svc-sc', color: '#FF9F27', snap: true, logo: 'scLogo5', logoColor: '#FF9F27', queue: 'myQueueSC', liked: 'Likes', edit: true, likeOn: 'Like on SoundCloud', likeOff: 'Remove from Likes' },
+  sc: { name: 'SoundCloud', up: 'SOUNDCLOUD', pre: 'sc:', row: 'sc', cls: 'svc-sc', color: '#FF9F27', snap: true, logo: 'scLogo5', logoColor: '#FF9F27', queue: 'myQueueSC', liked: 'Likes', edit: true, likeOn: 'Like on SoundCloud', likeOff: 'Unlike on SoundCloud' },
   lf: { name: 'Local player', up: 'LOCAL PLAYER', pre: 'file:', row: 'lf', cls: 'svc-lf', color: '#4cc9f0', snap: true, logo: 'lfLogo1', logoColor: '#4cc9f0', queue: 'myQueueLF', liked: 'All songs' },
   // Navidrome (your own music server, Subsonic API: navidrome.js), violet
   nd: { name: 'Navidrome', up: 'NAVIDROME', pre: 'nd:', row: 'nd', cls: 'svc-nd', color: '#B07CFF', snap: true, logo: 'ndLogo2', logoColor: '#B07CFF', queue: 'myQueueND', liked: 'Starred songs', edit: true, likeOn: 'Star on Navidrome', likeOff: 'Unstar' },
@@ -1202,13 +1202,21 @@ function webSongMenuItems(tracks, src) {
       '-'] : []),
     inLiked
       ? { label: W().likeOff || 'Remove from Liked music', key: 'L', disabled: !YT.signedIn, fn: () => webLike(mine, false) }
-      : { label: W().likeOn || 'Save to Liked music', key: 'L', disabled: !YT.signedIn, fn: () => webLike(mine, true) },
+      : { label: W().likeOn || 'Save to Liked music', key: 'L', disabled: !YT.signedIn, fn: () => webLike(mine, true), likes: YT.svc === 'sc' && YT.signedIn ? mine : null },
     YT.svc !== 'ti' && { label: `Add to ${W().name} playlist`, key: 'P', disabled: !YT.signedIn || (!YT.playlists.length && !sc),
       sub: () => [
         ...(sc ? [{ label: 'New playlist...', fn: () => scNewPlaylist(mine) }, ...(YT.playlists.some(p => p.own) ? ['-'] : [])] : []),
         ...YT.playlists.filter(p => !sc || p.own).map(p => ({ label: p.name, fn: () => webAddToPlaylist(mine, p) })),
       ] },
   ].filter(Boolean);
+}
+// SoundCloud: the menu opens at once, and Like becomes Unlike when the song (all of them) is liked already
+async function webLikeFlip(menu) {
+  const m = menu?.stack[0], i = m ? m.items.findIndex(x => x?.likes) : -1; if (i < 0) return;
+  const it = m.items[i];
+  if ((await ytCall('isLiked', it.likes.map(t => t.id)).catch(() => false)) !== true || MENU !== menu) return;
+  it.label = W().likeOff; it.fn = () => webLike(it.likes, false);
+  const lb = $(`.mi[data-i="${i}"] .lb`, m.el); if (lb) lb.textContent = window.I18n?.t(it.label) || it.label;
 }
 async function webLike(tracks, on) {
   if (!YT.signedIn) return showMsg(`SIGN IN TO ${W().up} FIRST (LIBRARY)`, 3000);

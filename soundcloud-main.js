@@ -92,10 +92,12 @@ const waitText = s => (s < 90 ? `${Math.max(1, Math.round(s))} seconds` : s < 54
 function create({ http = fetch, store, openPage, tell = () => {}, listen = () => {}, unlisten = () => {}, now = Date.now, lang = 'en' }) {
   let me = store.load(), meId = '', gen = 0, renewing = null, pending = null, clientId = '';
   const kept = new Map(), asking = new Map(), rest = new Map(), nums = new Map(), songs = new Map();
+  // which songs you like: what SoundCloud says on a song, your Likes list, and what you changed since
+  const said = new Map(); let likes = null;   // likes: { at, ids, whole }
   const forget = (test = () => true) => { for (const k of [...kept.keys()]) if (test(k)) kept.delete(k); };
-  const noLogin = () => { me = null; meId = ''; gen++; kept.clear(); asking.clear(); store.clear(); };
+  const noLogin = () => { me = null; meId = ''; gen++; kept.clear(); asking.clear(); said.clear(); likes = null; store.clear(); };
   const remember = a => { const c = card(a, lang); if (c?.num) nums.set(c.id, c.num); return c; };
-  const tune = a => { const s = song(a); if (s) { songs.delete(s.videoId); songs.set(s.videoId, s); if (songs.size > 5000) songs.delete(songs.keys().next().value); } return s; };
+  const tune = a => { const s = song(a); if (s && me && a.user_favorite === true && !said.has(s.videoId)) said.set(s.videoId, true); if (s) { songs.delete(s.videoId); songs.set(s.videoId, s); if (songs.size > 5000) songs.delete(songs.keys().next().value); } return s; };
 
   async function send(url, opt) {
     try { return await http(url, { redirect: 'manual', signal: AbortSignal.timeout(20000), ...opt }); }
@@ -246,9 +248,20 @@ function create({ http = fetch, store, openPage, tell = () => {}, listen = () =>
     await mine('PUT', '/playlists/' + urn('playlist', num), {}, { playlist: { tracks: ids.map(n => ({ urn: urn('track', n) })) } });
     forget(k => /^me \/me\/playlists/.test(k) || (k.startsWith('playlist') && k.includes(`"${num}"`)));
   }
+  async function myLikes() {
+    signedOnly();
+    const g = gen, all = await own('/me/likes/tracks', { access: OPEN }, 200);
+    if (g === gen) likes = { at: now(), ids: new Set(all.map(x => numOf(x.track || x))), whole: all.length < 200 };
+    return all;
+  }
   const liking = async (kind, ids, on) => {
     signedOnly();
-    try { for (const id of ids || []) await mine(on ? 'POST' : 'DELETE', `/likes/${kind}s/` + urn(kind, id), {}, null, { kind: 'like' }); }
+    try {
+      for (const id of ids || []) {
+        await mine(on ? 'POST' : 'DELETE', `/likes/${kind}s/` + urn(kind, id), {}, null, { kind: 'like' });
+        if (kind === 'track') said.set(String(id), on);
+      }
+    }
     finally { forget(k => k.startsWith('me /me/likes')); }
     return true;
   };
@@ -336,7 +349,20 @@ function create({ http = fetch, store, openPage, tell = () => {}, listen = () =>
     },
 
     // ---- your likes and playlists
-    async liked() { signedOnly(); return (await own('/me/likes/tracks', { access: 'playable,preview' }, 200)).map(x => tune(x.track || x)).filter(Boolean); },
+    async liked() { return (await myLikes()).map(x => tune(x.track || x)).filter(Boolean); },
+    /* are all of these liked? Asked when a song's menu opens. SoundCloud counts every look at the
+       Likes list (500 a day for all users together), so it's looked at once per half hour, and
+       your own likes and unlikes are noted here instead of asking again */
+    async isLiked(ids) {
+      signedOnly();
+      ids = (ids || []).map(String); if (!ids.length) return false;
+      if (ids.some(id => said.get(id) === false)) return false;
+      if (ids.some(id => !said.has(id)) && (!likes || now() - likes.at > KEEP.list)) await myLikes();
+      const no = ids.filter(id => !said.get(id) && !likes?.ids.has(id));
+      // (more likes than the list shows: SoundCloud is asked about that one song)
+      if (no.length === 1 && likes && !likes.whole) { const a = await ask('track', { id: no[0] }); if (a?.user_favorite === true) { said.set(no[0], true); return true; } }
+      return !no.length;
+    },
     // the playlists you made, then the ones you liked
     async playlists() {
       signedOnly();

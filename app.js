@@ -2511,6 +2511,7 @@ async function songMenu(e, tracks, src) {
   openMenu(pos, items);
   // open instantly, then flip the Like item once Spotify answers
   const menu = MENU;
+  if (YT.on) return webLikeFlip(menu);
   if (S.me && tracks.every(t => svcOfRow(t) === 'sp') && (await isLiked(tracks.map(t => t.uri))) === true && MENU === menu) {
     likeItem.label = 'Remove from Liked Songs'; likeItem.fn = () => setLiked(tracks, false);
     const lb = $(`.mi[data-i="${items.indexOf(likeItem)}"] .lb`, MENU.stack[0].el);
