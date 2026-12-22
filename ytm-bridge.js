@@ -155,6 +155,20 @@ if (!window.__sx) window.__sx = (() => {
     }, 40);
   };
 
+  // Where the song is, and how long it is. YouTube Music joins its next song onto the one playing,
+  // and the page's <video> then counts on through both (4:14 when the new song is at 0:15), so the
+  // player's own clock is asked. Its length grows too just before the join, while the next song
+  // loads: the song's own length then (#102)
+  const clock = (p, v) => {
+    const num = (f, el) => { let n; try { n = f(); } catch {} return Number.isFinite(n) ? n : Number.isFinite(el) ? el : 0; };
+    const pos = num(() => p.getCurrentTime(), v?.currentTime);
+    let dur = num(() => p.getDuration(), v?.duration), of = null;
+    try { of = p.getPlayerResponse()?.videoDetails; } catch {}
+    const len = of && of.videoId === p.getVideoData?.()?.video_id ? Number(of.lengthSeconds) || 0 : 0;
+    if (len && dur - len > 2) dur = len;
+    return { pos: Math.round(pos * 1000), dur: Math.round(dur * 1000) };
+  };
+
   return {
     hello() { return { signedIn: !!window.ytcfg?.get?.('LOGGED_IN'), hasPlayer: !!P()?.getPlayerState }; },
     state() {
@@ -184,7 +198,7 @@ if (!window.__sx) window.__sx = (() => {
       } catch {}
       return {
         id: d.video_id || '', ps: p.getPlayerState(), ad: p.classList.contains('ad-showing'),
-        pos: v ? Math.round(v.currentTime * 1000) : 0, dur: v && isFinite(v.duration) ? Math.round(v.duration * 1000) : 0,
+        ...clock(p, v),
         kbps, khz,
         // the video's own details are always current; the media info (album, cover) only when
         // it's about the same song (it can lag behind after a song is loaded directly)

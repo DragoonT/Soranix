@@ -53,3 +53,24 @@ test('a context without a user part still gets the channel', () => {
   const c = apiContext(ytcfg({ INNERTUBE_CONTEXT: { client: { clientName: 'WEB_REMIX' } }, DELEGATED_SESSION_ID: '99' }));
   assert.equal(c.user.onBehalfOfUser, '99');
 });
+
+// a player and its <video>, with the numbers seen on the real page
+const clock = take(/^  const clock = [\s\S]*?\n  \};/m, 'clock');
+const player = (id, time, dur, of = { videoId: id, lengthSeconds: String(dur) }) => ({
+  getCurrentTime: () => time, getDuration: () => dur, getVideoData: () => ({ video_id: id }), getPlayerResponse: () => ({ videoDetails: of }) });
+
+test('autoplay joined its song onto the last one (issue #102): the new song\'s own time and length', () => {
+  assert.deepEqual(clock(player('b', 15.858, 229), { currentTime: 254.5, duration: 318.5 }), { pos: 15858, dur: 229000 });
+});
+test('just before the join: the song keeps its own length', () => {
+  const p = player('a', 219.1, 258.594, { videoId: 'a', lengthSeconds: '239' });
+  assert.deepEqual(clock(p, { currentTime: 219.1, duration: 258.594 }), { pos: 219100, dur: 239000 });
+});
+test('one song: the player\'s exact length; details of another song are not used', () => {
+  assert.equal(clock(player('a', 3, 238.661, { videoId: 'a', lengthSeconds: '239' }), null).dur, 238661);
+  assert.equal(clock(player('b', 3, 229, { videoId: 'a', lengthSeconds: '60' }), null).dur, 229000);
+});
+test('a player that is still loading: the page\'s video, or 0', () => {
+  assert.deepEqual(clock({}, { currentTime: 2, duration: NaN }), { pos: 2000, dur: 0 });
+  assert.deepEqual(clock({ getCurrentTime: () => undefined, getDuration: () => NaN }, null), { pos: 0, dur: 0 });
+});
