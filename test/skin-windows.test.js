@@ -80,3 +80,8 @@ test('skin windows: no other colour goes over a selected song', () => {
     assert.ok(rules(part).length); for (const [sel] of rules(part)) assert.match(sel, /:not\(\.sel\)/, sel);
   }
 });
+test('skin windows: the song picker has the background its letters are made for', () => {
+  const has = (part, css) => assert.ok(rules(part).some(r => r[1].includes(css)), `${part}: ${css}`);
+  has('.spf-list', 'background-color:var(--sk-c-itemBg)'); has('.spf-list .idl-empty', 'color:var(--sk-c-itemDim)');
+  has('.spf-pick-row:hover', 'background:'); has('.spf-pick-row.on', 'background:var(--sk-c-selBg)'); has('.spf-pick-row.on :is(', 'color:var(--sk-c-selText)');
+});
