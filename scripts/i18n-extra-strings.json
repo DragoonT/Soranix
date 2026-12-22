@@ -23,7 +23,7 @@
   "- Click the time display to switch elapsed / remaining; click the visualizer to change its style",
   "- Drag a window next to another to dock it; dragging the main player's title bar moves everything docked to it",
   "- Library, Now Playing, Artist and Playlist windows can be resized; columns too",
-  "- Main menu > Skins: classic Winamp skins (.wsz)",
+  "- Main menu > Skin browser: classic Winamp skins (.wsz)",
   "- Menu > Settings resets window positions, sizes and column widths",
   "- More MilkDrop presets: right-click MilkDrop > MilkDrop presets > Get more presets (or drop a Butterchurn .json preset on Soranix)",
   "- Right-click songs and playlists for more options",

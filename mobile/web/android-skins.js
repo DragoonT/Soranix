@@ -37,7 +37,7 @@
     },
     async remove(name) { await tx('readwrite', s => s.delete(skinName(name))); return true; },
     // (no folder to open on a phone: your skins are loaded with "Load a skin file")
-    async folder() { window.showMsg?.('ON ANDROID: MAIN MENU > SKINS > LOAD A SKIN FILE', 3500); return true; },
+    async folder() { window.showMsg?.('ON ANDROID: MAIN MENU > SKIN BROWSER > LOAD A SKIN FILE', 3500); return true; },
   };
   window.desktop = window.desktop || {};
   window.desktop.skins = (fn, name, bytes) => {

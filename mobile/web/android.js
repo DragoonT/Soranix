@@ -87,7 +87,7 @@ window.sxWarn = (what, e) => { const m = what + ': ' + (e?.message || e); consol
   const el = id => document.getElementById(id);
   const KEY = 'sx-layout';
   const STACK = ['w-main', 'w-eqz', 'w-vz', 'w-qu', 'w-eq', 'w-pl'];   // (classic: zoomed to the column)
-  const BIG = ['w-lib', 'w-lyr', 'w-art', 'w-mx', 'w-chat', 'w-md'];   // (panels: a size of their own)
+  const BIG = ['w-lib', 'w-lyr', 'w-art', 'w-mx', 'w-chat', 'w-md', 'w-sk'];   // (panels: a size of their own)
   const ALL = STACK.concat(BIG), MIN_BIG = 200;
   // the part of each window that grows or shrinks (in drawn pixels), and its smallest size
   const GROW = { 'w-eq': ['#upn-list', 40], 'w-vz': ['#vz-cv', 40], 'w-qu': ['#qu-list', 33] };
@@ -294,7 +294,7 @@ window.sxWarn = (what, e) => { const m = what + ': ' + (e?.message || e); consol
 /* Android's Back: closes an open menu, then the full-screen window on top (library, lyrics...),
    and on the player itself sends Soranix to the background (it keeps playing). */
 (() => {
-  const FULL = ['lib', 'lyr', 'art', 'md', 'qu', 'mx', 'eqz', 'vz', 'chat'];   // (Back closes these, newest first)
+  const FULL = ['lib', 'lyr', 'art', 'md', 'qu', 'mx', 'eqz', 'vz', 'chat', 'sk'];   // (Back closes these, newest first)
   function back() {
     if (window.sxHiddenBack?.()) return;   // (a sign-in page in front: back to the player)
     const menuOpen = [...document.querySelectorAll('.menu')].some(m => getComputedStyle(m).display !== 'none');

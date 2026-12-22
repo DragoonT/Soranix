@@ -89,7 +89,7 @@ Drag a `.wsz` skin file from a folder and drop it on any Soranix window. It's ad
 
 ### Other ways to add a skin
 
-Main menu > **Skins** >
+In the **Skin browser** (main menu, or `Alt+S`):
 
 - **Load a skin file (.wsz)...** picks one from your computer.
 - **Open the skins folder** lets you copy in many at once.
@@ -100,11 +100,11 @@ Main menu > **Skin browser**, or `Alt+S`. Click a name, or go through them with 
 
 ### Where to find skins
 
-Main menu > **Skins** > **Get skins (Winamp Skin Museum)...** opens a website with thousands of free classic Winamp skins. Download one, then drop it on Soranix.
+**Get skins (Winamp Skin Museum)...** in the **Skin browser** (`Alt+S`) opens a website with thousands of free classic Winamp skins. Download one, then drop it on Soranix.
 
 ### Change skin, or go back to Soranix's own look
 
-Main menu > **Skins** lists the ones that come with Soranix and the ones you added. **Soranix (no skin)** is the original look.
+Main menu > **Skin browser** has the ones that come with Soranix and the ones you added: pick one and press **Apply**. **Soranix (no skin)**, at the top, is the original look.
 
 ### Remove a skin
 

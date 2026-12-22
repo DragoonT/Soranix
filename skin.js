@@ -4,7 +4,7 @@
    (the same sprite map Winamp, Webamp and spotifast use). The other windows (library, lyrics,
    queue...) wear the skin's general window frame (gen.bmp) and colours (genex.bmp, pledit.txt),
    as Winamp's own extra windows did; a skin without those keeps Soranix's frame, in its colours.
-   Skins live in the Skins folder (main menu > Skins > Open the skins folder), or drop a .wsz on Soranix.
+   Skins live in the Skins folder (Skin browser > Open the skins folder), or drop a .wsz on Soranix.
    Loaded before app.js; started from boot (skinStart). */
 const SKIN = { on: false, name: '', img: {}, url: {}, cut: {}, colors: {}, vis: [], ready: null };
 
@@ -374,7 +374,7 @@ function skinEqCurve(c, W, H, pts) {
   return true;
 }
 
-/* ---- main menu > Skins, and dropping a .wsz on Soranix */
+/* ---- the skins you have (shown in the Skin browser: skin-browser.js), and dropping a .wsz on Soranix */
 let SKIN_LIST = [], SKIN_BUILTIN = [];
 // yours, and the ones that come with Soranix: the classic one and its colours first, then the rest
 async function skinNames() {
@@ -383,23 +383,6 @@ async function skinNames() {
   try { own = await window.desktop.skins('builtin'); } catch {}
   const old = n => /^Classic\b/i.test(n);
   SKIN_LIST = mine; SKIN_BUILTIN = [...own.filter(old).sort((a, b) => (b === 'Classic.wsz') - (a === 'Classic.wsz')), ...own.filter(n => !old(n))];
-}
-async function skinItems() {
-  await skinNames();
-  const item = n => ({ label: n.replace(/\.(wsz|zip)$/i, '').replace(/_/g, ' '), check: SKIN.name === n, fn: () => skinUse(n) });
-  const mine = SKIN_LIST.filter(n => !SKIN_BUILTIN.includes(n));
-  return [
-    { label: 'Skin browser...   (Alt+S)', fn: () => toggleSkinBrowser(true) },
-    '-',
-    { label: 'Soranix (no skin)', check: !SKIN.on, fn: () => { skinOff(); showMsg('SKIN: SORANIX', 1500); } },
-    ...SKIN_BUILTIN.map(item),
-    ...(mine.length ? ['-', ...mine.map(item)] : []),
-    '-',
-    { label: 'Get skins (Winamp Skin Museum)...', fn: () => window.open('https://skins.webamp.org/', '_blank') },
-    { label: 'Load a skin file (.wsz)...', fn: skinPickFile },
-    { label: 'Open the skins folder', fn: () => window.desktop.skins('folder') },
-    SKIN.on && SKIN_LIST.includes(SKIN.name) && { label: `Remove "${SKIN.name.replace(/\.(wsz|zip)$/i, '')}"...`, fn: () => skinRemove() },
-  ].filter(Boolean);
 }
 async function skinUse(n) {
   try { await skinApply(n); showMsg('SKIN: ' + n.replace(/\.(wsz|zip)$/i, '').replace(/_/g, ' ').toUpperCase(), 2000); }

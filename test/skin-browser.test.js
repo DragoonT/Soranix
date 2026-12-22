@@ -44,3 +44,9 @@ test('the window is in the page, and its files go into every build', () => {
   assert.match(read('index.html'), /id="w-sk" data-win="sk"/); assert.match(read('app.js'), /const WINS = \[[^\]]*'sk'/);
   assert.ok(fs.existsSync(path.join(__dirname, '..', 'icons', 'skin-none.png')));
 });
+
+test('one way to the skins: every menu has a Skin browser entry, none a list of skins', () => {
+  const files = ['app.js', 'settings-win.js', 'guide.js', 'skin.js'].map(read);
+  assert.ok(files.every(s => !/skinItems/.test(s)));
+  assert.equal((files[0] + files[1]).match(/toggleSkinBrowser\(true\)/g).length, 3, 'main menu, options menu (O), Settings');
+});

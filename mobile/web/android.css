@@ -106,3 +106,10 @@ html.android body.skinned.sk-gen .win.lib > .title .tname, html.android body.ski
    The corner grip that resizes the player on the desktop would only leave it small beside the windows, saved as the
    zoom, until the next layout */
 html.android .maingrip { display: none !important; }
+
+/* the Skin browser: the picture over the names, and rows big enough for a finger */
+html.android:not(.sx-wide) #w-sk .mx-main { flex-direction: column; }
+html.android:not(.sx-wide) #w-sk .mx-right { flex: 3; min-height: 0; }
+html.android:not(.sx-wide) #w-sk .skb-side { flex: 2; width: auto; }
+html.android #skb-list .mx-list { padding: 10px 8px; }
+html.android #skb-dir { display: none; }

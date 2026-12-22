@@ -2647,7 +2647,6 @@ function mainMenu(e) {
     { label: 'Size', sub: sizeItems },
     { label: 'Mini mode   (Ctrl+M)', check: MINI.on, fn: () => toggleMini() },
     ...(window.desktop?.skins ? [['Skin browser...   (Alt+S)', () => toggleSkinBrowser(true)]] : []),
-    { label: 'Skins (classic Winamp skins)', sub: skinItems },
     { label: 'Text font', sub: textFontItems },
     ['Settings   (Ctrl+P)', () => toggleSettingsWin(true)],
     '-',
@@ -2666,7 +2665,7 @@ function optionsMenu(e) {
   const items = settingsItems();
   openMenu(e, [
     ...items.slice(0, items.indexOf('-')),
-    { label: 'Skins', sub: skinItems },
+    { label: 'Skin browser...   (Alt+S)', disabled: !window.desktop?.skins, fn: () => toggleSkinBrowser(true) },
     '-',
     { label: 'Time elapsed   (Ctrl+T toggles)', check: !S.remaining, fn: () => setTimeMode(false) },
     { label: 'Time remaining   (Ctrl+T toggles)', check: !!S.remaining, fn: () => setTimeMode(true) },
@@ -2827,7 +2826,7 @@ async function boot() {
   setupPixelText(); setupWindows(); setupMain(); setupUpNext(); setupPL(); setupLib(); setupKeys(); setupContextMenus(); setupLyrics(); setupNowPlaying(); setupPlaylistMenus(); setupSxMenus(); setupArtistWindow(); setupMilkdrop(); setupQueueWin(); setupVisualizer(); setupEq(); setupReorder(); setupMini(); setupMyLists();
   renderStatus();
   if (typeof applyTextFont === 'function') applyTextFont();
-  skinStart();   // the skin you wear (main menu > Skins): before Choose your music, so it wears it too
+  skinStart();   // the skin you wear (main menu > Skin browser): before Choose your music, so it wears it too
   songExtrasStart();   // Settings > Song on the taskbar button / Song popup
   startupSound();      // Settings > Startup sound
   requestAnimationFrame(frame);
@@ -4732,7 +4731,7 @@ const ABOUT_TEXT = [
   '- Right-click songs and playlists for more options',
   '- Click the time display to switch elapsed / remaining; click the visualizer to change its style',
   '- Library, Now Playing, Artist and Playlist windows can be resized; columns too',
-  '- Main menu > Skins: classic Winamp skins (.wsz)',
+  '- Main menu > Skin browser: classic Winamp skins (.wsz)',
   '- More MilkDrop presets: right-click MilkDrop > MilkDrop presets > Get more presets (or drop a .milk or Butterchurn .json preset on Soranix)',
   '- Menu > Settings resets window positions, sizes and column widths',
   '',

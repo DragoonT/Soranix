@@ -18,7 +18,7 @@ It's a test build: there's no Play Store release. You install it yourself (below
   - Upright: the windows stacked at the screen's width; the library, lyrics and MilkDrop open under the player.
   - Sideways: two halves. Hold a window's title bar, then drag it up, down or across; grab bars set Up Next's, the visualizer's and the queue's height.
   - One tap plays, a long-press opens the menu, Back closes what's on top.
-- **Skins:** the built-in ones and your own `.wsz` files (main menu > Skins > Load a skin file).
+- **Skins:** the built-in ones and your own `.wsz` files (main menu > Skin browser > Load a skin file).
 - **Startup sound** (Settings > Startup sound): a sound you pick, played once when Soranix starts.
 - **Background playback:** keeps playing with the screen off; the song with its cover on the lock screen and in the notifications; headphone, Bluetooth and car buttons.
 

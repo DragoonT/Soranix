@@ -13,7 +13,7 @@ function settingsGroups() {
   for (const it of settingsItems()) if (it !== '-') (by[it.g] || by.more).push(it);
   by.look.unshift(
     { label: 'Size', sub: sizeItems },
-    { label: 'Skins (classic Winamp skins)', sub: skinItems },
+    { label: 'Skin browser...   (Alt+S)', disabled: !window.desktop?.skins, fn: () => toggleSkinBrowser(true) },
     { label: 'Text font', sub: textFontItems },
     { label: 'Mini mode   (Ctrl+M)', check: MINI.on, fn: () => toggleMini() },
     { label: 'Show the time left instead of the time played', check: !!S.remaining, fn: () => setTimeMode(!S.remaining) });
