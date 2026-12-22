@@ -1049,7 +1049,7 @@ async function ytHome() {
 function ytCardClick(i) {
   const v = L.view, r = v.rows[i]; if (!r) return;
   if (r.type !== 'track') return ytOpenItem(r);
-  const tracks = v.rows.filter(x => x.type === 'track');
+  const tracks = viewRows(v).filter(x => x.type === 'track');
   playList(tracks, tracks.indexOf(r));
 }
 

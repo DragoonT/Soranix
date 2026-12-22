@@ -232,7 +232,7 @@ input:not([type]):focus{box-shadow:inset 0 0 0 1px #0a0}
 .grid tr.sel td{background:#0000c6;color:#fff}
 .grid tr.cur td{color:#fff}
 .grid td.num,.grid th.num{width:36px;text-align:right}
-.grid td.dur,.grid th.dur{width:52px;text-align:right}
+.grid td.dur,.grid th.dur{width:62px;text-align:right}
 .grid .msg td{color:#9aa0c4;white-space:normal;padding:10px}
 .libfoot{display:flex;gap:4px;align-items:center}
 .libstatus{margin-left:auto;color:#9aa0c4;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1237,3 +1237,8 @@ body.skinned #set-list,body.skinned .set-sub{background:var(--sk-c-itemBg);color
 body.skinned :is(.set-row:hover,.set-row:focus-visible,.set-row.open){background:var(--sk-c-selBg)}
 body.skinned :is(.set-head,.set-val){color:var(--sk-c-itemFg)}
 body.skinned .set-led.on{background:currentColor;box-shadow:none}
+/* a list sorted by a column (list-sort.js) */
+.grid th[data-sort]{cursor:pointer}
+.grid th[data-sort]:hover{filter:brightness(1.15)}
+.sort-ar{font-style:normal;font-size:8px;margin-left:5px;vertical-align:1px}
+.grid th.dur .sort-ar{margin-left:3px}

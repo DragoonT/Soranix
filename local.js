@@ -246,6 +246,7 @@ function lfSortMenu(e) {
       LS.set('lfSort', k); lfTreeHead();
       const v = L.view;
       if (v?.kind === 'track' && v.node?.startsWith('lf:') && !v.node.startsWith('lf:album:')) {
+        v.order = null; saveListOrder(v);   // (not a column's any more)
         v.rows = lfSortRows(v.rows); L.sel.clear(); L.anchor = -1; renderView();   // (the selected rows hold other songs now)
       }
     },

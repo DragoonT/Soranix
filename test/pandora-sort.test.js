@@ -80,5 +80,6 @@ test('the button: the order now; each click the next one, round and round', () =
   assert.match(ytm, /if \(YT\.svc === 'pd'\) view\.sort = \{ label: pdSortLabel, next: \(\) => pdSortSet\(pdSortNext\(\)\) \};/, 'on Pandora\'s Discover');
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8'), app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
   assert.match(html, /id="lib-more">More<\/button>[\s\S]*?id="lib-sort"/, 'at the bottom, with More');
-  assert.match(app, /\$\('#lib-sort'\)\.style\.display = v\.sort \? '' : 'none';/);
+  const sorts = fs.readFileSync(path.join(__dirname, '..', 'list-sort.js'), 'utf8');
+  assert.match(sorts, /if \(v\.sort\) \{ b\.textContent = v\.sort\.label\(\); b\.onclick = v\.sort\.next;/, 'the stations have their own order button');
 });

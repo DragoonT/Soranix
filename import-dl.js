@@ -477,7 +477,7 @@ async function downloadView() {
     for (let n = 0; n < 100 && L.view === v && (v.next || v.canMore?.()); n++) {
       const had = v.rows.length; await loadMore(); if (v.rows.length === had) break;
     }
-    const rows = v.rows.filter(r => r?.type === 'track');
+    const rows = viewRows(v).filter(r => r?.type === 'track');
     if (!rows.length) return showMsg('NO SONGS IN THIS LIST', 1500);
     downloadSongs(rows, v.title || 'Soranix');
   } finally { if (btn) btn.disabled = false; }

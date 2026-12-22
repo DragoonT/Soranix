@@ -744,11 +744,14 @@ function setupPL() {
   ] : [
     ['Clear playlist', () => { S.pl = []; S.plSel.clear(); renderPL(); }],
     ['Remove duplicates', () => { const seen = new Set(); S.pl = S.pl.filter(t => !seen.has(t.uri) && seen.add(t.uri)); S.plSel.clear(); renderPL(); }],
-    ['Randomize order', () => { for (let i = S.pl.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [S.pl[i], S.pl[j]] = [S.pl[j], S.pl[i]]; } S.plSel.clear(); renderPL(); }],
-    ['Reverse order', () => { S.pl.reverse(); S.plSel.clear(); renderPL(); }],
-    ['Sort by title', () => { S.pl.sort((a, b) => a.name.localeCompare(b.name)); S.plSel.clear(); renderPL(); }],
-    ['Sort by artist', () => { S.pl.sort((a, b) => a.artist.localeCompare(b.artist)); S.plSel.clear(); renderPL(); }],
-    ['Sort by file name', () => { const fn = t => (t.path || '').split(/[\\/]/).filter(Boolean).pop() || t.name || ''; S.pl.sort((a, b) => fn(a).localeCompare(fn(b), undefined, { sensitivity: 'base', numeric: true })); S.plSel.clear(); renderPL(); }],
+    ['Randomize order', () => plReorder(l => { for (let i = l.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; } return l; })],
+    ['Reverse order', () => plReorder(l => l.reverse())],
+    ['Sort by title', () => plSortBy('title')],
+    ['Sort by artist', () => plSortBy('artist')],
+    ['Sort by album', () => plSortBy('album')],
+    ['Sort by time', () => plSortBy('dur')],
+    ['Sort by service', () => plReorder(l => l.map((t, i) => [SVC_NAME[ROW_SVC[svcOfRow(t)]] || '', i, t]).sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1]).map(x => x[2]))],
+    ['Sort by file name', () => { const fn = t => (t.path || '').split(/[\\/]/).filter(Boolean).pop() || t.name || ''; plReorder(l => l.sort((a, b) => fn(a).localeCompare(fn(b), undefined, { sensitivity: 'base', numeric: true }))); }],
   ]);
   $('#pl-list').onclick = e => openMenu(e, [
     // (a skin has no picture for the My lists button: it's here too)
@@ -1008,7 +1011,7 @@ function setupMyLists() {
     const tr = e.target.closest('#grid tbody tr[data-i]'), card = e.target.closest('#cards .ytcard');
     const i = +(tr || card)?.dataset.i; if (Number.isNaN(i)) return null;
     const v = L.view; if (!v) return null;
-    const picked = tr && L.sel.has(i) ? [...L.sel].sort((a, b) => a - b).map(k => v.rows[k]) : [v.rows[i]];
+    const picked = tr && L.sel.has(i) ? selectedRows(v) : [v.rows[i]];
     return picked.filter(r => r?.type === 'track');
   };
   document.addEventListener('dragstart', e => {
@@ -1061,18 +1064,20 @@ const mapTrack = (t, x = {}) => t && t.uri && !t.is_local && t.type !== 'episode
   artist: (t.artists || []).map(a => a.name).join(', '), artistId: t.artists?.[0]?.id,
   artists: (t.artists || []).map(a => ({ id: a.id, name: a.name })),
   album: t.album?.name || x.album || '', albumId: t.album?.id || x.albumId, dur: t.duration_ms, ctx: x.ctx || null,
+  ...(t.album?.release_date ? { yr: String(t.album.release_date).slice(0, 4) } : {}), ...(x.added ? { added: x.added } : {}),   // (to sort by)
   img: t.album?.images?.at(-1)?.url || x.img,
   imgLarge: (t.album?.images?.[1] || t.album?.images?.[0])?.url || x.imgLarge,   // (for cover grids)
 } : null;
 const mapArtist = a => a && { type: 'artist', uri: a.uri, id: a.id, name: a.name, genres: (a.genres || []).join(', '), img: a.images?.at(-1)?.url };
 const mapAlbum = a => a && { type: 'album', uri: a.uri, id: a.id, name: a.name, artist: (a.artists || []).map(x => x.name).join(', '), year: (a.release_date || '').slice(0, 4), count: a.total_tracks, img: a.images?.at(-1)?.url, imgMid: (a.images?.[1] || a.images?.[0])?.url };
 const mapPlaylist = p => p && { type: 'playlist', uri: p.uri, id: p.id, snapshot: p.snapshot_id, name: p.name, owner: p.owner?.display_name || p.owner?.id || '', ownerId: p.owner?.id, collab: p.collaborative, public: p.public, count: p.items?.total ?? p.tracks?.total ?? '', img: p.images?.at(-1)?.url, imgLarge: p.images?.[0]?.url };
+/* the library's columns: name, style, what it shows, and what a click on its name sorts by (list-sort.js) */
 const COLS = {
-  track: [['#', 'num', (r, i) => i + 1], ['Title', '', r => r.name], ['Artist', '', r => r.artist], ['Album', '', r => r.album], ['Time', 'dur', r => r.dur ? fmt(r.dur) : '']],
-  artist: [['Artist', '', r => r.name], ['Genres', '', r => r.genres]],
-  album: [['Album', '', r => r.name], ['Artist', '', r => r.artist], ['Year', 'dur', r => r.year], ['Tracks', 'dur', r => r.count]],
-  playlist: [['Playlist', '', r => r.name], ['Owner', '', r => r.owner], ['Tracks', 'dur', r => r.count]],
-  show: [['Podcast', '', r => r.name], ['Publisher', '', r => r.owner], ['Episodes', 'dur', r => r.count]],
+  track: [['#', 'num', (r, i) => i + 1], ['Title', '', r => r.name, 'title'], ['Artist', '', r => r.artist, 'artist'], ['Album', '', r => r.album, 'album'], ['Time', 'dur', r => r.dur ? fmt(r.dur) : '', 'dur']],
+  artist: [['Artist', '', r => r.name, 'title'], ['Genres', '', r => r.genres, 'genres']],
+  album: [['Album', '', r => r.name, 'title'], ['Artist', '', r => r.artist, 'artist'], ['Year', 'dur', r => r.year, 'year'], ['Tracks', 'dur', r => r.count, 'count']],
+  playlist: [['Playlist', '', r => r.name, 'title'], ['Owner', '', r => r.owner, 'owner'], ['Tracks', 'dur', r => r.count, 'count']],
+  show: [['Podcast', '', r => r.name, 'title'], ['Publisher', '', r => r.owner, 'owner'], ['Episodes', 'dur', r => r.count, 'count']],
 };
 
 function setupLib() {
@@ -1098,11 +1103,12 @@ function setupLib() {
   $('#lib-enq').onclick = () => libSend(false);
   $('#lib-more').onclick = loadMore;
   $('#lib-newmix').onclick = () => openDiscover(true);
+  $('#grid thead').onclick = e => { const th = e.target.closest('th[data-sort]'); if (th && !e.target.closest('.colrz') && L.view && !L.view.loading && L.view.rows.length > 1) sortByColumn(th.dataset.sort); };
   const grid = $('#grid tbody');
   grid.onclick = e => {
     const tr = e.target.closest('tr[data-i]'); if (!tr) return;
     const i = +tr.dataset.i;
-    if (e.shiftKey && L.anchor >= 0) { L.sel.clear(); for (let k = Math.min(i, L.anchor); k <= Math.max(i, L.anchor); k++) L.sel.add(k); }
+    if (e.shiftKey && L.anchor >= 0) { const o = viewOrder(L.view), a = o.indexOf(i), b = o.indexOf(L.anchor); L.sel = new Set(o.slice(Math.min(a, b), Math.max(a, b) + 1)); }
     else if (e.ctrlKey || e.metaKey) { L.sel.has(i) ? L.sel.delete(i) : L.sel.add(i); L.anchor = i; }
     else { L.sel = new Set([i]); L.anchor = i; }
     $$('#grid tbody tr[data-i]').forEach(r => r.classList.toggle('sel', L.sel.has(+r.dataset.i)));
@@ -1386,16 +1392,15 @@ function renderView() {
   // a grid of covers instead of the table (YouTube Music's Discover)
   const cardsMode = v.kind === 'cards';
   if (!cardsMode) $('#lib-newmix').style.display = 'none';
-  // (a view with an order to choose, Pandora's Discover: one button at the bottom, the order now)
-  $('#lib-sort').style.display = v.sort ? '' : 'none';
-  if (v.sort) { $('#lib-sort').textContent = v.sort.label(); $('#lib-sort').onclick = v.sort.next; }
+  const order = v.loading ? [] : viewOrder(v);   // (sorted, as you chose: list-sort.js)
   $('#grid').style.display = cardsMode ? 'none' : '';
   let cards = $('#cards');
   if (!cards) { cards = document.createElement('div'); cards.id = 'cards'; cards.className = 'ytcards'; $('.tablewrap').appendChild(cards); }
   cards.style.display = cardsMode ? '' : 'none';
   if (cardsMode) {
     cards.innerHTML = v.loading ? '<div class="cards-msg">Loading...</div>' : !v.rows.length ? `<div class="cards-msg">${esc(v.empty || 'Nothing here.')}</div>`
-      : v.rows.map((r, i) => {
+      : order.map(i => {
+        const r = v.rows[i];
         const wide = r.type === 'track' && r.mvt && r.mvt !== 'MUSIC_VIDEO_TYPE_ATV';   // videos: 16:9
         const sub = r.type === 'track' ? r.artist : r.artist || r.owner || r.genres || '';
         return `<div class="ytcard${wide ? ' wide' : ''}" data-i="${i}"${r.type === 'track' ? ' draggable="true"' : ''} title="${esc(r.name)}${sub ? ' - ' + esc(sub) : ''}">` +
@@ -1417,21 +1422,23 @@ function renderView() {
     $('#lib-newmix').style.display = v.newMix ? '' : 'none';
     $('#lib-newmix').disabled = !!v.loading;
     $('#q').placeholder = 'Search songs, artists, albums, playlists...'; $('#b-search').textContent = 'Search';
+    drawListSort(v);
     libStatus(v.loading ? '' : `${v.rows.length} item${v.rows.length === 1 ? '' : 's'}`);
     return;
   }
   const cols = COLS[v.kind] || COLS.track;
-  $('#grid thead').innerHTML = '<tr>' + cols.map(([h, cls], i) => `<th class="${cls}">${h}${i < cols.length - 1 ? '<span class="colrz" title="Drag to resize"></span>' : ''}</th>`).join('') + '</tr>';
+  $('#grid thead').innerHTML = '<tr>' + cols.map(([h, cls, , by], i) => `<th class="${cls}"${by ? ` data-sort="${by}" title="Click to sort by this"` : ''}>${h}${i < cols.length - 1 ? '<span class="colrz" title="Drag to resize"></span>' : ''}</th>`).join('') + '</tr>';
   applyColWidths(v.kind);
+  drawListSort(v);
   const body = $('#grid tbody');
   if (v.loading) body.innerHTML = `<tr class="msg"><td colspan="${cols.length}">Loading...</td></tr>`;
   else if (!v.rows.length) body.innerHTML = `<tr class="msg"><td colspan="${cols.length}">${esc(v.empty || 'Nothing here.')}</td></tr>`;
   // (songs of a mixed playlist: green for Spotify, red for YouTube Music)
-  else body.innerHTML = v.rows.map((r, i) => `<tr data-i="${i}"${r.type === 'track' ? ' draggable="true"' : ''} class="${r.uri && S.track?.uri === r.uri ? 'cur' : ''}${r.mix ? ' svc-' + svcOfRow(r) : ''}">` +
-    cols.map(([, cls, f]) => `<td class="${cls}" title="${esc(f(r, i))}">` +
+  else body.innerHTML = order.map((i, k) => [v.rows[i], i, k]).map(([r, i, k]) => `<tr data-i="${i}"${r.type === 'track' ? ' draggable="true"' : ''} class="${r.uri && S.track?.uri === r.uri ? 'cur' : ''}${r.mix ? ' svc-' + svcOfRow(r) : ''}">` +
+    cols.map(([, cls, f]) => `<td class="${cls}" title="${esc(f(r, k))}">` +
       // each song's cover next to its number (the address comes with the list: no extra requests)
       (cls === 'num' && r.img && rowArt() ? `<img class="rowart" src="${esc(r.img)}" alt="" loading="lazy">` : '') +
-      `${esc(f(r, i))}</td>`).join('') + '</tr>').join('');
+      `${esc(f(r, k))}</td>`).join('') + '</tr>').join('');
   $('#lib-more').disabled = v.canMore ? !v.canMore() : !v.next;   // (YouTube Music / SoundCloud search pages itself)
   $('#q').placeholder = listSearchable(v) ? `Search in ${v.title}...` : 'Search songs, artists, albums, playlists...';
   $('#b-search').textContent = listSearchable(v) ? 'Find' : 'Search';
@@ -1468,7 +1475,7 @@ function setRowArt(on) {
 }
 if (!rowArt()) document.documentElement.classList.add('no-rowart');
 async function openLiked() {
-  const base = { node: 'liked', kind: 'track', title: 'Liked Songs' }, map = it => mapTrack(it.track), pick = j => j;
+  const base = { node: 'liked', kind: 'track', title: 'Liked Songs' }, map = it => mapTrack(it.track, { added: it.added_at }), pick = j => j;
   const full = await DB.get('liked'), first = await DB.get('liked1'), fresh = c => c?.rows?.length && Date.now() - c.at < PL_REFRESH;
   if (fresh(full)) return setView({ ...base, rows: full.rows.slice(), next: null, map, pick, savedAt: full.at });
   if (fresh(first)) return setView({ ...base, rows: first.rows.slice(), next: first.next, map, pick, savedAt: first.at });
@@ -1502,7 +1509,7 @@ async function openNode(id) {
   }
   if (id === 'liked') return openLiked();
   if (id === 'recent') return loadPaged({ node: id, kind: 'track', title: 'Recently Played' }, '/me/player/recently-played?limit=50', it => mapTrack(it.track));
-  if (id === 'savedalbums') return loadPaged({ node: id, kind: 'album', title: 'Saved Albums' }, '/me/albums?limit=50', it => mapAlbum(it.album));
+  if (id === 'savedalbums') return loadPaged({ node: id, kind: 'album', title: 'Saved Albums' }, '/me/albums?limit=50', it => { const a = mapAlbum(it.album); if (a && it.added_at) a.added = it.added_at; return a; });
   if (id.startsWith('toptracks')) return openTop('tracks', id.split(':')[1] || 'medium_term');
   if (id.startsWith('topartists')) return openTop('artists', id.split(':')[1] || 'medium_term');
   if (id === 'discover') return openDiscover();
@@ -1567,7 +1574,7 @@ async function openPlaylist(p) {
 }
 async function openOwnPlaylist(p) {
   const node = 'pl:' + p.id;
-  const mapItem = (it, pos) => { const r = mapTrack(it.item || it.track, { ctx: p.uri }); if (r) { r.pos = pos; if (it.uid) r.uid = it.uid; } return r; };
+  const mapItem = (it, pos) => { const r = mapTrack(it.item || it.track, { ctx: p.uri, added: it.added_at }); if (r) { r.pos = pos; if (it.uid) r.uid = it.uid; } return r; };
   const base = { node, kind: 'track', title: p.name, sub: byOwner(p.owner), img: p.img, ctx: p.uri };
   const c = await DB.get(node);
   if (c && p.snapshot && c.snapshot === p.snapshot) {
@@ -1825,7 +1832,7 @@ function activateRow(i) {
   if (r.type === 'track') {
     // a song from Search: play it, then a mix of similar music instead of the other results
     if (!YT.on && L.view.tabs && L.view.title?.startsWith('Search') && radioEnabled()) return playWithRadio(r);
-    const tracks = L.view.rows.filter(x => x.type === 'track');
+    const tracks = viewRows(L.view).filter(x => x.type === 'track');
     playList(tracks, tracks.indexOf(r));
   } else if (r.type === 'artist') openArtist(r);
   else if (r.type === 'album') openAlbum(r);
@@ -1840,7 +1847,7 @@ async function tracksOf(r) {
     // saved copy still matches Spotify's version stamp: no requests needed
     const snap = plById(r.id)?.snapshot || r.snapshot, c = await DB.get('pl:' + r.id);
     if (c && snap && c.snapshot === snap && !c.next) return c.rows.slice();
-    url = `/playlists/${r.id}/items?limit=50`; map = (it, pos) => { const t = mapTrack(it.item || it.track, { ctx: r.uri }); if (t) { t.pos = pos; if (it.uid) t.uid = it.uid; } return t; };
+    url = `/playlists/${r.id}/items?limit=50`; map = (it, pos) => { const t = mapTrack(it.item || it.track, { ctx: r.uri, added: it.added_at }); if (t) { t.pos = pos; if (it.uid) t.uid = it.uid; } return t; };
   }
   else if (r.type === 'playlist' && !(await spwReady())) { const e = await embedTracks(r); return e ? e.rows.slice() : []; }   // (someone else's: up to 100)
   else return [];
@@ -1852,7 +1859,7 @@ async function tracksOf(r) {
 }
 async function libSend(replace) {
   const v = L.view; if (!v) return;
-  const picked = L.sel.size ? [...L.sel].sort((a, b) => a - b).map(i => v.rows[i]) : v.rows;
+  const all = viewRows(v), picked = L.sel.size ? selectedRows(v) : all;
   if (YT.on && picked.some(r => r.type !== 'track')) return ytOpenItem(picked.find(r => r.type !== 'track'));
   if (!picked.length) {
     if (replace && v.ctx) { showMsg('PLAYING ' + v.title.toUpperCase(), 2000); return playBody({ context_uri: v.ctx }); }
@@ -1870,8 +1877,8 @@ async function libSend(replace) {
   let tracks = [];
   try { for (const r of picked) tracks.push(...await tracksOf(r)); } catch (e) { return libStatus('Error: ' + e.message); }
   if (!tracks.length) return libStatus('No songs Spotify lets this app list there. Try Play instead.');
-  const startAt = replace && L.sel.size === 1 && picked[0].type === 'track' ? v.rows.filter(x => x.type === 'track').indexOf(picked[0]) : 0;
-  if (replace && L.sel.size === 1 && picked[0].type === 'track') tracks = v.rows.filter(x => x.type === 'track');
+  const startAt = replace && L.sel.size === 1 && picked[0].type === 'track' ? all.filter(x => x.type === 'track').indexOf(picked[0]) : 0;
+  if (replace && L.sel.size === 1 && picked[0].type === 'track') tracks = all.filter(x => x.type === 'track');
   if (replace) { libStatus(`Playing ${songs(tracks.length)}.`); return playList(tracks, startAt); }
   const n = plAdd(tracks, false);
   libStatus(`Added ${n} song${n === 1 ? '' : 's'} to the playlist window.`);
@@ -2456,8 +2463,8 @@ async function songMenu(e, tracks, src) {
       : src.from === 'now' && sxPlaying() && sxFavItem(sxPlaying()) && { label: `Add "${sxPlaying().name}" to Favorites`, fn: () => sxFavorite(sxPlaying()) },
     one && svcOfRow(one) === 'lf' && { label: 'Show in folder', fn: () => window.desktop?.lf?.('show-in-folder', one.id), _svc: true },
     src.from === 'lib' && L.view?.mixId && { label: 'Remove from this mixed playlist', key: 'Del', fn: () => mixRemove(mixById(L.view.mixId), tracks) },
-    src.from === 'lib' && L.view?.mixId && one && { label: 'Move up', fn: () => mixMove(mixById(L.view.mixId), one, -1) },
-    src.from === 'lib' && L.view?.mixId && one && { label: 'Move down', fn: () => mixMove(mixById(L.view.mixId), one, 1) },
+    src.from === 'lib' && L.view?.mixId && one && !listOrder(L.view) && { label: 'Move up', fn: () => mixMove(mixById(L.view.mixId), one, -1) },
+    src.from === 'lib' && L.view?.mixId && one && !listOrder(L.view) && { label: 'Move down', fn: () => mixMove(mixById(L.view.mixId), one, 1) },
     '-',
     { label: 'Add to playlist', key: 'P', sub: () => [
       { label: 'New playlist...', fn: () => newPlaylistWith(tracks) }, '-',
@@ -2531,7 +2538,7 @@ function setupContextMenus() {
     const tr = e.target.closest('tr[data-i]'); if (!tr) return;
     const i = +tr.dataset.i;
     if (!L.sel.has(i)) { L.sel = new Set([i]); L.anchor = i; $$('#grid tbody tr[data-i]').forEach(x => x.classList.toggle('sel', L.sel.has(+x.dataset.i))); }
-    const rows = [...L.sel].sort((a, b) => a - b).map(k => L.view.rows[k]);
+    const rows = selectedRows(L.view);
     const tracks = rows.filter(x => x.type === 'track');
     // (YouTube Music / SoundCloud playlists: their own menu, as albums and artists, in containerMenu)
     if (!tracks.length) return rows[0].type === 'playlist' && !YT.on ? playlistMenu(e, rows[0]) : containerMenu(e, rows[0]);
@@ -6905,7 +6912,7 @@ function setupReorder() {
   };
   enableReorder($('#grid tbody'), 'tr[data-i]', {
     scroller: $('.tablewrap'), native: true,
-    canDrag: () => L.view?.kind === 'track' && !L.view.filter &&
+    canDrag: () => L.view?.kind === 'track' && !L.view.filter && !listOrder(L.view) &&
       (YT.on ? !!scOpenOwn() && L.view.rows.every(r => r.id) : !!ownPl() && L.view.rows.every(r => r.pos != null)),
     selected: () => [...L.sel],
     onDrop: async (idx, gap) => {
@@ -6993,7 +7000,7 @@ async function filterView(q) {
     let pages = 0;
     while (v.next && pages++ < 60) {
       if (v.node?.startsWith('pl:') && overBudget('/playlists/x/items')) { libStatus('Loaded as much as is safe for now. Search again in a few minutes for the rest.'); break; }
-      libStatus(`Loading ${v.title} to search it... ${v.all.length} songs so far`);
+      libStatus(`Loading ${v.title}... ${v.all.length} songs so far`);
       try {
         const j = v.pick(await api(v.next, { bulk: true }));
         v.all.push(...(j.items || []).map((it, i) => v.map(it, (j.offset || 0) + i)).filter(Boolean));
