@@ -75,7 +75,7 @@ const TYPES = {
   '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp', '.ttf': 'font/ttf',
 };
 // only the app's own files are served (never node_modules or anything else in the folder)
-const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'viz-more.js', 'list-sort.js', 'skin-windows.js', 'settings-win.js', 'guide.js', 'search-commands.js', 'ytm.js', 'spf.js', 'local.js', 'chat.js', 'navidrome.js', 'plex.js', 'jellyfin.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'services.js', 'remote.js', 'api.js']);
+const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'viz-more.js', 'list-sort.js', 'skin-windows.js', 'settings-win.js', 'guide.js', 'search-commands.js', 'display-layout.js', 'ytm.js', 'spf.js', 'local.js', 'chat.js', 'navidrome.js', 'plex.js', 'jellyfin.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'services.js', 'remote.js', 'api.js']);
 const isPublic = rel => PUBLIC.has(rel) || /^icons\/[\w.-]+\.(png|ico|webp)$/.test(rel) || /^vendor\/[\w.-]+\.(js|ttf)$/.test(rel) || /^locales\/[a-z]{2,3}(?:-[a-z0-9]{2,8})*\.json$/i.test(rel);
 // where updates come from (GitHub releases of this repository, nothing else)
 const REPO = 'mixooo/Soranix';
@@ -270,6 +270,7 @@ if (IS_LINUX && !process.argv.some(a => /^--ozone-platform(=|$)/.test(a)) && pro
 // it is refreshed about 15 times a second, so the preview looks live.
 const PREVIEW = { until: 0, keys: false };
 // what Windows does with helpers and the registry, done the Mac / Linux way
+const LAYOUT = require('./display-layout.js');   // (where the layer goes, and the monitors as the page sees them)
 const PORTED = IS_WIN ? null : require('./mac-linux.js');
 // and what Soranix asks Windows itself for
 const WINDOWS = IS_WIN ? require('./windows-audio.js') : null;
@@ -459,19 +460,14 @@ app.whenReady().then(async () => {
       }
       ds = [d];
     }
-    const L = Math.min(...ds.map(d => d.bounds.x)), T = Math.min(...ds.map(d => d.bounds.y));
-    const R = Math.max(...ds.map(d => d.bounds.x + d.bounds.width)), B = Math.max(...ds.map(d => d.bounds.y + d.bounds.height));
-    const prim = screen.getPrimaryDisplay().id;
-    return {
-      bounds: { x: L, y: T, width: R - L, height: B - T },
-      displays: ds.map(d => ({
-        id: d.id, primary: d.id === prim, scaleFactor: d.scaleFactor,
-        x: d.workArea.x - L, y: d.workArea.y - T, w: d.workArea.width, h: d.workArea.height,
-        fx: d.bounds.x - L, fy: d.bounds.y - T, fw: d.bounds.width, fh: d.bounds.height,
-      })),
-    };
+    return LAYOUT.computeSpan(ds, screen.getPrimaryDisplay().id);
   };
-  const first = span().bounds;
+  // Windows: monitors can each have their own scale, but the layer has only one, so its place and
+  // the monitors are worked out in real screen pixels (display-layout.js, #38). layerAt: where the
+  // layer is and its scale, as measured; pageDisplays: the monitors as the page sees them from there.
+  let layerAt = null, pageDisplays = null, layerLate = false;
+  const layerTake = got => { if (got) { layerAt = got.layer; pageDisplays = got.displays; } return !!got; };
+  const first = IS_WIN ? LAYOUT.layerStart(screen) : span().bounds;
 
   // Like the classic player, Soranix has one main window that the taskbar and Alt-Tab know
   // about, sized to just the player. It sits right underneath the player and shows a picture
@@ -592,6 +588,7 @@ app.whenReady().then(async () => {
       spellcheck: false,                          // (no spelling checker loaded for the search boxes)
     },
   });
+  if (IS_WIN) layerTake(LAYOUT.placeLayer(screen, win));   // (before the page asks for the monitors)
   // Windows / macOS: clicks pass through until the mouse is over a Soranix window (the page
   // reports it). Linux can't forward mouse moves to an ignoring window, so there the layer's
   // X11 shape alone decides what it covers (see setShape below); start with almost nothing.
@@ -829,7 +826,7 @@ app.whenReady().then(async () => {
     }
   };
   function cursorOverShape(p) {
-    const b = win.getBounds(), x = p.x - b.x, y = p.y - b.y;
+    const b = win.getBounds(), { x, y } = layerAt ? LAYOUT.screenPointToPage(screen.dipToScreenPoint(p), layerAt) : { x: p.x - b.x, y: p.y - b.y };
     return shapeRects.some(r => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
   }
   const setFullscreenLevel = active => {
@@ -2945,7 +2942,9 @@ app.whenReady().then(async () => {
       if (width < 1 || height < 1) return;
       const img = await win.webContents.capturePage({ x, y, width, height });
       if (img.isEmpty()) return;
-      const url = img.toDataURL(), css = `margin:${y - py}px 0 0 ${x - px}px;width:${width}px;height:${height}px`;
+      // (on a monitor with another scale than the layer's, the picture's window has other pixels than the page)
+      const k = layerAt ? layerAt.scale / screen.getDisplayMatching(host.getBounds()).scaleFactor : 1;
+      const url = img.toDataURL(), css = `margin:${(y - py) * k}px 0 0 ${(x - px) * k}px;width:${width * k}px;height:${height * k}px`;
       if (url + css === lastShot) return;
       lastShot = url + css;
       await host.webContents.executeJavaScript(`{const i=document.getElementById('i');i.style.cssText=${JSON.stringify(css)};i.src=${JSON.stringify(url)}}`);
@@ -2956,7 +2955,8 @@ app.whenReady().then(async () => {
     if (!r || !host || host.isDestroyed()) return;
     player = r;
     const ob = win.getBounds();
-    const b = { x: Math.round(ob.x + r.x), y: Math.round(ob.y + r.y), width: Math.max(1, Math.round(r.w)), height: Math.max(1, Math.round(r.h)) };
+    const b = layerAt ? screen.screenToDipRect(null, LAYOUT.pageRectToScreen(r, layerAt))
+      : { x: Math.round(ob.x + r.x), y: Math.round(ob.y + r.y), width: Math.max(1, Math.round(r.w)), height: Math.max(1, Math.round(r.h)) };
     // (not while either is minimized: Windows parks a minimized window at -32000,-32000, and
     //  copying that would leave the taskbar window off every screen, stuck there)
     if (!host.isMinimized() && !win.isMinimized() && ob.x > -30000 && ob.y > -30000) host.setBounds(b);
@@ -2971,10 +2971,14 @@ app.whenReady().then(async () => {
   const fit = () => {
     if (!win || win.isDestroyed()) return;
     layerDisplay = null;   // (displays changed: the layer's display is picked again)
-    const sp = span();
-    win.setBounds(sp.bounds);
+    let ds;
+    if (IS_WIN) {
+      // (minimized: it has no place to measure, so it's done when it comes back)
+      if (!layerTake(LAYOUT.placeLayer(screen, win))) { layerLate = true; return; }
+      layerLate = false; ds = pageDisplays;
+    } else { const sp = span(); win.setBounds(sp.bounds); ds = sp.displays; }
     if (shapeKey) setShape(shapeRects, true);
-    win.webContents.send('displays', sp.displays);
+    win.webContents.send('displays', ds);
   };
   let fitTimer = 0;
   const fitSoon = () => {
@@ -2985,7 +2989,19 @@ app.whenReady().then(async () => {
   screen.on('display-metrics-changed', fitSoon);
   screen.on('display-added', fitSoon);
   screen.on('display-removed', fitSoon);
-  ipcMain.handle('get-displays', () => span().displays);
+  if (IS_WIN) {
+    // Windows gave the layer another scale or place later on: only the page is told (the layer
+    // isn't moved again: never a tug of war with Windows)
+    let checkTimer = 0;
+    const check = () => {
+      if (!win || win.isDestroyed()) return;
+      if (layerLate) return fit();
+      const before = JSON.stringify(pageDisplays);
+      if (layerTake(LAYOUT.readLayer(screen, win)) && JSON.stringify(pageDisplays) !== before) win.webContents.send('displays', pageDisplays);
+    };
+    for (const ev of ['resize', 'move', 'restore', 'show']) win.on(ev, () => { clearTimeout(checkTimer); checkTimer = setTimeout(check, 200); });
+  }
+  ipcMain.handle('get-displays', () => pageDisplays || span().displays);
   win.webContents.on('did-finish-load', fit);
 
   // sound (Chromium's audio service) and Spotify's decryption (the Widevine CDM) get an

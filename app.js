@@ -1991,22 +1991,13 @@ function grabParts(el) {
   return free.length ? free : [[0, el.offsetWidth]];
 }
 function titleOnScreen(el) {
-  const x = el.offsetLeft, y = el.offsetTop, H = Math.min(el.offsetHeight, 14), parts = grabParts(el);
-  return displays().some(d => y >= d.y && y + H <= d.y + d.h &&
-    parts.some(([a, b]) => Math.min(x + b, d.x + d.w) - Math.max(x + a, d.x) >= GRAB));
+  return SxDisplayLayout.isTitleOnScreen(rectOf(el), grabParts(el), displays(), GRAB);
 }
 /* Dropped too far out to grab again: moved back just far enough, not to the middle.
    Windows moved together (docked to the player) go back together. */
 function pullBack(el, group = [el]) {
-  if (titleOnScreen(el)) return;
-  const x = el.offsetLeft, y = el.offsetTop, H = Math.min(el.offsetHeight, 14);
-  let best = null;
-  for (const d of displays()) for (const [a, b] of grabParts(el)) {
-    const nx = Math.min(Math.max(x, Math.ceil(d.x + GRAB - b)), Math.floor(d.x + d.w - GRAB - a)), ny = Math.min(Math.max(y, d.y), d.y + d.h - H);
-    const far = Math.hypot(nx - x, ny - y);
-    if (!best || far < best.far) best = { far, dx: nx - x, dy: ny - y };
-  }
-  if (best) for (const g of group) { g.style.left = g.offsetLeft + best.dx + 'px'; g.style.top = g.offsetTop + best.dy + 'px'; }
+  const by = SxDisplayLayout.pullBackDelta(rectOf(el), grabParts(el), displays(), GRAB);
+  if (by) for (const g of group) { g.style.left = g.offsetLeft + by.dx + 'px'; g.style.top = g.offsetTop + by.dy + 'px'; }
 }
 /* Put a window in the middle of the player's monitor (the main monitor if the player is lost),
    never in the middle of the whole desktop, which spans every monitor. */
@@ -2145,7 +2136,7 @@ function setupWindows() {
         others.forEach(o => { const ox = o.offsetLeft, oy = o.offsetTop, ow = o.offsetWidth, oh = o.offsetHeight; xs.push(ox, ox + ow, ox - W, ox + ow - W); ys.push(oy, oy + oh, oy - H, oy + oh - H); });
         for (const c of xs) if (Math.abs(x - c) < SN) { x = c; break; }
         for (const c of ys) if (Math.abs(y - c) < SN) { y = c; break; }
-        const mx = Math.round(x - bx0), my = Math.round(Math.max(0, y) - by0);
+        const mx = Math.round(x - bx0), my = Math.round(Math.max(SxDisplayLayout.minDisplayY(displays()), y) - by0);
         for (const [g, dx, dy] of offs) { g.style.left = mx + dx + 'px'; g.style.top = my + dy + 'px'; }
         if (group.includes(winEl('main'))) reportPlayer(true);
         reportShape();
@@ -3990,7 +3981,7 @@ function floatDlg(back) {
     if (e.target.closest('.tbtn') || e.button !== 0) return;
     e.preventDefault();
     const sx = e.clientX - back.offsetLeft, sy = e.clientY - back.offsetTop;
-    const mv = ev => { back.style.left = Math.round(ev.clientX - sx) + 'px'; back.style.top = Math.round(Math.max(0, ev.clientY - sy)) + 'px'; reportShape(); };
+    const mv = ev => { back.style.left = Math.round(ev.clientX - sx) + 'px'; back.style.top = Math.round(Math.max(SxDisplayLayout.minDisplayY(displays()), ev.clientY - sy)) + 'px'; reportShape(); };
     const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); };
     addEventListener('pointermove', mv); addEventListener('pointerup', up);
   });
