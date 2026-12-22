@@ -87,3 +87,13 @@ test('Up Next: REM on a row that started playing a moment ago leaves the playing
   const x = setup('up'); x.S.plCur = 1; x.S.track = { uri: 'yt:2' }; x.S.plSel = new Set([1]); x.plRemove();
   assert.equal(x.S.lib.length, 3); assert.equal(x.S.plCur, 1);
 });
+// renderPL itself, on a page that only has its button and list
+function drawPl(rows) {
+  const els = {}, $ = s => (els[s] ??= {});
+  new Function('$', 'plUp', 'plRows', 'S', 'updPlTime', 'LS', 'renderStatus', 'svcOfRow', 'esc', 'fmtLen', cut('function renderPL(', '/* "selected time') + 'renderPL(false);')(
+    $, () => true, () => rows, { plSel: new Set() }, () => {}, {}, () => {}, () => 'yt', String, String);
+  return els;
+}
+test('"Save playlist window" can be pressed as soon as PL has songs', () => {
+  assert.equal(drawPl([{ uri: 'a' }])['#mx-save'].disabled, false); assert.equal(drawPl([])['#mx-save'].disabled, true);
+});

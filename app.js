@@ -818,6 +818,7 @@ function renderPL(save = true) {
       `<span class="t">${i + 1}. ${esc(t.artist)} - ${esc(t.name)}</span><span class="d">${fmtLen(t.dur, t.uri)}</span></div>`).join('');
   }
   updPlTime();
+  $('#mx-save').disabled = !list.length;   // (My playlists: "Save playlist window")
   if (save) LS.set('pl', S.pl);
   renderStatus();
 }
