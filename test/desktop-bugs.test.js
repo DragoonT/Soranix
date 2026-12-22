@@ -123,3 +123,26 @@ test('songs and covers are still served whole, and in parts', async t => {
   assert.equal((await s.get('/lf/7'))[1].length, 10);
   const part = await s.get('/lf/7', { Range: 'bytes=2-4' }); assert.equal(part[0], 206); assert.equal(part[1].length, 3);
 });
+
+test('the hidden Spotify window is closed a while after a refused or a cancelled sign-in', async t => {
+  const { EventEmitter } = require('events');
+  for (const how of ['refused', 'cancelled']) {
+    const made = [], sent = [], handlers = {};
+    class BrowserWindow extends EventEmitter {
+      constructor() {
+        super(); made.push(this); this.shown = false; this.gone = false;
+        this.webContents = Object.assign(new EventEmitter(), { id: 1, session: { webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {} }, clearStorageData: async () => {}, cookies: { get: async () => [] } },
+          setAudioMuted() {}, setUserAgent() {}, setWindowOpenHandler() {}, getURL: () => '' });
+      }
+      show() { this.shown = true; } hide() { this.shown = false; } focus() {} loadURL() {} isVisible() { return this.shown; } destroy() { this.gone = true; } isDestroyed() { return this.gone; }
+    }
+    run({ BrowserWindow, path, ROOT: '', ICON: '', CHROME_UA: '', quitting: false, openLink() {}, session: {}, process: { env: { SORANIX_SPW_IDLE: '80' } },
+      app: { on() {} }, ipcMain: { handle: (n, f) => (handlers[n] = f) }, win: { isDestroyed: () => false, webContents: { send: (_n, m) => sent.push(m) } } },
+    between('  let spw = null, spwIdle = null', "throw new Error('unknown Spotify web call');\n  });"));
+    await handlers.spw(null, 'login'); const w = made[0];
+    await wait(200); assert.equal(w.gone, false, 'not while you are signing in');
+    if (how === 'refused') w.webContents.emit('did-navigate', {}, 'https://accounts.google.com/v3/signin/rejected?x=1'); else w.emit('close', { preventDefault() {} });
+    assert.deepEqual(sent, [how === 'refused' ? 'login-refused' : 'login-cancel']); assert.equal(w.shown, false);
+    assert.ok(await until(() => w.gone, 1000), how + ': the window is closed');
+  }
+});

@@ -1574,7 +1574,7 @@ app.whenReady().then(async () => {
     });
     spw.on('close', e => {
       if (!quitting) {
-        e.preventDefault(); spw.hide();
+        e.preventDefault(); spw.hide(); spwRest();   // (the timer ran out while it was open)
         if (spwLoggingIn) { spwLoggingIn = false; if (win && !win.isDestroyed()) win.webContents.send('spw-event', 'login-cancel'); }
       }
     });
@@ -1582,7 +1582,7 @@ app.whenReady().then(async () => {
     // Google still said no: back to Soranix, which says what to do instead (spf.js)
     const spwRefused = url => {
       if (!spwLoggingIn || !/^https:\/\/accounts\.google\.com\/[^?#]*(?:rejected|disallowed)/i.test(String(url || ''))) return;
-      spwLoggingIn = false; spw.hide();
+      spwLoggingIn = false; spw.hide(); spwRest();
       if (win && !win.isDestroyed()) win.webContents.send('spw-event', 'login-refused');
     };
     spw.webContents.on('did-navigate', (_e, url) => spwRefused(url));
