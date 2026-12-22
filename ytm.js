@@ -427,6 +427,9 @@ function redTheme() {
       if (r.cssRules && !r.selectorText) { scan(r.cssRules); continue; }   // @media and the like
       // the logo is tinted as a whole below (recolouring its rules too would hide the picture)
       if (!r.selectorText || !r.style || /\.badge|#acct|svc-sp|svc-yt|svc-sc|svc-nd|svc-px|svc-jf|svc-rb|svc-pd|svc-ti/.test(r.selectorText)) continue;   // (mixed playlists keep each service's colour)
+      // a lyrics theme has colours of its own (Default and Player follow the service)
+      if (/\.lyrth-(?!green\b|player\b)/.test(r.selectorText)) continue;
+      const lyr = /^\.lyr-(?:line|msg|plain|text)\b/.test(r.selectorText);   // (the Default theme's: not over another theme's)
       const decl = [];
       // a rule with green in it is copied whole (its other parts too), so the red copies
       // override each other in the same order as the originals do
@@ -438,7 +441,7 @@ function redTheme() {
         if (red || /color|background|shadow|fill|stroke|filter|clip/.test(p)) decl.push(`${p}:${red || v}${r.style.getPropertyPriority(p) ? ' !important' : ''}`);
       }
       if (!green) continue;
-      if (decl.length) css.push(`${prefix(r.selectorText)}{${decl.join(';')}}`);
+      if (decl.length) css.push(`${prefix(lyr ? r.selectorText.split(',').map(x => '.lyrth-green ' + x.trim()).join(',') : r.selectorText)}{${decl.join(';')}}`);
     }
   };
   for (const sh of document.styleSheets) { try { scan(sh.cssRules); } catch {} }

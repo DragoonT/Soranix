@@ -10,6 +10,34 @@
 const { webFrame } = require('electron');
 webFrame.executeJavaScript(`(() => {
   if (window.__sxw) return;
+  // signing in with Google: this window introduces itself as the Chrome it's built on (main.js),
+  // and says the same here, as the YouTube Music window does (ytm-preload.js). Google turns away
+  // a browser whose name and details don't agree ("This browser or app may not be secure")
+  try {
+    const ua = navigator.userAgentData, P = ua && Object.getPrototypeOf(ua);
+    const major = ua && (ua.brands.find(b => b.brand === 'Chromium') || {}).version;
+    if (P && major) {
+      const brands = [{ brand: 'Google Chrome', version: major }, { brand: 'Chromium', version: major }, { brand: 'Not_A Brand', version: '24' }];
+      Object.defineProperty(P, 'brands', { get: () => brands.map(b => ({ ...b })), configurable: true });
+      const high = P.getHighEntropyValues;
+      P.getHighEntropyValues = function (hints) {
+        return high.call(this, hints).then(v => {
+          const out = { ...v };
+          if ('brands' in out) out.brands = brands.map(b => ({ ...b }));
+          if (out.fullVersionList) {
+            const full = (out.fullVersionList.find(b => b.brand === 'Chromium') || {}).version || major + '.0.0.0';
+            out.fullVersionList = [{ brand: 'Google Chrome', version: full }, { brand: 'Chromium', version: full }, { brand: 'Not_A Brand', version: '24.0.0.0' }];
+          }
+          return out;
+        });
+      };
+    }
+    const c = window.chrome || (window.chrome = {});
+    if (!c.app) c.app = { isInstalled: false, InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' }, RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' }, getDetails: () => null, getIsInstalled: () => false };
+    const t0 = performance.timeOrigin / 1000;
+    if (!c.loadTimes) c.loadTimes = () => ({ requestTime: t0, startLoadTime: t0, commitLoadTime: t0, finishDocumentLoadTime: 0, finishLoadTime: 0, firstPaintTime: 0, firstPaintAfterLoadTime: 0, navigationType: 'Other', wasFetchedViaSpdy: true, wasNpnNegotiated: true, npnNegotiatedProtocol: 'h2', wasAlternateProtocolAvailable: false, connectionInfo: 'h2' });
+    if (!c.csi) c.csi = () => ({ startE: Math.round(performance.timeOrigin), onloadT: Date.now(), pageT: performance.now(), tran: 15 });
+  } catch (e) {}
   const W = window.__sxw = { h: {}, hashes: {}, at: 0, scanned: false, n: 0 };
   // this page never plays (Soranix plays through its own player): no DRM module, which saves
   // a whole helper process of memory

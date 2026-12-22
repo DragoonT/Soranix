@@ -201,6 +201,21 @@
     </div>
   </div>
 
+  <!-- ============ SETTINGS (settings-win.js) ============ -->
+  <div class="win lib setwin hidden" id="w-set" data-win="set">
+    <div class="title">
+      <span class="ridge"></span><span class="tname" data-txt="SORANIX SETTINGS">SORANIX SETTINGS</span><span class="ridge"></span>
+      <span class="tbtn" data-act="close" title="Close">&times;</span>
+    </div>
+    <div class="body mx-body">
+      <div class="set-top"><input id="set-q" placeholder="Find a setting" spellcheck="false" autocomplete="off"></div>
+      <div class="mx-main">
+        <div class="mx-lists" id="set-nav" role="tablist"></div>
+        <div class="mx-songs" id="set-list"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- ============ MEDIA LIBRARY ============ -->
   <div class="win lib" id="w-lib" data-win="lib">
     <div class="title">
@@ -365,10 +380,12 @@
 <script src="remote.js"></script>
 <script src="skin.js"></script>
 <script src="versions.js"></script>
+<script src="viz-more.js"></script>
 <script src="app.js"></script>
 <script src="spf.js"></script>
 <script src="local.js"></script>
 <script src="chat.js"></script>
+<script src="settings-win.js"></script>
 <script src="import-dl.js"></script>
 <script src="api.js"></script>
 </body>

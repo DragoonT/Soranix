@@ -241,6 +241,9 @@ input:not([type]):focus{box-shadow:inset 0 0 0 1px #0a0}
 .menu{position:fixed;display:none;z-index:99999;min-width:180px;padding:2px;
   background:#d4d0c8;color:#000;font:11px/18px "Tahoma","Segoe UI",sans-serif;
   border:1px solid;border-color:#fff #404040 #404040 #fff;box-shadow:inset 1px 1px 0 #d4d0c8,inset -1px -1px 0 #808080,2px 2px 0 #0006}
+/* a long list of names in columns */
+.menu.cols{column-gap:0;column-rule:1px solid #a8a498}
+.menu.cols .mi{break-inside:avoid}
 .menu .mi{display:flex;align-items:center;padding:0 4px 0 0;cursor:default;white-space:nowrap}
 .menu .mi .ck{width:18px;text-align:center;flex:none}
 .menu .mi .lb{flex:1;padding-right:18px}
@@ -735,6 +738,71 @@ body.mini-mode .maingrip{display:none}
 .lyrth-fire .lyr-line.on span,.lyrth-fire .lyr-line.on.words > span,.lyrth-fire .lyr-line.on.words .w,.lyrth-fire .lyr-line.on.words .w.ar{
   color:transparent;-webkit-background-clip:text;background-clip:text;background-image:linear-gradient(0deg,#ff3d00 0%,#ff9500 55%,#ffe27a 100%);filter:drop-shadow(0 0 6px #ff5a0099);text-shadow:none}
 .lyrth-fire .lyr-msg,.lyrth-fire .lyr-plain{color:#ff8a3d;font:bold 14px/1.6 'Segoe UI',sans-serif}
+/* ---- 25 more: each is a set of colours (--lt-...), and the rules after them draw them all.
+   Dracula, Nord, Gruvbox, Solarized, Tokyo Night, Catppuccin, Rose Pine, Everforest, Monokai and One Dark
+   use the published colours of the well-known themes of those names. */
+/* Dracula: purple and pink on slate */
+.lyrth-dracula{--lt-bg:#282a36;--lt-c:#bd93f9;--lt-past:#6272a4;--lt-next:#f8f8f2;--lt-on:#ff79c6;--lt-glow:0 0 10px #ff79c666;--lt-font:'Segoe UI',Tahoma,sans-serif}
+/* Nord: calm arctic blues */
+.lyrth-nord{--lt-bg:#2e3440;--lt-c:#81a1c1;--lt-past:#616e88;--lt-next:#d8dee9;--lt-on:#88c0d0;--lt-glow:none;--lt-font:'Segoe UI',Tahoma,sans-serif}
+/* Gruvbox: warm and retro */
+.lyrth-gruvbox{--lt-bg:#282828;--lt-c:#bdae93;--lt-past:#7c6f64;--lt-next:#ebdbb2;--lt-on:#fe8019;--lt-glow:none;--lt-font:var(--mono)}
+/* Solarized: teal night, yellow line */
+.lyrth-solarized{--lt-bg:#002b36;--lt-c:#839496;--lt-past:#586e75;--lt-next:#93a1a1;--lt-on:#eac14a;--lt-glow:none;--lt-font:'Segoe UI',Tahoma,sans-serif}
+/* Tokyo Night: city lights in the dark */
+.lyrth-tokyo{--lt-bg:linear-gradient(180deg,#1a1b26,#24283b);--lt-c:#7f8ec4;--lt-past:#565f89;--lt-next:#c0caf5;--lt-on:#7aa2f7;--lt-glow:0 0 12px #7aa2f788;--lt-font:'Segoe UI',Tahoma,sans-serif}
+/* Catppuccin: soft pastels */
+.lyrth-catppuccin{--lt-bg:#1e1e2e;--lt-c:#a6adc8;--lt-past:#6c7086;--lt-next:#cdd6f4;--lt-on:#f5c2e7;--lt-glow:none;--lt-font:'Segoe UI',Tahoma,sans-serif}
+/* Rosé Pine: muted plum and gold */
+.lyrth-rosepine{--lt-bg:#191724;--lt-c:#908caa;--lt-past:#6e6a86;--lt-next:#e0def4;--lt-on:#f6c177;--lt-glow:none;--lt-font:Georgia,'Times New Roman',serif}
+/* Everforest: moss and cream */
+.lyrth-everforest{--lt-bg:#2d353b;--lt-c:#9da9a0;--lt-past:#7a8478;--lt-next:#d3c6aa;--lt-on:#a7c080;--lt-glow:none;--lt-font:'Segoe UI',Tahoma,sans-serif}
+/* Monokai: bright on dark olive */
+.lyrth-monokai{--lt-bg:#272822;--lt-c:#a6e22e;--lt-past:#75715e;--lt-next:#f8f8f2;--lt-on:#fd971f;--lt-glow:none;--lt-font:var(--mono)}
+/* One Dark: the code editor look */
+.lyrth-onedark{--lt-bg:#282c34;--lt-c:#828997;--lt-past:#5c6370;--lt-next:#abb2bf;--lt-on:#61afef;--lt-glow:none;--lt-font:var(--mono)}
+/* Synthwave: a purple sky and a hot sun */
+.lyrth-synthwave{--lt-bg:linear-gradient(180deg,#241b2f 0%,#3b1f5b 60%,#ff7edb44 100%),#241b2f;--lt-c:#b893ce;--lt-past:#7a5f94;--lt-next:#f3e6ff;--lt-on:#fede5d;--lt-glow:0 0 8px #f97e72,0 0 18px #ff7edb99;--lt-font:'Trebuchet MS',Verdana,sans-serif}
+/* Matrix: falling green code */
+.lyrth-matrix{--lt-bg:repeating-linear-gradient(90deg,#00110400 0 13px,#00ff4109 13px 14px),#000;--lt-c:#00a82d;--lt-past:#00591a;--lt-next:#00d43a;--lt-on:#d0ffd8;--lt-glow:0 0 8px #00ff41,0 0 18px #00ff4188;--lt-font:var(--mono)}
+/* Blueprint: white lines on drawing paper */
+.lyrth-blueprint{--lt-bg:repeating-linear-gradient(0deg,#ffffff14 0 1px,#0000 1px 20px),repeating-linear-gradient(90deg,#ffffff14 0 1px,#0000 1px 20px),#0f3d7a;--lt-c:#a9c8f0;--lt-past:#6f97cc;--lt-next:#d6e6ff;--lt-on:#ffffff;--lt-glow:none;--lt-font:var(--mono)}
+/* Chalkboard: chalk on a green board */
+.lyrth-chalkboard{--lt-bg:radial-gradient(ellipse at center,#2f5243,#1f3a2f);--lt-c:#b9cdbf;--lt-past:#7f998a;--lt-next:#e3ede6;--lt-on:#fff7b0;--lt-glow:0 0 3px #fff7b066;--lt-font:'Segoe Print','Bradley Hand','Comic Sans MS',cursive}
+/* Newspaper: black print on grey paper */
+.lyrth-newspaper{--lt-bg:#eeece4;--lt-c:#55534c;--lt-past:#9a978d;--lt-next:#2b2a26;--lt-on:#000000;--lt-glow:none;--lt-font:'Times New Roman',Georgia,serif}
+/* Sakura: cherry blossom pink */
+.lyrth-sakura{--lt-bg:linear-gradient(180deg,#fff0f5,#ffd6e4);--lt-c:#a0607c;--lt-past:#c79aad;--lt-next:#7a3a56;--lt-on:#c2185b;--lt-glow:none;--lt-font:Georgia,'Times New Roman',serif}
+/* Forest: light between the trees */
+.lyrth-forest{--lt-bg:linear-gradient(180deg,#0b1f14,#16382a 60%,#28523a);--lt-c:#86b39a;--lt-past:#4f7863;--lt-next:#c4e3cf;--lt-on:#f0ffb8;--lt-glow:0 0 10px #c8f07a66;--lt-font:Georgia,'Times New Roman',serif}
+/* Lavender: violet evening */
+.lyrth-lavender{--lt-bg:linear-gradient(180deg,#1f1833,#3a2d5c);--lt-c:#a897d0;--lt-past:#6f6196;--lt-next:#ddd2f7;--lt-on:#ffffff;--lt-glow:0 0 10px #c9a8ff;--lt-font:'Segoe UI',Tahoma,sans-serif}
+/* Mint: fresh and light */
+.lyrth-mint{--lt-bg:linear-gradient(180deg,#effcf6,#cdf1e1);--lt-c:#4b7a69;--lt-past:#93b8a9;--lt-next:#27574a;--lt-on:#00795a;--lt-glow:none;--lt-font:'Segoe UI',Tahoma,sans-serif}
+/* Coffee: cream on dark roast */
+.lyrth-coffee{--lt-bg:radial-gradient(ellipse at top,#3b2619,#1d120b);--lt-c:#b08e72;--lt-past:#6f5442;--lt-next:#dcc3a8;--lt-on:#ffe3b8;--lt-glow:none;--lt-font:Georgia,'Times New Roman',serif}
+/* Gold: gold letters on black */
+.lyrth-gold{--lt-bg:linear-gradient(180deg,#0c0a05,#1c1609);--lt-c:#9c8448;--lt-past:#5c4d29;--lt-next:#cfb56e;--lt-on:#ffd966;--lt-glow:0 0 10px #ffb90077;--lt-font:Georgia,'Times New Roman',serif}
+/* Ice: frozen blue and white */
+.lyrth-ice{--lt-bg:linear-gradient(180deg,#0e2a3f,#2b6a8c);--lt-c:#9fd0e6;--lt-past:#6296b0;--lt-next:#d9f3ff;--lt-on:#ffffff;--lt-glow:0 0 8px #b8f0ff,0 0 20px #7fdcff88;--lt-font:'Segoe UI',Tahoma,sans-serif}
+/* Galaxy: stars and nebula */
+.lyrth-galaxy{--lt-bg:radial-gradient(1px 1px at 20% 30%,#fff,#0000),radial-gradient(1px 1px at 70% 15%,#fff,#0000),radial-gradient(1px 1px at 45% 75%,#cdf,#0000),radial-gradient(1px 1px at 88% 60%,#fff,#0000),radial-gradient(ellipse at 70% 30%,#4a1f7a88,#0000 60%),radial-gradient(ellipse at 20% 80%,#0f4a8a88,#0000 60%),#05030f;--lt-c:#9a8fd0;--lt-past:#5d5590;--lt-next:#d2caff;--lt-on:#ffd1ff;--lt-glow:0 0 10px #c06bff,0 0 22px #6b8bff88;--lt-font:'Segoe UI',Tahoma,sans-serif}
+/* Candy: pink, sky and lemon */
+.lyrth-candy{--lt-bg:linear-gradient(135deg,#5b2a86,#c2407f);--lt-c:#f5b8dc;--lt-past:#b87fb0;--lt-next:#ffe0f2;--lt-on:#fff27a;--lt-glow:0 2px 0 #7a1f5c;--lt-font:'Trebuchet MS',Verdana,sans-serif}
+/* Handheld: four greens of an old pocket console */
+.lyrth-handheld{--lt-bg:repeating-linear-gradient(0deg,#0f380f0d 0 1px,#0000 1px 3px),#9bbc0f;--lt-c:#306230;--lt-past:#6a8a1c;--lt-next:#1e4a1e;--lt-on:#0f380f;--lt-glow:none;--lt-font:var(--mono)}
+.lyrth-vars .lyr-text,.lyrth-vars.mode-both .lyr-text{background:var(--lt-bg);border-radius:6px;scrollbar-color:var(--lt-past) transparent}
+.lyrth-vars .lyr-line{font:600 15px/1.45 var(--lt-font);color:var(--lt-c);opacity:1}
+.lyrth-vars .lyr-line.past{color:var(--lt-past);opacity:1}
+.lyrth-vars .lyr-line.next{color:var(--lt-next);opacity:1}
+.lyrth-vars .lyr-line:hover{color:var(--lt-on);opacity:1}
+.lyrth-vars .lyr-line.on{font-size:18px;font-weight:bold}
+.lyrth-vars .lyr-line.on span,.lyrth-vars .lyr-line.on.words > span,.lyrth-vars .lyr-line.on.words .w,.lyrth-vars .lyr-line.on.words .w.ar{
+  color:var(--lt-on);background:none;filter:none;text-shadow:var(--lt-glow)}
+.lyrth-vars .lyr-msg,.lyrth-vars .lyr-plain{color:var(--lt-next);font:14px/1.6 var(--lt-font)}
+.chat-body.lyrth-vars .chat-log{background:var(--lt-bg);color:var(--lt-next)}
+.chat-body.lyrth-vars .chat-topic{background:var(--lt-bg);color:var(--lt-c)}
+.chat-body.lyrth-vars :is(.chat-ts,.chat-sys){color:var(--lt-c)}
 /* the mini bars are thin: a bigger invisible area around them catches the mouse */
 .mini-vol::after,.mini-seek::after{content:"";position:absolute;left:-2px;right:-2px;top:-5px;bottom:-4px}
 .mini-vol:hover,.mini-seek:hover{filter:brightness(1.25)}
@@ -1046,12 +1114,12 @@ html.no-rowart .grid th.num,html.no-rowart .grid td.num{width:36px}   /* Setting
 .ytc-like-btn.on{color:var(--g);font-weight:bold}
 .ytc-like-btn:disabled{opacity:.6;cursor:default}
 .ytc-rep{color:#6ea8fe;font-weight:bold}
-.chat-body.lyrth-paper .ytc-head,.chat-body.lyrth-paper .ytc-user{color:#111}
-.chat-body.lyrth-paper .ytc-text{color:#222}
-.chat-body.lyrth-paper .ytc-in{color:#111;border-bottom-color:#999}
-.chat-body.lyrth-paper .ytc-like-btn{color:#555}
-.chat-body.lyrth-paper .ytc-like-btn:hover{background:rgba(0,0,0,.06);color:#111}
-.chat-body.lyrth-paper .ytc-like-btn.on{color:#0b6bcb}
+.chat-body:is(.lyrth-paper,.lyrth-light) .ytc-head,.chat-body:is(.lyrth-paper,.lyrth-light) .ytc-user{color:#111}
+.chat-body:is(.lyrth-paper,.lyrth-light) .ytc-text{color:#222}
+.chat-body:is(.lyrth-paper,.lyrth-light) .ytc-in{color:#111;border-bottom-color:#999}
+.chat-body:is(.lyrth-paper,.lyrth-light) .ytc-like-btn{color:#555}
+.chat-body:is(.lyrth-paper,.lyrth-light) .ytc-like-btn:hover{background:rgba(0,0,0,.06);color:#111}
+.chat-body:is(.lyrth-paper,.lyrth-light) .ytc-like-btn.on{color:#0b6bcb}
 
 /* Comments reuses Lyrics themes where they fit */
 .chat-body.lyrth-player .chat-log,.chat-body.lyrth-player .chat-topic{background:#000;color:#28d828}
@@ -1067,7 +1135,7 @@ html.no-rowart .grid th.num,html.no-rowart .grid td.num{width:36px}   /* Setting
 .chat-body.lyrth-paper .chat-topic{background:#e8e0d0;color:#555}
 .chat-body.lyrth-paper .chat-ts{color:#7a7468}
 .chat-body.lyrth-paper .chat-sys{color:#4b6b4b}
-.chat-body.lyrth-paper .chat-jump{color:#1366b8}
+.chat-body:is(.lyrth-paper,.lyrth-light) .chat-jump{color:#1366b8}
 .chat-body.lyrth-ocean .chat-log{background:linear-gradient(180deg,#071a2b 0%,#0b2b42 100%);color:#d6f2ff}
 .chat-body.lyrth-ocean .chat-topic{background:#051422;color:#7cc8e8}
 .chat-body.lyrth-ocean .chat-ts{color:#5487a6}
@@ -1117,7 +1185,7 @@ html.no-rowart .grid th.num,html.no-rowart .grid td.num{width:36px}   /* Setting
    have (stars, other alphabets) comes from SxSym: Arial, made as small. A skin puts its own colours on them (skin.js). */
 @font-face{font-family:"SxPixel";src:url(vendor/soranix-pixel.ttf) format("truetype");font-display:block}
 @font-face{font-family:"SxSym";src:local("Arial Bold"),local("Arial"),local("Liberation Sans Bold"),local("Helvetica Bold");size-adjust:72%}
-.btn,.npbtn,.about-tab,.viewhead .btn,.tabs .btn,.chip,.art-links .btn,.th-tog{font:normal 16px/16px SxPixel,SxSym,var(--font);text-transform:uppercase;letter-spacing:0;white-space:nowrap;-webkit-font-smoothing:none}
+.btn,.npbtn,.about-tab,.viewhead .btn,.tabs .btn,.chip,.art-links .btn,.th-tog{font:normal var(--pxf,16px)/16px SxPixel,SxSym,var(--font);text-transform:uppercase;letter-spacing:0;white-space:nowrap;-webkit-font-smoothing:none}
 .btn,.npbtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:22px;padding:1px 8px;color:#2c2e44;text-shadow:none;
   background:linear-gradient(#e2e3ee,#c3c5d6);border:2px solid #2a2c3c;box-shadow:inset 2px 2px 0 #fff,inset -2px -2px 0 #9496ac}
 .btn.sm,.npbtn{padding:0 6px;min-height:20px}
@@ -1137,3 +1205,35 @@ html.no-rowart .grid th.num,html.no-rowart .grid td.num{width:36px}   /* Setting
 .dlg-btns{flex-wrap:wrap}
 .dlg-btns .btn{flex:none}
 .about-tab{line-height:18px}
+
+/* ---------------- Settings window ---------------- */
+.setwin{width:700px;height:520px}
+.set-top{display:flex;align-items:center;gap:8px}
+.set-top input{flex:1;min-width:0}
+#set-nav{width:180px}
+#set-nav .mx-list{padding:6px 8px;height:auto}
+#set-nav .mx-list .n{white-space:normal}
+#set-list{padding:4px 0;color:#d6d8e6}
+.set-head{padding:5px 10px 6px;font:bold 13px/18px var(--font);color:var(--g)}
+.set-row{display:flex;align-items:center;gap:8px;padding:5px 10px;font:12px/16px var(--font);cursor:default;outline:none}
+.set-row:hover,.set-row:focus-visible{background:#1c2040}
+.set-row.in{padding-left:30px}
+.set-sub .set-sub .set-row.in{padding-left:52px}
+.set-row.dis{opacity:.45}
+.set-row.open{background:#14172e}
+.set-name{flex:1;min-width:0}
+.set-name small{display:block;font-size:11px;opacity:.65}
+.set-val{max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--g)}
+.set-ar{width:10px;flex:none;font-size:8px;opacity:.8}
+.set-led,.set-gap{width:11px;height:11px;flex:none;box-sizing:border-box}
+.set-led{background:#0a0b12;border:1px solid #5a5e7a;box-shadow:inset 1px 1px 0 #000}
+.set-led.on{background:var(--g);box-shadow:0 0 5px var(--g)}
+.set-sub{background:#0b0d1a;border-top:1px solid #000;border-bottom:1px solid #23263c}
+.set-sub.many{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+.set-sub.many hr{grid-column:1/-1;width:calc(100% - 20px)}
+.set-sub.many .set-row.in{padding-left:16px}
+#set-list hr{border:0;border-top:1px solid #23263c;margin:4px 10px}
+body.skinned #set-list,body.skinned .set-sub{background:var(--sk-c-itemBg);color:var(--sk-c-itemFg)}
+body.skinned :is(.set-row:hover,.set-row:focus-visible,.set-row.open){background:var(--sk-c-selBg)}
+body.skinned :is(.set-head,.set-val){color:var(--sk-c-itemFg)}
+body.skinned .set-led.on{background:currentColor;box-shadow:none}

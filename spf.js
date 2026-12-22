@@ -834,6 +834,9 @@ function setupSpotifyFree() {
       SPW.on = true; SPW.checked = 0;
       showMsg('SIGNED IN TO SPOTIFY FREE', 2000);
       await onConnected();
+    } else if (ev === 'login-refused') {
+      const again = await winConfirm('Google did not accept this window for signing in.\n\nSign in with the email address of your Spotify account instead: Spotify sends you a code, or you can use your password. (Made your account with Google? The same email address works, and "Forgot password" on Spotify\'s page sets a password for it.)', { title: 'SPOTIFY SIGN-IN', ok: 'Sign in with email' });
+      if (again) startSpotifyFreeLogin();
     } else if (ev === 'login-cancel') {
       loginError('Spotify sign-in was cancelled.');
     }

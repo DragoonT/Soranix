@@ -73,7 +73,7 @@ const TYPES = {
   '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp', '.ttf': 'font/ttf',
 };
 // only the app's own files are served (never node_modules or anything else in the folder)
-const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'search-commands.js', 'ytm.js', 'spf.js', 'local.js', 'chat.js', 'navidrome.js', 'plex.js', 'jellyfin.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'services.js', 'remote.js', 'api.js']);
+const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'viz-more.js', 'settings-win.js', 'search-commands.js', 'ytm.js', 'spf.js', 'local.js', 'chat.js', 'navidrome.js', 'plex.js', 'jellyfin.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'services.js', 'remote.js', 'api.js']);
 const isPublic = rel => PUBLIC.has(rel) || /^icons\/[\w.-]+\.(png|ico|webp)$/.test(rel) || /^vendor\/[\w.-]+\.(js|ttf)$/.test(rel) || /^locales\/[a-z]{2,3}(?:-[a-z0-9]{2,8})*\.json$/i.test(rel);
 // where updates come from (GitHub releases of this repository, nothing else)
 const REPO = 'mixooo/Soranix';
@@ -1555,6 +1555,19 @@ app.whenReady().then(async () => {
     spw.webContents.setAudioMuted(true);
     // a plain desktop Chrome: Spotify gives anything else its smaller mobile player
     spw.webContents.setUserAgent(CHROME_UA);
+    // (and the same in its other headers, or Google's sign-in refuses it: Electron calls itself only
+    // "Chromium" in these. This window's requests alone: the rest of the app shares its session)
+    spw.webContents.session.webRequest.onBeforeSendHeaders({ urls: ['https://*.spotify.com/*', 'https://*.google.com/*', 'https://*.facebook.com/*', 'https://*.apple.com/*'] }, (d, cb) => {
+      if (d.webContentsId !== wcId) return cb({});
+      const h = d.requestHeaders;
+      for (const k of Object.keys(h)) {
+        const l = k.toLowerCase();
+        if (l === 'user-agent') h[k] = CHROME_UA;
+        else if (l === 'sec-ch-ua') h[k] = CH_BRANDS(CHROME_MAJOR);
+        else if (l === 'sec-ch-ua-full-version-list') h[k] = CH_BRANDS(process.versions.chrome, '24.0.0.0');
+      }
+      cb({ requestHeaders: h });
+    });
     spw.on('close', e => {
       if (!quitting) {
         e.preventDefault(); spw.hide();
@@ -1562,6 +1575,14 @@ app.whenReady().then(async () => {
       }
     });
     spw.webContents.setWindowOpenHandler(({ url }) => { openLink(url); return { action: 'deny' }; });
+    // Google still said no: back to Soranix, which says what to do instead (spf.js)
+    const spwRefused = url => {
+      if (!spwLoggingIn || !/^https:\/\/accounts\.google\.com\/[^?#]*(?:rejected|disallowed)/i.test(String(url || ''))) return;
+      spwLoggingIn = false; spw.hide();
+      if (win && !win.isDestroyed()) win.webContents.send('spw-event', 'login-refused');
+    };
+    spw.webContents.on('did-navigate', (_e, url) => spwRefused(url));
+    spw.webContents.on('did-navigate-in-page', (_e, url) => spwRefused(url));
     const spwCheckLogin = async url => {
       if (!spwLoggingIn || !String(url || '').startsWith(SPW_URL)) return;
       if (!(await spwHasCookie())) return;
