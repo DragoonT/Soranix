@@ -1595,7 +1595,9 @@ async function openOwnPlaylist(p) {
   const mapItem = (it, pos) => { const r = mapTrack(it.item || it.track, { ctx: p.uri, added: it.added_at }); if (r) { r.pos = pos; if (it.uid) r.uid = it.uid; } return r; };
   const base = { node, kind: 'track', title: p.name, sub: byOwner(p.owner), img: p.img, ctx: p.uri };
   const c = await DB.get(node);
-  if (c && p.snapshot && c.snapshot === p.snapshot) {
+  // (copies without v: 2 were saved before the rows had a year and the date added: downloaded once more, unless Spotify asked us to wait)
+  const usable = c?.v === 2 || pausedFor(`/playlists/${p.id}/items`) > 0 || overBudget('/playlists/x/items');
+  if (c && usable && p.snapshot && c.snapshot === p.snapshot) {
     // nothing changed on Spotify since we saved it: no requests at all (More continues where the saved part ends)
     return setView({ ...base, rows: c.rows.slice(), next: c.next || null, map: mapItem, pick: j => j, savedAt: c.at });
   }
@@ -1608,7 +1610,7 @@ async function openOwnPlaylist(p) {
 /* save what's loaded of a playlist (all of it, or the first pages plus where to continue) */
 function savePlaylistPart(v) {
   const p = plById(v.node.slice(3)); if (!p?.snapshot || v.filter) return;
-  DB.set(v.node, { snapshot: p.snapshot, at: Date.now(), rows: v.all || v.rows, next: v.next || null });
+  DB.set(v.node, { v: 2, snapshot: p.snapshot, at: Date.now(), rows: v.all || v.rows, next: v.next || null });
 }
 async function openArtist(a, node) {
   setView({
@@ -1872,7 +1874,7 @@ async function tracksOf(r) {
   let n = 0;
   while (url && n++ < 20) { const j = await api(url, { bulk: n > 1, cache: r.type === 'album' ? 90 * DAY : 0 }); all.push(...j.items.map((it, i) => map(it, (j.offset || 0) + i)).filter(Boolean)); url = j.next; }
   const snap = r.type === 'playlist' && (plById(r.id)?.snapshot || r.snapshot);
-  if (!url && snap) DB.set('pl:' + r.id, { snapshot: snap, at: Date.now(), rows: all });
+  if (!url && snap) DB.set('pl:' + r.id, { v: 2, snapshot: snap, at: Date.now(), rows: all });
   return all;
 }
 async function libSend(replace) {
@@ -6973,7 +6975,7 @@ function setupReorder() {
           const r = await api(`/playlists/${p.id}/items`, { method: 'PUT', body });
           // positions follow the new order; keep Spotify's new version stamp so the saved copy stays valid
           v.rows.forEach((row, k) => { row.pos = k; });
-          if (r?.snapshot_id) { updatePlaylistLocal(p, { snapshot: r.snapshot_id }); DB.set('pl:' + p.id, { snapshot: r.snapshot_id, at: Date.now(), rows: v.rows, next: v.next || null }); }
+          if (r?.snapshot_id) { updatePlaylistLocal(p, { snapshot: r.snapshot_id }); DB.set('pl:' + p.id, { v: 2, snapshot: r.snapshot_id, at: Date.now(), rows: v.rows, next: v.next || null }); }
           else DB.del('pl:' + p.id);
           showMsg('PLAYLIST ORDER SAVED TO SPOTIFY', 1500);
         } catch (err) {
@@ -7046,7 +7048,7 @@ async function filterView(q) {
       if (L.view !== v) return;   // you moved to another list meanwhile
     }
     if (!v.next && v.node === 'liked') DB.set('liked', { at: Date.now(), rows: v.all });
-    if (!v.next && v.node?.startsWith('pl:')) { const p = plById(v.node.slice(3)); if (p?.snapshot) DB.set(v.node, { snapshot: p.snapshot, at: Date.now(), rows: v.all }); }
+    if (!v.next && v.node?.startsWith('pl:')) { const p = plById(v.node.slice(3)); if (p?.snapshot) DB.set(v.node, { v: 2, snapshot: p.snapshot, at: Date.now(), rows: v.all }); }
   }
   if (L.view !== v) return;
   v.filter = q;
