@@ -62,3 +62,26 @@ test('a new folder is watched from the start: a song put in it while it is first
   m.scans[0].done([]); await added;
   assert.ok(await until(() => m.scans.length > 1, 4000), 'the folder is read again');
 });
+
+/* main.js's local server, on a free port */
+async function localServer(t, lfServe = null) {
+  const probe = http.createServer(); await new Promise(r => probe.listen(0, '127.0.0.1', r));
+  const PORT = probe.address().port; await new Promise(r => probe.close(r));
+  const code = between('function startServer() {', '\n}') + '\nreturn startServer();';
+  const srv = await run({ http, fs, path, PORT, ORIGIN: `http://127.0.0.1:${PORT}`, ROOT: path.join(__dirname, '..'), TYPES: {}, isPublic: f => f === 'manifest.json', lfServe }, code);
+  t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const get = (url, headers = {}) => new Promise((ok, no) => http.get({ host: '127.0.0.1', port: PORT, path: url, headers }, r => { let s = ''; r.on('data', d => (s += d)); r.on('end', () => ok([r.statusCode, s])); r.on('error', no); }).on('error', no));
+  return { PORT, get };
+}
+
+test('the local server answers only under its own name, not under a website that points to this PC', async t => {
+  const { PORT, get } = await localServer(t, (_q, res) => { res.writeHead(200); res.end('song'); return true; });
+  for (const host of [`127.0.0.1:${PORT}`, `localhost:${PORT}`]) {
+    assert.deepEqual(await get('/lf/1', { Host: host }), [200, 'song'], host);
+    assert.equal((await get('/manifest.json', { Host: host }))[0], 200, host);
+  }
+  for (const host of [`evil.example:${PORT}`, 'evil.example', `127.0.0.1.evil.example:${PORT}`, `localhost:${PORT + 1}`]) {
+    const r = await get('/lf/1', { Host: host }); assert.equal(r[0], 403, host); assert.ok(!r[1].includes('song'), host);
+    assert.equal((await get('/manifest.json', { Host: host }))[0], 403, host);
+  }
+});

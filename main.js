@@ -127,6 +127,8 @@ function byteRange(range, total) {
 function startServer() {
   return new Promise((resolve, reject) => {
     const srv = http.createServer((req, res) => {
+      // only under its own name: a website whose name points to this PC could read your music otherwise
+      if (![`127.0.0.1:${PORT}`, `localhost:${PORT}`].includes(req.headers.host)) { res.writeHead(403); return res.end('Forbidden'); }
       let rel;
       try { rel = decodeURIComponent(new URL(req.url, ORIGIN).pathname).replace(/^\/+/, '') || 'index.html'; }
       catch { res.writeHead(400); return res.end(); }
