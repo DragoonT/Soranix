@@ -962,7 +962,7 @@ async function ytOpenNode(id) {
   if (id.startsWith('pxsec:')) return pxPickSection(id.slice(6));
   if (id.startsWith('tib:')) return tiBrowse(id.slice(4), TI_BROWSE.find(([k]) => k === id)?.[1] || 'TuneIn');
   if (id === 'scsignin') {
-    libStatus('SoundCloud\'s sign-in page opens in your browser. Sign in there and let it open Soranix again.');
+    libStatus('SoundCloud opens in your browser. Sign in there, then choose Open when it asks to open Soranix. Did nothing happen? Click Sign in to SoundCloud again.');
     ytCall('signin').catch(e => scLoginFailed(e.message));
     return;
   }

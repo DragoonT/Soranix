@@ -2146,7 +2146,7 @@
   "SOUNDCLOUD": "SOUNDCLOUD",
   "SOUNDCLOUD SONGS LEFT OUT: THEY CAN'T BE DOWNLOADED": "MÚSICAS DO SOUNDCLOUD DE FORA: NÃO PODEM SER BAIXADAS",
   "SoundCloud songs can't be downloaded: SoundCloud's rules for apps don't allow it.": "Músicas do SoundCloud não podem ser baixadas: as regras do SoundCloud para aplicativos não permitem.",
-  "SoundCloud's sign-in page opens in your browser. Sign in there and let it open Soranix again.": "A página de login do SoundCloud abre no seu navegador. Entre por lá e deixe que ele abra o Soranix de novo.",
+  "SoundCloud opens in your browser. Sign in there, then choose Open when it asks to open Soranix. Did nothing happen? Click Sign in to SoundCloud again.": "O SoundCloud abre no seu navegador. Entre por lá e escolha Abrir quando ele pedir para abrir o Soranix. Não aconteceu nada? Clique de novo para entrar no SoundCloud.",
   "Uploaded by": "Enviada por",
   "Uploaded by __I18N_0__ • Listen on SoundCloud": "Enviada por __I18N_0__ • Ouvir no SoundCloud",
   "You are logged out here, but SoundCloud could not be told. To take Soranix's access away there too, open soundcloud.com > Settings > Connections.": "Você saiu aqui, mas não foi possível avisar o SoundCloud. Para remover o acesso do Soranix lá também, abra soundcloud.com > Settings > Connections.",

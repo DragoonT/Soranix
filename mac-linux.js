@@ -107,6 +107,19 @@ async function spotifyLinks(on) {
 // the Mac app says it can open spotify: links, so macOS may pick it by itself: only when asked to
 if (IS_MAC) app.whenReady().then(() => { if (!fs.existsSync(SP_SAVE) && app.isDefaultProtocolClient('spotify')) app.removeAsDefaultProtocolClient('spotify'); });
 
+// ---------------------------------------------------------------- soranix: links (Linux)
+// The browser comes back from SoundCloud's sign-in page with one. The .deb brings its own menu entry
+// for them; an AppImage has none, so it gets one while a sign-in waits.
+const SIGN_TYPE = 'x-scheme-handler/soranix', SIGN_DESKTOP = 'soranix-signin.desktop';
+async function signInLinks(on) {
+  const apps = path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local', 'share'), 'applications');
+  const file = path.join(apps, SIGN_DESKTOP);
+  if (!on) return fs.rmSync(file, { force: true });
+  fs.mkdirSync(apps, { recursive: true });
+  fs.writeFileSync(file, launcher('Soranix', [...ownArgs(), '%u'], ['NoDisplay=true', `MimeType=${SIGN_TYPE};`]));
+  await run('xdg-mime', ['default', SIGN_DESKTOP, SIGN_TYPE]);
+}
+
 // ---------------------------------------------------------------- open when the computer starts (Linux)
 const AUTOSTART = path.join(app.getPath('appData'), 'autostart', 'soranix.desktop');
 function setLogin(on) {
@@ -149,4 +162,4 @@ async function install(file) {
 }
 
 app.on('will-quit', () => { clearInterval(timer); voiceStop(); });
-module.exports = { onMix: fn => { setMix = fn; }, balance, setDuck, spotifyLinks, setLogin, loginOn, pickAsset, install };
+module.exports = { onMix: fn => { setMix = fn; }, balance, setDuck, spotifyLinks, signInLinks, setLogin, loginOn, pickAsset, install };

@@ -19,7 +19,7 @@ const KEEPER = 'https://soranix-soundcloud.soranixamp.workers.dev';
 const API = 'https://api.soundcloud.com', WEB = 'https://soundcloud.com';
 const AUTHORIZE = 'https://secure.soundcloud.com/authorize';
 const REDIRECT = 'soranix://soundcloud/callback';
-const MIN = 60000, SIGN_IN_TIME = 10 * MIN;
+const MIN = 60000, SIGN_IN_TIME = 30 * MIN;   // (time enough to make an account first)
 const KEEP = { search: 60 * MIN, list: 30 * MIN, song: 6 * 60 * MIN };   // how long an answer is remembered
 const GENRES = ['Electronic', 'Hip-hop', 'House', 'Lo-fi', 'Indie', 'Ambient', 'Pop', 'Rock'];
 const OPEN = 'playable,preview,blocked';
@@ -419,7 +419,7 @@ function create({ http = fetch, store, openPage, tell = () => {}, listen = () =>
       if (!clientId) throw new Error('SoundCloud is not answering right now. Try again later.');
       const verifier = crypto.randomBytes(32).toString('base64url'), state = crypto.randomBytes(24).toString('base64url');
       pending = { verifier, state, until: now() + SIGN_IN_TIME };
-      listen();   // (soranix:// links come here from now on)
+      await listen();   // (soranix:// links come here from now on)
       const u = new URL(AUTHORIZE);
       for (const [k, v] of Object.entries({ client_id: clientId, redirect_uri: REDIRECT, response_type: 'code', state,
         code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' })) u.searchParams.set(k, v);
@@ -487,12 +487,14 @@ function tokenFile(file, safeStorage) {
 }
 function register(ipcMain, app, { shell, safeStorage, root, tell, lang }) {
   const args = app.isPackaged ? [] : [root];
+  // (an AppImage, or Soranix from its source: Linux doesn't know its links until they're set up)
+  const own = process.platform === 'linux' && (process.env.APPIMAGE || !app.isPackaged) ? require('./mac-linux.js').signInLinks : null;
   const sc = create({
     store: tokenFile(path.join(app.getPath('userData'), 'soundcloud.json'), safeStorage),
     openPage: url => shell.openExternal(url), tell, lang,
-    listen: () => app.setAsDefaultProtocolClient('soranix', process.execPath, args),
+    listen: () => own ? own(true).catch(() => {}) : app.setAsDefaultProtocolClient('soranix', process.execPath, args),
     // (Windows: the link is only Soranix's while a sign-in waits; elsewhere the installed app has it)
-    unlisten: () => { if (process.platform === 'win32') app.removeAsDefaultProtocolClient('soranix', process.execPath, args); },
+    unlisten: () => { if (own) own(false).catch(() => {}); if (process.platform === 'win32') app.removeAsDefaultProtocolClient('soranix', process.execPath, args); },
   });
   ipcMain.handle('scapi', async (_e, fn, a) => {
     if (!Object.hasOwn(sc.FN, fn)) throw new Error('unknown SoundCloud call');

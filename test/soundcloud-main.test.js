@@ -99,7 +99,7 @@ test('signing in: PKCE, the right state, once', async () => {
   assert.equal(crypto.createHash('sha256').update(sent.code_verifier).digest('base64url'), q.get('code_challenge')); assert.equal(sent.code, 'CODE');
   assert.deepEqual([w.told.at(-1), w.saved.access, w.listening], [{ type: 'sc-login', account: { name: 'Bo', handle: '@bo' } }, 'A', 0]);
   assert.equal(await w.sc.onLink(back), false, 'the same link again does nothing');
-  await w.FN.signin(); w.t += 11 * 60e3; assert.equal(await w.sc.onLink('soranix://soundcloud/callback?code=C&state=' + new URL(w.opened).searchParams.get('state')), false, 'too late');
+  await w.FN.signin(); w.t += 31 * 60e3; assert.equal(await w.sc.onLink('soranix://soundcloud/callback?code=C&state=' + new URL(w.opened).searchParams.get('state')), false, 'too late');
 });
 
 test('logging out takes the access away at SoundCloud, and the token goes either way', async () => {
