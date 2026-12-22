@@ -3715,6 +3715,7 @@ function renderNowInfo() {
     ? t.artists.map(a => `<a class="art-name-link" data-id="${esc(idOf(a.uri))}" data-name="${esc(a.name)}" title="About ${esc(a.name)}">${esc(a.name)}</a>`).join(', ')
     : 'Pick a song and press play';
   if (typeof scCredit === 'function') scCredit();
+  if (typeof ytThumbs === 'function') ytThumbs();
   const imgs = t?.album?.images || [];
   // biggest cover available (the SDK gives sizes as width/height or as SMALL/LARGE)
   const score = i => i.width || i.height || ({ LARGE: 640, UNKNOWN: 300, SMALL: 64 }[i.size] ?? 0);
@@ -3731,6 +3732,8 @@ function setupNowPlaying() {
   $('#np-cover').onclick = () => npToggle('cover');
   $('#np-lyr').onclick = () => npToggle('lyrics');
   $('#np-video').onclick = () => npToggle('video');
+  $('#np-up').onclick = () => ytThumbClick('LIKE');
+  $('#np-down').onclick = () => ytThumbClick('DISLIKE');
   $('#np-art').onclick = () => { if (!YT.on && S.track?.album?.uri) { showWin('lib', true); goAlbum({ albumId: idOf(S.track.album.uri), id: idOf(S.track.uri), uri: S.track.uri }); } };
   applyNpMode();
   renderNowInfo();

@@ -2153,5 +2153,9 @@
   "SoundCloud: SoundCloud API. Songs belong to the people who uploaded them": "SoundCloud: SoundCloud API. Låtarna tillhör dem som laddade upp dem",
   "YouTube Music: played through its own web player": "YouTube Music: spelas via sin egen webbspelare",
   "YouTube asked to slow down": "YouTube bad oss sakta ner",
-  "Unlike on SoundCloud": "Sluta gilla på SoundCloud"
+  "Unlike on SoundCloud": "Sluta gilla på SoundCloud",
+  "Thumbs up (save to Liked music)": "Tumme upp (spara i Gillad musik)",
+  "Remove thumbs up": "Ta bort tummen upp",
+  "Thumbs down": "Tumme ned",
+  "Remove thumbs down": "Ta bort tummen ned"
 }

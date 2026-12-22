@@ -74,3 +74,14 @@ test('a player that is still loading: the page\'s video, or 0', () => {
   assert.deepEqual(clock({}, { currentTime: 2, duration: NaN }), { pos: 2000, dur: 0 });
   assert.deepEqual(clock({ getCurrentTime: () => undefined, getDuration: () => NaN }, null), { pos: 0, dur: 0 });
 });
+
+// your thumb on a song (issue #102), in the shape of the website's own answer
+const thumbOf = new Function(/^  const walk = [\s\S]*?\n  \};/m.exec(src)[0] + '\n' + /^  const thumbOf = .*$/m.exec(src)[0] + '\nreturn thumbOf;')();
+const about = (id, likeStatus) => ({ playerOverlays: { playerOverlayRenderer: { actions: [{ likeButtonRenderer: { target: { videoId: id }, likeStatus, likesAllowed: true } }] } } });
+test('thumbs: up, down, none, and never another song\'s', () => {
+  assert.equal(thumbOf(about('a', 'LIKE'), 'a'), 'LIKE');
+  assert.equal(thumbOf(about('a', 'DISLIKE'), 'a'), 'DISLIKE');
+  assert.equal(thumbOf(about('a', 'INDIFFERENT'), 'a'), '');
+  assert.equal(thumbOf(about('b', 'LIKE'), 'a'), '');
+  assert.equal(thumbOf({}, 'a'), '');
+});

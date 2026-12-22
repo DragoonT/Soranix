@@ -532,6 +532,7 @@ async function ytCached(key, keepFor, load, fresh = false) {
 }
 async function ytForgetLists() {
   if (YT.svc === 'sc') return ytCall('forget');
+  if (YT.svc === 'ytm') THUMBS.clear();
   for (const k of await DB.keys()) if (k.startsWith(YT.svc + ':') && /^\w+:(liked|playlists|pl:)/.test(k)) await DB.del(k);
 }
 
@@ -756,6 +757,7 @@ function ytWatch() {
   const st = YT.st;
   if (!st) return;
   const cur = S.now[S.plCur], sid = YT.altOf[st.id] || st.id;
+  if (YT.svc === 'ytm') ytThumbs();
   ytStoppedByItself(st, cur, sid);
   if (st.ad || Date.now() - YT.advancing < 3000) return;
   // mixed playlist, next song on another service: start switching just before the end (the other
@@ -1200,9 +1202,9 @@ function webSongMenuItems(tracks, src) {
         { label: 'Up', fn: () => scMoveSongs(own, mine, 'up') }, { label: 'Down', fn: () => scMoveSongs(own, mine, 'down') },
         { label: 'To the top', fn: () => scMoveSongs(own, mine, 'top') }, { label: 'To the bottom', fn: () => scMoveSongs(own, mine, 'bottom') }] },
       '-'] : []),
-    inLiked
+    ...(YT.svc === 'ytm' ? ytThumbItems(mine, inLiked) : [inLiked
       ? { label: W().likeOff || 'Remove from Liked music', key: 'L', disabled: !YT.signedIn, fn: () => webLike(mine, false) }
-      : { label: W().likeOn || 'Save to Liked music', key: 'L', disabled: !YT.signedIn, fn: () => webLike(mine, true), likes: YT.svc === 'sc' && YT.signedIn ? mine : null },
+      : { label: W().likeOn || 'Save to Liked music', key: 'L', disabled: !YT.signedIn, fn: () => webLike(mine, true), likes: YT.svc === 'sc' && YT.signedIn ? mine : null }]),
     YT.svc !== 'ti' && { label: `Add to ${W().name} playlist`, key: 'P', disabled: !YT.signedIn || (!YT.playlists.length && !sc),
       sub: () => [
         ...(sc ? [{ label: 'New playlist...', fn: () => scNewPlaylist(mine) }, ...(YT.playlists.some(p => p.own) ? ['-'] : [])] : []),
@@ -1210,8 +1212,74 @@ function webSongMenuItems(tracks, src) {
       ] },
   ].filter(Boolean);
 }
+/* ---------- YouTube Music: thumbs up and thumbs down (#102) ----------
+   Thumbs up saves a song to Liked music; thumbs down tells YouTube Music to play less like it.
+   They're in a song's menu and in Now Playing. Your thumb on a song is asked once and remembered for
+   10 minutes (you may change it on the website too); what you press here is known right away. */
+const THUMBS = new Map();   // song id -> { v: 'LIKE' | 'DISLIKE' | '', at }
+const thumbKnown = id => { const k = THUMBS.get(id); return k && Date.now() - k.at < 600000 ? k.v : null; };
+async function ytThumb(id) {
+  if (thumbKnown(id) == null) {
+    const asked = Date.now(), v = await webCall('ytm', 'thumb', id);
+    if (!(THUMBS.get(id)?.at > asked)) THUMBS.set(id, { v: v || '', at: Date.now() });   // (pressed meanwhile: that counts)
+  }
+  return thumbKnown(id);
+}
+const THUMB_TEXT = { LIKE: ['Thumbs up (save to Liked music)', 'Remove thumbs up'], DISLIKE: ['Thumbs down', 'Remove thumbs down'] };
+function ytThumbItems(tracks, inLiked) {
+  return ['LIKE', 'DISLIKE'].map(v => {
+    const on = tracks.every(t => (thumbKnown(t.id) ?? (inLiked ? 'LIKE' : '')) === v);
+    return { label: THUMB_TEXT[v][+on], key: v === 'LIKE' ? 'L' : '', disabled: !YT.signedIn, thumb: v, tracks, fn: () => ytRate(tracks, on ? '' : v) };
+  });
+}
+// the menu opens at once; for one song YouTube Music is asked, and its thumb shows when it's known
+async function ytThumbFlip(menu) {
+  const m = menu?.stack[0], first = m?.items.find(x => x?.thumb); if (!first || !YT.signedIn || first.tracks.length !== 1) return;
+  const id = first.tracks[0].id, v = await ytThumb(id).catch(() => null);
+  if (v == null || MENU !== menu) return;
+  m.items.forEach((it, i) => {
+    if (!it?.thumb) return;
+    const on = it.thumb === v;
+    it.label = THUMB_TEXT[it.thumb][+on]; it.fn = () => ytRate(it.tracks, on ? '' : it.thumb);
+    const lb = $(`.mi[data-i="${i}"] .lb`, m.el); if (lb) lb.textContent = window.I18n?.t(it.label) || it.label;
+  });
+}
+async function ytRate(tracks, v) {
+  if (!YT.signedIn) return showMsg(`SIGN IN TO ${W().up} FIRST (LIBRARY)`, 3000);
+  const ids = tracks.map(t => t.id), what = tracks.length === 1 ? tracks[0].name.toUpperCase() : songs(tracks.length).toUpperCase();
+  try {
+    await webCall('ytm', v === 'LIKE' ? 'like' : v === 'DISLIKE' ? 'dislike' : 'unlike', ids);
+    for (const id of ids) THUMBS.set(id, { v, at: Date.now() });
+    await DB.del('ytm:liked');
+    showMsg(`${v === 'LIKE' ? 'THUMBS UP' : v === 'DISLIKE' ? 'THUMBS DOWN' : 'THUMB REMOVED'}: ${what}`, 2000);
+    if (v !== 'LIKE' && YT.svc === 'ytm' && L.view?.node === 'ytliked') { const gone = new Set(ids); L.view.rows = L.view.rows.filter(r => !gone.has(r.id)); L.sel.clear(); renderView(); }
+  } catch (e) { showMsg(W().up + ': ' + e.message.toUpperCase(), 4500); }
+  ytThumbs();
+}
+// Now Playing's two thumbs, for the song that plays (asked only while the window is open)
+const ytThumbSong = () => (YT.on && YT.svc === 'ytm' && YT.signedIn && /^ytm:/.test(S.track?.uri || '') ? S.track : null);
+let thumbTimer = 0, thumbFor = '';
+function ytThumbs() {
+  const t = ytThumbSong(), v = t && thumbKnown(t.id);
+  document.body.classList.toggle('yt-in', !!t);
+  $('#np-up').classList.toggle('on', v === 'LIKE'); $('#np-down').classList.toggle('on', v === 'DISLIKE');
+  if (!t || v != null || !isShown('lyr') || thumbFor === t.id) return;
+  clearTimeout(thumbTimer); thumbFor = t.id;
+  // (a moment later: songs you skip past aren't asked about; after a failed answer, a minute's rest)
+  thumbTimer = setTimeout(async () => {
+    const ok = ytThumbSong()?.id === t.id ? await ytThumb(t.id).then(() => true, () => false) : true;
+    if (!ok) await sleep(60000);
+    if (thumbFor === t.id) thumbFor = '';
+    if (ok) ytThumbs();
+  }, 1500);
+}
+function ytThumbClick(v) {
+  const t = ytThumbSong(); if (!t) return;
+  return ytRate([{ id: t.id, name: t.name }], thumbKnown(t.id) === v ? '' : v);
+}
 // SoundCloud: the menu opens at once, and Like becomes Unlike when the song (all of them) is liked already
 async function webLikeFlip(menu) {
+  if (YT.svc === 'ytm') return ytThumbFlip(menu);
   const m = menu?.stack[0], i = m ? m.items.findIndex(x => x?.likes) : -1; if (i < 0) return;
   const it = m.items[i];
   if ((await ytCall('isLiked', it.likes.map(t => t.id)).catch(() => false)) !== true || MENU !== menu) return;

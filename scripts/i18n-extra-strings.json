@@ -1065,5 +1065,9 @@
   "SoundCloud: SoundCloud API. Songs belong to the people who uploaded them",
   "YouTube Music: played through its own web player",
   "YouTube asked to slow down",
-  "Unlike on SoundCloud"
+  "Unlike on SoundCloud",
+  "Thumbs up (save to Liked music)",
+  "Remove thumbs up",
+  "Thumbs down",
+  "Remove thumbs down"
 ]

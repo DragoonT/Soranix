@@ -378,7 +378,7 @@ It needs a free Client ID that you make once:
 
 ### YouTube Music
 
-It works without an account. Sign in from the library to get your Liked music and playlists.
+It works without an account. Sign in from the library to get your Liked music and playlists, and to give songs a **thumbs up** or **thumbs down**: right-click a song, or use the two thumbs in Now Playing.
 
 ### SoundCloud
 

@@ -155,6 +155,9 @@ if (!window.__sx) window.__sx = (() => {
     }, 40);
   };
 
+  // your thumb on a song, in YouTube Music's answer about it: LIKE, DISLIKE or '' (none)
+  const thumbOf = (j, id) => { const s = walk(j, 'likeButtonRenderer').find(b => b.target?.videoId === id)?.likeStatus; return s === 'LIKE' || s === 'DISLIKE' ? s : ''; };
+
   // Where the song is, and how long it is. YouTube Music joins its next song onto the one playing,
   // and the page's <video> then counts on through both (4:14 when the new song is at 0:15), so the
   // player's own clock is asked. Its length grows too just before the join, while the next song
@@ -403,6 +406,8 @@ if (!window.__sx) window.__sx = (() => {
     // Liked music and your playlists: the same requests the website's own buttons send
     async like(ids) { for (const id of ids || []) await call('like/like', { target: { videoId: String(id) } }); return true; },
     async unlike(ids) { for (const id of ids || []) await call('like/removelike', { target: { videoId: String(id) } }); return true; },
+    async dislike(ids) { for (const id of ids || []) await call('like/dislike', { target: { videoId: String(id) } }); return true; },
+    async thumb(id) { return thumbOf(await call('next', { videoId: String(id) }), String(id)); },
     async addToPlaylist(pid, ids) {
       const j = await call('browse/edit_playlist', { playlistId: String(pid), actions: (ids || []).map(v => ({ action: 'ACTION_ADD_VIDEO', addedVideoId: String(v), dedupeOption: 'DEDUPE_OPTION_SKIP' })) });
       if (j?.status && j.status !== 'STATUS_SUCCEEDED') throw new Error('YouTube Music did not add them (' + String(j.status).replace(/^STATUS_/, '').toLowerCase() + ')');

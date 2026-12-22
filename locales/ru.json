@@ -2153,5 +2153,9 @@
   "SoundCloud: SoundCloud API. Songs belong to the people who uploaded them": "SoundCloud: SoundCloud API. Песни принадлежат тем, кто их загрузил",
   "YouTube Music: played through its own web player": "YouTube Music: воспроизводится через собственный веб-плеер",
   "YouTube asked to slow down": "YouTube просит помедленнее",
-  "Unlike on SoundCloud": "Убрать лайк в SoundCloud"
+  "Unlike on SoundCloud": "Убрать лайк в SoundCloud",
+  "Thumbs up (save to Liked music)": "Нравится (сохранить в «Понравившиеся»)",
+  "Remove thumbs up": "Убрать «Нравится»",
+  "Thumbs down": "Не нравится",
+  "Remove thumbs down": "Убрать «Не нравится»"
 }

@@ -335,6 +335,12 @@ input:not([type]):focus{box-shadow:inset 0 0 0 1px #0a0}
 .np-sub{display:flex;align-items:center;gap:6px;min-height:20px}
 .np-sub .np-artist{flex:1;min-width:0}
 .np-sub .lcdtag{flex:none}
+.np-th{display:none;align-items:center;justify-content:center;height:18px;color:#6d739c}
+body.svc-ytm.yt-in .np-th{display:flex}
+.np-th svg{width:11px;height:11px;fill:currentColor}
+.np-th.on{color:var(--g)}
+body.skinned .np-th:not(.on) svg{opacity:.5}
+body.skinned .np-th.on{color:var(--sk-c-itemFg)}
 .np-sc{display:block;color:#9aa0c4;font:11px/1.4 var(--font);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-decoration:none}
 .np-sc[hidden]{display:none}
 .np-sc:hover{text-decoration:underline}
