@@ -312,7 +312,7 @@ function skinCursorStop() {
 }
 // an animated cursor moves only while the mouse is over its part
 function skinCursorOver(e) {
-  const el = e.target; if (el === SKIN_CUR.el) return;
+  const el = e.target; if (el === SKIN_CUR.el && e.type !== 'mouseout') return;
   skinCursorStop();
   if (!el?.closest || e.type === 'mouseout') return;
   const now = getComputedStyle(el).cursor, c = SKIN_CUR.on.find(c => c.steps.length > 1 && now.includes(c.urls[c.steps[0][0]])); if (!c) return;
@@ -398,9 +398,9 @@ ${S}.sk-gen .win.dlg > .title .tname.sk-ltr::after{content:"";display:inline-blo
 ${S}.sk-gen .win.lib > .title .tname.sk-ltr::after,${S}.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname.sk-ltr::after{content:"";display:inline-block;width:var(--sk-tw);height:7px;background:var(--sk-t1) 0 0 no-repeat;opacity:1;filter:none;top:0;vertical-align:middle;image-rendering:pixelated}
 ${S}.sk-gen .win.lib:not(.active) > .title .tname.sk-ltr::after,${S}.sk-gen .classic:is(#w-eq,#w-qu,#w-vz):not(.active) .title .tname.sk-ltr::after{background-image:var(--sk-t0)}
 /* lists: sunken into the window, a faint stripe on every other row, the skin's selection */
-${W} :is(.tree,.tablewrap,.mx-lists,.mx-songs,.art-body,.login,.dlg-msg,.lyrs-list,.about-box,.lyru-text,#set-list,.np-art,.md-stage),${W} ${lyr} .lyr-text,${W}${lyr} .lyr-text,${C} .upn-list,${C} .vz-box{${well}}
+${W} :is(.tree,.tablewrap,.mx-lists,.mx-songs,.art-body,.login,.dlg-msg,.lyrs-list,.spf-list,.about-box,.lyru-text,#set-list,.np-art,.md-stage),${W} ${lyr} .lyr-text,${W}${lyr} .lyr-text,${C} .upn-list,${C} .vz-box{${well}}
 ${C} #vz-cv{border:none;box-shadow:none}
-${W} :is(.tree,.tablewrap,.mx-lists,.mx-songs,.art-body,.login,.lyrs-list,.about-box,#set-list,.set-sub){background-color:${v('itemBg')};color:${v('itemFg')}}
+${W} :is(.tree,.tablewrap,.mx-lists,.mx-songs,.art-body,.login,.lyrs-list,.spf-list,.about-box,#set-list,.set-sub){background-color:${v('itemBg')};color:${v('itemFg')}}
 ${C} .upn-list{background:${v('lcdBg')};color:${v('lcdText')}}
 ${C} .upn-row:first-child{color:${v('lcdOn')}} ${C} .upn-row.sel{background:var(--sk-c-plSel)} ${C} .upn-empty{color:${v('lcdDim')}} ${C} .upn-row :is(.d,.a){color:inherit}
 ${C} .upn-count{color:${v('winText')}} ${C} .upn-count .pxs{fill:currentColor}
@@ -487,6 +487,8 @@ ${W} .login :is(h2,b){color:${v('itemFg')}} ${W} .login .note{color:${v('itemDim
 ${W} :is(.dlg-f,.dlg-note,.svc-remember){color:${v('winText')}} ${W} .dlg-msg{background:${v('itemBg')};color:${v('itemFg')}}
 ${W} .dlg-img{background:${v('lcdBg')};${well}}
 ${W} :is(.spf-pick-t,.lyrs-t){color:${v('itemFg')}} ${W} :is(.spf-pick-s,.spf-pick-d){color:${v('itemDim')}} ${W} .spf-pick-row img{background:${v('lcdBg')}}
+${W} .spf-list .idl-empty{color:${v('itemDim')}} ${W} .spf-pick-row{border-bottom-color:${mix('divider', 60, 'transparent')}} ${W} .spf-pick-row:hover{background:${v('hovBg')}}
+${W} .spf-pick-row.on{background:${v('selBg')}} ${W} .spf-pick-row.on :is(.spf-pick-t,.spf-pick-s,.spf-pick-d){color:${v('selText')}}
 ${W} .svc-btn{color:${v('btnText')}} ${W} .svc-btn:focus{outline-color:${v('btnText')}}
 /* menus: the window's colours, raised, the selection for the line under the mouse */
 ${S} .menu{background:${v('winBg')};color:${v('winText')};border:1px solid;border-color:${v('edgeLight')} ${v('edgeDark')} ${v('edgeDark')} ${v('edgeLight')};outline:1px solid #000;box-shadow:3px 3px 0 #0006}

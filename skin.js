@@ -135,7 +135,7 @@ function skinGenPlan(at) {
   return { grip, rows, titleUnder: off(26) < off(127) };
 }
 function skinGenFromPlaylist(p) {
-  if (!p || !skinGenFill() || p.width < 280 || p.height < 110) return null;
+  if (!p || !skinGenFill() || p.width < 276 || p.height < 110) return null;
   const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g.imageSmoothingEnabled = false; return [c, g]; };
   const [, sg] = canvas(p.width, p.height); sg.drawImage(p, 0, 0);
   const px = sg.getImageData(0, 0, p.width, p.height).data;

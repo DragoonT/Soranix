@@ -29,7 +29,7 @@ const VZ_MORE_DRAW = {};
       for (let i = 0; i < n; i++) {
         const f = i / n, a = rot + f * TAU * 3, r = R * (0.08 + f * 0.92), s = (0.8 + bars[i] * 5.5) * d * (0.5 + f * 0.7);
         c.fillStyle = `hsl(${Math.round(f * 300 + rot * 40) % 360},90%,${Math.round(35 + bars[i] * 40)}%)`;
-        c.beginPath(); c.arc(cx + Math.cos(a) * r * (W > H ? 1.4 : 1), cy + Math.sin(a) * r, s, 0, TAU); c.fill();
+        c.beginPath(); c.arc(cx + Math.cos(a) * r * (W > H ? Math.min(1.4, W / H) : 1), cy + Math.sin(a) * r, s, 0, TAU); c.fill();
       }
     },
     helix(c, W, H, d) {

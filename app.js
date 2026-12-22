@@ -720,7 +720,8 @@ function plTitle() { setPx($('#w-pl .tname'), tr(plUp() ? 'SORANIX UP NEXT' : 'S
 function plPlay(i) {
   if (!plUp()) return playFromPl(i);
   const t = UPN.items[i]; if (!t) return;
-  const q = YT.on && !S.now.some(x => x.uri === t.uri) ? QU.items.findIndex(x => x.uri === t.uri) : -1;
+  // (queued songs come first in Up Next, also ones that are in the playing list too)
+  const q = YT.on || (typeof spfOn === 'function' && spfOn()) ? QU.items.findIndex(x => x.uri === t.uri) : -1;
   return q >= 0 ? jumpQueue(q) : jumpUpNext(i);
 }
 /* Play with nothing playing, while PL shows Up Next: what's listed, or the last list again */
@@ -784,13 +785,19 @@ function plUpRemove() {
   const own = YT.on || (typeof spfOn === 'function' && spfOn());
   const gone = new Set([...S.plSel].map(i => UPN.items[i]?.uri).filter(Boolean)); if (!gone.size) return;
   if (!own) return showMsg("SPOTIFY DOESN'T LET APPS REMOVE SONGS FROM ITS QUEUE", 3000);
-  const left = QU.items.filter(t => !gone.has(t.uri));
-  if (left.length !== QU.items.length) { for (const t of QU.items) if (gone.has(t.uri)) gone.delete(t.uri); QU.items = left; saveQueue(); renderQueue(); }
-  if (gone.size && YT.on && !S.shuffle) {
-    const cur = S.now[S.plCur], rows = S.now.filter(t => t === cur || !gone.has(t.uri));
-    S.src = 'lib'; S.lib = rows; S.plCur = Math.max(0, rows.indexOf(cur)); saveNow();
+  // one copy of each: the queued one, else the next one in the list, else one before it (repeat)
+  const queue = QU.items.slice(), rows = S.now.slice(); let at = S.plCur;
+  for (const uri of gone) {
+    const q = queue.findIndex(t => t.uri === uri); if (q >= 0) { queue.splice(q, 1); continue; }
+    if (uri === S.track?.uri) continue;   // (it started playing meanwhile)
+    let i = rows.findIndex((t, k) => k > at && t.uri === uri); if (i < 0) i = rows.findIndex(t => t.uri === uri);
+    if (i >= 0) { rows.splice(i, 1); if (i <= at) at--; }
   }
-  S.plSel.clear(); upNextSoon(0);
+  if (queue.length !== QU.items.length) { QU.items = queue; saveQueue(); renderQueue(); }
+  if (rows.length !== S.now.length) { S.src = 'lib'; S.lib = rows; S.plCur = at; saveNow(); }
+  // (with shuffle on the list can't always be loaded again: the row goes here, unless another copy still comes)
+  UPN.items = UPN.items.filter(t => !gone.has(t.uri) || [...queue, ...rows].some(x => x.uri === t.uri));
+  S.plSel.clear(); renderUpNext(); upNextSoon(0);
 }
 function plRemove() {
   if (!S.plSel.size) return;
@@ -811,6 +818,7 @@ function renderPL(save = true) {
       `<span class="t">${i + 1}. ${esc(t.artist)} - ${esc(t.name)}</span><span class="d">${fmtLen(t.dur, t.uri)}</span></div>`).join('');
   }
   updPlTime();
+  $('#mx-save').disabled = !list.length;   // (My playlists: "Save playlist window")
   if (save) LS.set('pl', S.pl);
   renderStatus();
 }
@@ -1587,7 +1595,9 @@ async function openOwnPlaylist(p) {
   const mapItem = (it, pos) => { const r = mapTrack(it.item || it.track, { ctx: p.uri, added: it.added_at }); if (r) { r.pos = pos; if (it.uid) r.uid = it.uid; } return r; };
   const base = { node, kind: 'track', title: p.name, sub: byOwner(p.owner), img: p.img, ctx: p.uri };
   const c = await DB.get(node);
-  if (c && p.snapshot && c.snapshot === p.snapshot) {
+  // (copies without v: 2 were saved before the rows had a year and the date added: downloaded once more, unless Spotify asked us to wait)
+  const usable = c?.v === 2 || pausedFor(`/playlists/${p.id}/items`) > 0 || overBudget('/playlists/x/items');
+  if (c && usable && p.snapshot && c.snapshot === p.snapshot) {
     // nothing changed on Spotify since we saved it: no requests at all (More continues where the saved part ends)
     return setView({ ...base, rows: c.rows.slice(), next: c.next || null, map: mapItem, pick: j => j, savedAt: c.at });
   }
@@ -1600,7 +1610,7 @@ async function openOwnPlaylist(p) {
 /* save what's loaded of a playlist (all of it, or the first pages plus where to continue) */
 function savePlaylistPart(v) {
   const p = plById(v.node.slice(3)); if (!p?.snapshot || v.filter) return;
-  DB.set(v.node, { snapshot: p.snapshot, at: Date.now(), rows: v.all || v.rows, next: v.next || null });
+  DB.set(v.node, { v: 2, snapshot: p.snapshot, at: Date.now(), rows: v.all || v.rows, next: v.next || null });
 }
 async function openArtist(a, node) {
   setView({
@@ -1864,7 +1874,7 @@ async function tracksOf(r) {
   let n = 0;
   while (url && n++ < 20) { const j = await api(url, { bulk: n > 1, cache: r.type === 'album' ? 90 * DAY : 0 }); all.push(...j.items.map((it, i) => map(it, (j.offset || 0) + i)).filter(Boolean)); url = j.next; }
   const snap = r.type === 'playlist' && (plById(r.id)?.snapshot || r.snapshot);
-  if (!url && snap) DB.set('pl:' + r.id, { snapshot: snap, at: Date.now(), rows: all });
+  if (!url && snap) DB.set('pl:' + r.id, { v: 2, snapshot: snap, at: Date.now(), rows: all });
   return all;
 }
 async function libSend(replace) {
@@ -2441,7 +2451,7 @@ function sleepMenu() {
     { label: S.sleepAt ? `Turn off (${left} min left)` : 'Turn off', fn: () => setSleep(0), disabled: !S.sleepAt && !S.sleepEnd },
   ];
 }
-/* the menu itself. src: { from: 'pl' | 'lib' | 'now', indices?, playlist? } */
+/* the menu itself. src: { from: 'pl' | 'up' (PL showing Up Next) | 'lib' | 'now', indices?, playlist? } */
 async function songMenu(e, tracks, src) {
   e.preventDefault(); e.stopPropagation();
   if (!tracks.length) return;
@@ -2454,6 +2464,7 @@ async function songMenu(e, tracks, src) {
   const items = [
     { label: tracks.length > 1 ? `Play ${songs(tracks.length)}` : 'Play', key: 'Enter', fn: () => {
       if (src.from === 'pl') return playFromPl(src.indices[0]);
+      if (src.from === 'up') return plPlay(UPN.items.findIndex(t => t.uri === tracks[0].uri));   // (it may have moved up meanwhile)
       playList(tracks, 0);
     } },
     { label: 'Add to queue', key: 'Q', fn: () => addToQueue(tracks) },
@@ -2534,7 +2545,7 @@ function setupContextMenus() {
     const i = +r.dataset.i;
     if (!S.plSel.has(i)) { S.plSel = new Set([i]); S.plAnchor = i; renderPL(false); }
     const idx = [...S.plSel].sort((a, b) => a - b);
-    songMenu(e, idx.map(k => plRows()[k]).filter(Boolean), plUp() ? { from: 'lib' } : { from: 'pl', indices: idx });
+    songMenu(e, idx.map(k => plRows()[k]).filter(Boolean), plUp() ? { from: 'up' } : { from: 'pl', indices: idx });
   });
   $('#grid tbody').addEventListener('contextmenu', e => {
     const tr = e.target.closest('tr[data-i]'); if (!tr) return;
@@ -5782,7 +5793,7 @@ async function loadUpNext(fromSpotify = false) {
 function renderUpNext() {
   if (plUp()) {   // the same songs in the playlist window; what was selected stays selected
     const now = UPN.items.map(t => t.uri), was = UPN.plShown || [];
-    if (now.join() !== was.join()) { S.plSel = new Set([...S.plSel].map(i => now.indexOf(was[i])).filter(i => i >= 0)); UPN.plShown = now; }
+    if (now.join() !== was.join()) { S.plSel = new Set([...S.plSel].map(i => now.indexOf(was[i])).filter(i => i >= 0)); S.plAnchor = now.indexOf(was[S.plAnchor]); UPN.plShown = now; }
     renderPL(false);
   }
   const box = $('#upn-list');
@@ -5874,7 +5885,11 @@ function renderQueue() {
 /* Jump to a queued song: skip forward through Spotify's queue until it plays. */
 async function jumpQueue(i) {
   const t = QU.items[i]; if (!t || !ready()) return;
-  if (YT.on) { QU.items.splice(0, i); saveQueue(); renderQueue(); return ytPlayQueued(); }
+  const free = typeof spfOn === 'function' && spfOn();
+  if (YT.on || free) {
+    QU.items.splice(0, i); saveQueue(); renderQueue();
+    return free ? spfPlayQueued() : typeof locOn === 'function' && locOn() ? lfPlayQueued() : ytPlayQueued();
+  }
   const k = UPN.items.findIndex(x => sameSong(t, x));
   showMsg('SKIPPING TO ' + t.name.toUpperCase(), 2000);
   for (let n = 0; n <= Math.max(0, k); n++) { await S.player.nextTrack(); await sleep(250); }
@@ -7036,7 +7051,7 @@ function setupReorder() {
           const r = await api(`/playlists/${p.id}/items`, { method: 'PUT', body });
           // positions follow the new order; keep Spotify's new version stamp so the saved copy stays valid
           v.rows.forEach((row, k) => { row.pos = k; });
-          if (r?.snapshot_id) { updatePlaylistLocal(p, { snapshot: r.snapshot_id }); DB.set('pl:' + p.id, { snapshot: r.snapshot_id, at: Date.now(), rows: v.rows, next: v.next || null }); }
+          if (r?.snapshot_id) { updatePlaylistLocal(p, { snapshot: r.snapshot_id }); DB.set('pl:' + p.id, { v: 2, snapshot: r.snapshot_id, at: Date.now(), rows: v.rows, next: v.next || null }); }
           else DB.del('pl:' + p.id);
           showMsg('PLAYLIST ORDER SAVED TO SPOTIFY', 1500);
         } catch (err) {
@@ -7109,7 +7124,7 @@ async function filterView(q) {
       if (L.view !== v) return;   // you moved to another list meanwhile
     }
     if (!v.next && v.node === 'liked') DB.set('liked', { at: Date.now(), rows: v.all });
-    if (!v.next && v.node?.startsWith('pl:')) { const p = plById(v.node.slice(3)); if (p?.snapshot) DB.set(v.node, { snapshot: p.snapshot, at: Date.now(), rows: v.all }); }
+    if (!v.next && v.node?.startsWith('pl:')) { const p = plById(v.node.slice(3)); if (p?.snapshot) DB.set(v.node, { v: 2, snapshot: p.snapshot, at: Date.now(), rows: v.all }); }
   }
   if (L.view !== v) return;
   v.filter = q;
@@ -7119,7 +7134,7 @@ async function filterView(q) {
     const hay = norm(`${r.name} ${r.artist} ${r.album}`);
     return words.every(w => hay.includes(w));
   });
-  L.sel.clear();
+  L.sel.clear(); L.anchor = -1;
   renderView();
   if (kept.unused.length) libStatus(SEARCHCMD.NOTE);
   if (q && !v.rows.length) {
@@ -7582,7 +7597,7 @@ const notesText = md => String(md || '').replace(/\r/g, '')
   .split('\n').map(l => l.trim()).filter(l => l && !/^what'?s new:?$/i.test(l))
   // bullets as dots, and a gap above each heading, in capitals (but not its links: a Discord
   // invite only works with its letters exactly as they are)
-  .map((l, i) => (/^[-*]\s/.test(l) ? '• ' + l.slice(2) : (i ? '\n' : '') + l.replace(/https?:\/\/\S+|[^\s]+|\s+/g, w => /^https?:/i.test(w) ? w : w.toUpperCase()))).join('\n');
+  .map((l, i) => (/^[-*]\s/.test(l) ? '• ' + l.slice(2) : (i ? '\n' : '') + l.replace(/https?:\/\/\S+|(?:(?!https?:\/\/)\S)+|\s+/g, w => /^https?:/i.test(w) ? w : w.toUpperCase()))).join('\n');
 async function notesFor(version) {
   const saved = LS.get('notes:' + version);
   if (saved && !/HTTPS?:\/\//.test(saved)) return saved;   // (older versions kept the links in capitals: asked again)

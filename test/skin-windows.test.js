@@ -91,3 +91,24 @@ test("skin windows: lamps are found by their soft light, and plain white letters
   assert.equal(K.skinLamp(pic(w, h, () => grey(0)), w, h), null);
 });
 const skinLum = c => { const [r, g, b] = c.match(/\d+/g).map(Number); return (r * 3 + g * 6 + b) / 10; };
+test('skin cursors: an animated one stops when the mouse leaves its part', () => {
+  const code = src.slice(src.indexOf('const SKIN_CUR = '), src.indexOf('function skinCursors()')), timers = new Set(); let n = 0;
+  const { SKIN_CUR, over } = new Function('getComputedStyle', 'setTimeout', 'clearTimeout', code + 'return { SKIN_CUR, over: skinCursorOver };')(
+    () => ({ cursor: 'url(a)' }), () => { timers.add(++n); return n; }, t => timers.delete(t));
+  SKIN_CUR.on = [{ urls: ['a', 'b'], steps: [[0, 100], [1, 100]] }];
+  const el = { closest() {}, style: { setProperty() {}, removeProperty() {} } };
+  over({ type: 'mouseover', target: el }); over({ type: 'mouseover', target: el }); assert.equal(timers.size, 1); assert.equal(n, 1, 'not started again on the same part');
+  over({ type: 'mouseout', target: el }); assert.equal(timers.size, 0); assert.equal(SKIN_CUR.el, null);
+});
+// the rules of SKIN_WIN_CSS whose selector has this in it
+const rules = part => [...K.SKIN_WIN_CSS.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(m => m[1].includes(part)).map(m => [m[1].trim(), m[2]]);
+test('skin windows: no other colour goes over a selected song', () => {
+  for (const part of ['.grid tbody tr[data-i]', '.grid tbody tr.cur']) {
+    assert.ok(rules(part).length); for (const [sel] of rules(part)) assert.match(sel, /:not\(\.sel\)/, sel);
+  }
+});
+test('skin windows: the song picker has the background its letters are made for', () => {
+  const has = (part, css) => assert.ok(rules(part).some(r => r[1].includes(css)), `${part}: ${css}`);
+  has('.spf-list', 'background-color:var(--sk-c-itemBg)'); has('.spf-list .idl-empty', 'color:var(--sk-c-itemDim)');
+  has('.spf-pick-row:hover', 'background:'); has('.spf-pick-row.on', 'background:var(--sk-c-selBg)'); has('.spf-pick-row.on :is(', 'color:var(--sk-c-selText)');
+});

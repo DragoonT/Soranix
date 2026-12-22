@@ -51,3 +51,8 @@ test('the playlist window: the playing song stays the playing one', () => {
   const x = setup(); x.S.pl = rows(); x.S.plCur = 0; x.plSortBy('title');
   assert.equal(names(x.S.pl), 'a9,A10,b2,Éa'); assert.equal(x.S.plCur, 2);
 });
+test('among equals too, songs that do not say go last', () => {
+  const x = setup(), v = l => ({ node: 'ytpl:1', kind: 'track', title: 'x', rows: l, order: { key: 'artist', desc: false } });
+  assert.equal(names(x.viewRows(v([row('single', 'Nas', '', 1), row('song', 'Nas', 'It', 1)]))), 'song,single');
+  assert.equal(names(x.viewRows(v([row('none', 'Nas', 'It', 1), row('two', 'Nas', 'It', 1, { track: 2 }), row('one', 'Nas', 'It', 1, { track: 1 }), row('none2', 'Nas', 'It', 1)]))), 'one,two,none,none2');
+});
