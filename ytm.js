@@ -446,7 +446,7 @@ function redTheme() {
   };
   for (const sh of document.styleSheets) { try { scan(sh.cssRules); } catch {} }
   // drawn or coloured by code (time digits, mini visualizer, the volume slider's colour, the logo)
-  css.push(`body.${CLS} #timecv,body.${CLS} #viscv{filter:hue-rotate(${HUE - 120}deg) saturate(1.1)${LF < 1 ? ` brightness(${LF.toFixed(2)})` : ''}}`);
+  css.push(`body.${CLS}:not(.skinned) :is(#timecv,#viscv){filter:hue-rotate(${HUE - 120}deg) saturate(1.1)${LF < 1 ? ` brightness(${LF.toFixed(2)})` : ''}}`);
   // balance: a plain line in the service's colour; volume: its colour follows the level (ytVolHue)
   css.push(`body.${CLS} .hslider.bal::before{background:linear-gradient(hsl(${HUE},100%,68%),hsl(${HUE},78%,42%))!important}`);
   css.push(`body.${CLS} .hslider.vol::before{background:linear-gradient(hsl(var(--sh,${Math.round(HUE)}),100%,68%),hsl(var(--sh,${Math.round(HUE)}),78%,42%))!important}`);

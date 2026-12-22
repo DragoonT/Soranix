@@ -8,7 +8,7 @@ const path = require('path');
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const contrast = /^function skinContrast\(a, b\) \{[\s\S]*?\n\}/m.exec(read('skin.js').replace(/\r/g, ''))[0];
 const src = read('skin-windows.js').replace(/\r/g, '');
-const K = new Function(`${contrast}\n${src}\nreturn { skinContrast, skinReadable, skinToned, skinMix, skinWinColors, skinLetters, skinCurFrames, SKIN_SVC, SKIN_WIN_CSS };`)();
+const K = new Function(`${contrast}\n${src}\nreturn { skinContrast, skinReadable, skinToned, skinMix, skinWinColors, skinLetters, skinCurFrames, SKIN_SVC, SKIN_WIN_CSS, skinBoxFrom, skinLamp };`)();
 
 const DARK = { itemBg: '#000000', itemFg: '#00ff00', winBg: '#38375a', winText: '#ffffff', btnText: '#000000', divider: '#757497', selBg: '#0000c6', headBg: '#484878', headText: '#ffffff', plNormal: '#00ff00', plCurrent: '#ffffff', plBg: '#000000', plSel: '#0000c6', text: '#00e000' };
 const SKINS = {
@@ -19,7 +19,7 @@ const SKINS = {
 };
 for (const [name, [col, face]] of Object.entries(SKINS)) test(`skin windows: every text can be read (${name})`, () => {
   const o = { ...col, ...K.skinWinColors(col, face) };
-  for (const [fg, bg, min] of [['itemFg', o.itemBg, 3], ['itemDim', o.itemBg, 3], ['winText', o.winBg, 3.5], ['winDim', o.winBg, 3], ['selText', o.selBg, 3.5], ['headText', o.headBg, 3.5], ['curText', o.itemBg, 3],
+  for (const [fg, bg, min] of [['itemFg', o.itemBg, 3], ['itemDim', o.itemBg, 3], ['itemFg', o.hovBg, 2.9], ['winText', o.winBg, 3.5], ['winDim', o.winBg, 3], ['selText', o.selBg, 3.5], ['headText', o.headBg, 3.5], ['curText', o.itemBg, 3],
     ['lcdText', o.lcdBg, 3.5], ['lcdDim', o.lcdBg, 3], ['lcdOn', o.lcdBg, 3.5], ['btnText', face.btn, 3.9], ['btnDText', face.btnD, 3.9], ['btnOnText', face.btnOn, 3.9], ['btnBad', face.btn, 3.9]])
     assert.ok(K.skinContrast(o[fg], bg) >= min, `${fg} ${o[fg]} on ${bg}: ${K.skinContrast(o[fg], bg).toFixed(2)}`);
   assert.ok(K.skinContrast(o.selBg, o.itemBg) >= 1.15, 'the selection can be seen');
@@ -42,7 +42,7 @@ test('skin windows: the letters in gen.bmp are found by the columns between them
 test('skin windows: the styles only touch a skinned page, and every colour they name is made', () => {
   const css = K.SKIN_WIN_CSS.replace(/\/\*[\s\S]*?\*\//g, '');
   for (const m of css.matchAll(/([^{}]+)\{[^{}]*\}/g)) assert.match(m[1].trim(), /^body\.skinned/, m[1].trim().slice(0, 80));
-  const made = new Set([...Object.keys(DARK), ...Object.keys(K.skinWinColors(...SKINS.dark)), 'scrollBg', 'scrollFg']);
+  const made = new Set([...Object.keys(DARK), ...Object.keys(K.skinWinColors(...SKINS.dark)), 'scrollBg', 'scrollFg', 'visBg', 'lamp', 'lamp2', 'lampMix']);   // (the last four: skinApply)
   for (const m of css.matchAll(/--sk-c-([A-Za-z_]+)/g)) assert.ok(made.has(m[1]), m[1]);
 });
 
@@ -64,3 +64,30 @@ test('skin cursors: an ordinary one is one frame; a broken file is none', () => 
   assert.equal(K.skinCurFrames(new Uint8Array([...word('RIFF'), ...u32(900), ...word('ACON'), ...chunk('LIST', word('fram'))])), null, 'no frames in it');
   assert.equal(K.skinCurFrames(new Uint8Array([...word('RIFF'), ...u32(9e8), ...word('ACONLIST'), ...u32(9e8), 0, 0, 0, 0]))  , null, 'sizes past its end');
 });
+
+// a picture of w x h pixels out of a function (x, y) -> [r, g, b]
+const pic = (w, h, f) => { const d = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d.set([...f(x, y), 255], (y * w + x) * 4); return d; };
+const grey = v => [v, v, v];
+test("skin windows: a button's shape is taken from the skin's own, without its picture", () => {
+  const w = 23, h = 18, sign = (x, y) => x > 8 && x < 14 && y > 6 && y < 12;
+  const box = pic(w, h, (x, y) => y === 0 || x === 0 ? grey(250) : y === h - 1 || x === w - 1 ? grey(20) : sign(x, y) ? [255, 0, 0] : grey(150 - y));
+  const out = K.skinBoxFrom(box, w, h, 47, 15, 3), at = (x, y) => [...out.slice((y * 47 + x) * 4, (y * 47 + x) * 4 + 3)];
+  assert.equal(out.length, 47 * 15 * 4);
+  assert.deepEqual([at(20, 0), at(0, 7), at(20, 14), at(46, 7)], [grey(250), grey(250), grey(20), grey(20)]);
+  for (let y = 0; y < 15; y++) for (let x = 0; x < 47; x++) assert.notDeepEqual(at(x, y), [255, 0, 0], 'none of the picture');
+  assert.ok(at(20, 4)[0] > at(20, 11)[0], 'it stays shaded from top to bottom');
+});
+test('skin windows: a round knob, a flat patch or a drawing is no button', () => {
+  const w = 23, h = 18;
+  assert.equal(K.skinBoxFrom(pic(w, h, (x, y) => Math.hypot(x - 11, y - 9) < 8 ? grey(220) : grey(40)), w, h, 47, 15), null);
+  assert.equal(K.skinBoxFrom(pic(w, h, () => grey(90)), w, h, 47, 15), null);
+  assert.equal(K.skinBoxFrom(pic(w, h, (x, y) => grey((x * 97 + y * 61) % 256)), w, h, 47, 15), null);
+});
+test("skin windows: lamps are found by their soft light, and plain white letters aren't lamps", () => {
+  const w = 259, h = 44, near = (x, y) => Math.min(...[50, 130, 210].map(c => Math.hypot((x - c) / 2, y * 2)));
+  const lamp = K.skinLamp(pic(w, h, (x, y) => { const g = Math.max(0, 1 - near(x, y) / 32); return [200 + 55 * g, 170 + 80 * g, 110 + 100 * g]; }), w, h);
+  assert.equal(lamp.length, 2); assert.ok(skinLum(lamp[0]) > 220, lamp[0]);
+  assert.equal(K.skinLamp(pic(w, h, (x, y) => x % 9 === 0 && y < 16 ? grey(255) : grey(30)), w, h), null);
+  assert.equal(K.skinLamp(pic(w, h, () => grey(0)), w, h), null);
+});
+const skinLum = c => { const [r, g, b] = c.match(/\d+/g).map(Number); return (r * 3 + g * 6 + b) / 10; };

@@ -6201,7 +6201,7 @@ function vzDraw() {
   if (VZ.auto && VZ.lastUri != null && uri && uri !== VZ.lastUri) vzSet(vzRandom());
   VZ.lastUri = uri;
   const key = VZ_STYLES[VZ.style][0] + W + 'x' + H + (SKIN.on ? SKIN.name : '');
-  if (key !== VZ.key) { VZ.key = key; fresh = true; VZ.idle = false; }
+  if (key !== VZ.key) { VZ.key = key; fresh = true; VZ.idle = false; vzSkinBox(VZ_STYLES[VZ.style][0]); }
   // stopped and everything has fallen: drawn once, then left alone
   const settled = !vzPlaying() && VZ.bars.every(b => b < 0.01) && VZ.peaks.every(p => p < 0.02);
   if (settled && VZ.idle && !fresh) return;
