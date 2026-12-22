@@ -2215,7 +2215,7 @@ function showMenuLevel(items, x, y, depth, parentRect, opts = {}) {
   el.className = 'menu';
   el.innerHTML = items.map((it, i) => it === '-' ? '<hr>' :
     `<div class="mi${it.disabled ? ' dis' : ''}${it.sub ? ' has-sub' : ''}" data-i="${i}">` +
-    `<span class="ck">${isTicked(it) ?'✓' : ''}</span><span class="lb">${esc(window.I18n?.t(it.label) || it.label)}</span>` +
+    `<span class="ck">${isTicked(it) ?'✓' : ''}</span><span class="lb"${it.font ? ` style="font-family:${esc(it.font)}"` : ''}>${esc(window.I18n?.t(it.label) || it.label)}</span>` +
     `<span class="ky">${esc(it.key || '')}</span><span class="ar">${it.sub ? '▶' : ''}</span></div>`).join('');
   $('#desktop').appendChild(el);
   el.style.display = 'block';
@@ -2582,6 +2582,7 @@ function mainMenu(e) {
     ['Up Next window', () => showWin('eq', !isShown('eq'))],
     ['Queue window', () => toggleQueueWin()],
     ['Visualizer window', () => toggleVizWin()],
+    ['MilkDrop window', () => toggleMilkdrop()],
     ['Equalizer window   (Alt+G)', () => toggleEqWin()],
     ['Now Playing window', () => toggleLyrics()],
     ...(YT.on && !(typeof locOn === 'function' && locOn()) ? [['Song comments', () => typeof toggleChatWin === 'function' && toggleChatWin()]] : []),
@@ -2595,6 +2596,7 @@ function mainMenu(e) {
     { label: 'Size', sub: sizeItems },
     { label: 'Mini mode   (Ctrl+M)', check: MINI.on, fn: () => toggleMini() },
     { label: 'Skins (classic Winamp skins)', sub: skinItems },
+    { label: 'Text font', sub: textFontItems },
     ['Settings   (Ctrl+P)', () => toggleSettingsWin(true)],
     '-',
     ['Time: elapsed / remaining', () => { S.remaining = !S.remaining; LS.set('remaining', S.remaining); }],
@@ -2747,6 +2749,7 @@ setTimeout(reveal, 3000);   // whatever happens, never stay invisible
 async function boot() {
   setupPixelText(); setupWindows(); setupMain(); setupUpNext(); setupPL(); setupLib(); setupKeys(); setupContextMenus(); setupLyrics(); setupNowPlaying(); setupPlaylistMenus(); setupSxMenus(); setupArtistWindow(); setupMilkdrop(); setupQueueWin(); setupVisualizer(); setupEq(); setupReorder(); setupMini(); setupMyLists();
   renderStatus();
+  if (typeof applyTextFont === 'function') applyTextFont();
   skinStart();   // the skin you wear (main menu > Skins): before Choose your music, so it wears it too
   songExtrasStart();   // Settings > Song on the taskbar button / Song popup
   startupSound();      // Settings > Startup sound
@@ -4398,7 +4401,8 @@ function setPx(el, text, bold = el?.dataset?.pxBold === '1') {
   text = String(text ?? '');
   el.dataset.txt = text;
   el.setAttribute('aria-label', text);
-  const svg = text === '' ? '' : pxSVG(text, bold);
+  const plain = (el.id === 'marqtext' || el.id === 'mini-text') && document.body?.classList?.contains('txtfont');
+  const svg = text === '' ? '' : plain ? null : pxSVG(text, bold);
   if (svg === null) { el.classList.add('pxfallback'); el.textContent = text; }
   else { el.classList.remove('pxfallback'); el.innerHTML = svg; }
 }
@@ -4667,6 +4671,7 @@ const ABOUT_CREDITS = [
   'Visualizer: Butterchurn and its preset collection (MilkDrop presets by their many authors)',
   'Classic .milk presets: milkdrop-preset-converter by Jordan Berg (MIT)',
   'Skins: the classic Winamp 2 skin format (.wsz); many at the Winamp Skin Museum (skins.webamp.org)',
+  'Text fonts: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous and Varela Round (SIL Open Font License)',
   'Desktop app: Electron (castLabs build with Widevine)',
   '',
   'CONTRIBUTORS',

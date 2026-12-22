@@ -5,8 +5,10 @@
   --panel1:#3c3d55; --panel2:#262738; --hi:#6d6f8e; --lo:#0f1019;
   --g:#00f800; --gdim:#0b2e0b;
   --btn1:#c4c7d6; --btn2:#8c90a8; --btnlo:#3b3e52; --ico:#232538;
-  --font:"Arial","Tahoma",sans-serif;
-  --mono:"Lucida Console","Consolas",monospace;
+  --font0:"Arial","Tahoma",sans-serif;
+  --mono0:"Lucida Console","Consolas",monospace;
+  --font:var(--font0);
+  --mono:var(--mono0);
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden}
@@ -459,6 +461,7 @@ html.desktop .win.classic::after{content:"";position:absolute;inset:0;z-index:-1
 .upn-count{min-width:0}
 .classic .tname{line-height:0;display:flex;align-items:center}
 .marquee span:not(.pxfallback){top:3px;line-height:0}
+body.txtfont .marquee span.pxfallback{top:0;bottom:0;display:flex;align-items:center;font:8px/1 var(--font)}
 .lcdbox,.pltime,.plcur{line-height:0;display:flex;align-items:center;justify-content:flex-end}
 .pltime,.plcur{justify-content:center}
 .led-btn > span,.plain-btn,.pb{line-height:0}
@@ -639,6 +642,7 @@ body.mini-mode .maingrip{display:none}
 .mini-marq{left:38px;top:3px;width:104px;height:11px;background:#000;overflow:hidden;white-space:nowrap;cursor:default}
 .mini-marq span{position:absolute;left:0;top:3px;padding-left:2px;line-height:0;color:#00e000}
 .mini-marq span.pxfallback{top:0;font:8px/11px var(--font);line-height:11px}
+body.txtfont .mini-marq span.pxfallback{bottom:0;display:flex;align-items:center;line-height:1}
 .mb{top:3px;width:13px;height:11px;padding:0;cursor:pointer;border:1px solid #2a2c3c;background:linear-gradient(#e2e3ee,#c3c5d6)}
 .mb:active{background:linear-gradient(#b9bbcd,#d6d7e4)}
 .mb svg{display:block;margin:auto;width:8px;height:7px;fill:none;stroke:#2c2e44;stroke-width:1.2;stroke-linejoin:round;shape-rendering:crispEdges}
@@ -651,7 +655,7 @@ body.mini-mode .maingrip{display:none}
 /* ---------------- lyrics themes (the Theme button in Now Playing) ---------------- */
 /* Player: like the player's own display, a black LCD with the pixel font in green */
 .lyrth-player .lyr-text,.lyrth-player.mode-both .lyr-text{background:#000;border-radius:0;box-shadow:inset 1px 1px 0 #000,1px 1px 0 var(--hi)}
-.lyrth-player .lyr-line{font:bold 13px/1.5 var(--mono);text-transform:uppercase;color:#1a7a1a;opacity:1;padding:5px 0}
+.lyrth-player .lyr-line{font:bold 13px/1.5 var(--mono0);text-transform:uppercase;color:#1a7a1a;opacity:1;padding:5px 0}
 .lyrth-player .lyr-line.past{color:#0b3a0b;opacity:1}
 .lyrth-player .lyr-line.next{color:#20a020}
 .lyrth-player .lyr-line:hover{color:#3c3}
@@ -660,7 +664,7 @@ body.mini-mode .maingrip{display:none}
 .lyrth-player .lyr-line.on{font-size:14px}
 .lyrth-player .lyr-line.on span,.lyrth-player .lyr-line.on.words > span,.lyrth-player .lyr-line.on.words .w,.lyrth-player .lyr-line.on.words .w.ar{
   color:#00e000;text-shadow:0 0 4px #0f08;filter:drop-shadow(0 0 2px #0f06)}
-.lyrth-player .lyr-msg{color:#00a000;font:bold 12px/1.6 var(--mono);text-transform:uppercase}
+.lyrth-player .lyr-msg{color:#00a000;font:bold 12px/1.6 var(--mono0);text-transform:uppercase}
 /* Sunset: warm glow on a dusk sky */
 .lyrth-sunset .lyr-text,.lyrth-sunset.mode-both .lyr-text{background:linear-gradient(180deg,#140b24 0%,#2b1240 45%,#4a1a3c 80%,#5e2433 100%);border-radius:6px}
 .lyrth-sunset .lyr-line{font:15px/1.45 Georgia,'Times New Roman',serif;color:#b7a3d6;opacity:.7;letter-spacing:.2px}
@@ -704,14 +708,14 @@ body.mini-mode .maingrip{display:none}
 .lyrth-ocean .lyr-msg,.lyrth-ocean .lyr-plain{color:#9fdcf5;font:14px/1.6 'Segoe UI',sans-serif}
 /* Amber: an old amber monitor, with scan lines */
 .lyrth-amber .lyr-text,.lyrth-amber.mode-both .lyr-text{background:repeating-linear-gradient(0deg,#0000 0 2px,#ffb0000a 2px 3px),radial-gradient(ellipse at center,#1a0f00 0%,#0a0600 75%,#000 100%);border-radius:0;box-shadow:inset 0 0 24px #000;scrollbar-color:#a86a00 #0a0600}
-.lyrth-amber .lyr-line{font:bold 13px/1.5 var(--mono);text-transform:uppercase;color:#a86a00;opacity:1}
+.lyrth-amber .lyr-line{font:bold 13px/1.5 var(--mono0);text-transform:uppercase;color:#a86a00;opacity:1}
 .lyrth-amber .lyr-line.past{color:#5a3800;opacity:1}
 .lyrth-amber .lyr-line.next{color:#d08a00}
 .lyrth-amber .lyr-line:hover{color:#ffc640}
 .lyrth-amber .lyr-line.on{opacity:1;font-size:14px}
 .lyrth-amber .lyr-line.on span,.lyrth-amber .lyr-line.on.words > span,.lyrth-amber .lyr-line.on.words .w,.lyrth-amber .lyr-line.on.words .w.ar{
   color:#ffb000;background:none;filter:none;text-shadow:0 0 6px #ffb000aa,0 0 14px #ff900055}
-.lyrth-amber .lyr-msg,.lyrth-amber .lyr-plain{color:#c88400;font:bold 12px/1.6 var(--mono);text-transform:uppercase}
+.lyrth-amber .lyr-msg,.lyrth-amber .lyr-plain{color:#c88400;font:bold 12px/1.6 var(--mono0);text-transform:uppercase}
 /* Karaoke: big white letters with a blue outline, the sung line in yellow with red */
 .lyrth-karaoke .lyr-text,.lyrth-karaoke.mode-both .lyr-text{background:linear-gradient(180deg,#000814 0%,#001d3d 100%);border-radius:4px;scrollbar-color:#0b3a9e #000814}
 .lyrth-karaoke .lyr-line{font:900 15px/1.5 'Arial Black',Arial,sans-serif;color:#fff;opacity:.85;text-shadow:-1px -1px 0 #0b3a9e,1px -1px 0 #0b3a9e,-1px 1px 0 #0b3a9e,1px 1px 0 #0b3a9e}
@@ -750,7 +754,7 @@ body.mini-mode .maingrip{display:none}
 /* Nord: calm arctic blues */
 .lyrth-nord{--lt-bg:#2e3440;--lt-c:#81a1c1;--lt-past:#616e88;--lt-next:#d8dee9;--lt-on:#88c0d0;--lt-glow:none;--lt-font:'Segoe UI',Tahoma,sans-serif}
 /* Gruvbox: warm and retro */
-.lyrth-gruvbox{--lt-bg:#282828;--lt-c:#bdae93;--lt-past:#7c6f64;--lt-next:#ebdbb2;--lt-on:#fe8019;--lt-glow:none;--lt-font:var(--mono)}
+.lyrth-gruvbox{--lt-bg:#282828;--lt-c:#bdae93;--lt-past:#7c6f64;--lt-next:#ebdbb2;--lt-on:#fe8019;--lt-glow:none;--lt-font:var(--mono0)}
 /* Solarized: teal night, yellow line */
 .lyrth-solarized{--lt-bg:#002b36;--lt-c:#839496;--lt-past:#586e75;--lt-next:#93a1a1;--lt-on:#eac14a;--lt-glow:none;--lt-font:'Segoe UI',Tahoma,sans-serif}
 /* Tokyo Night: city lights in the dark */
@@ -762,15 +766,15 @@ body.mini-mode .maingrip{display:none}
 /* Everforest: moss and cream */
 .lyrth-everforest{--lt-bg:#2d353b;--lt-c:#9da9a0;--lt-past:#7a8478;--lt-next:#d3c6aa;--lt-on:#a7c080;--lt-glow:none;--lt-font:'Segoe UI',Tahoma,sans-serif}
 /* Monokai: bright on dark olive */
-.lyrth-monokai{--lt-bg:#272822;--lt-c:#a6e22e;--lt-past:#75715e;--lt-next:#f8f8f2;--lt-on:#fd971f;--lt-glow:none;--lt-font:var(--mono)}
+.lyrth-monokai{--lt-bg:#272822;--lt-c:#a6e22e;--lt-past:#75715e;--lt-next:#f8f8f2;--lt-on:#fd971f;--lt-glow:none;--lt-font:var(--mono0)}
 /* One Dark: the code editor look */
-.lyrth-onedark{--lt-bg:#282c34;--lt-c:#828997;--lt-past:#5c6370;--lt-next:#abb2bf;--lt-on:#61afef;--lt-glow:none;--lt-font:var(--mono)}
+.lyrth-onedark{--lt-bg:#282c34;--lt-c:#828997;--lt-past:#5c6370;--lt-next:#abb2bf;--lt-on:#61afef;--lt-glow:none;--lt-font:var(--mono0)}
 /* Synthwave: a purple sky and a hot sun */
 .lyrth-synthwave{--lt-bg:linear-gradient(180deg,#241b2f 0%,#3b1f5b 60%,#ff7edb44 100%),#241b2f;--lt-c:#b893ce;--lt-past:#7a5f94;--lt-next:#f3e6ff;--lt-on:#fede5d;--lt-glow:0 0 8px #f97e72,0 0 18px #ff7edb99;--lt-font:'Trebuchet MS',Verdana,sans-serif}
 /* Matrix: falling green code */
-.lyrth-matrix{--lt-bg:repeating-linear-gradient(90deg,#00110400 0 13px,#00ff4109 13px 14px),#000;--lt-c:#00a82d;--lt-past:#00591a;--lt-next:#00d43a;--lt-on:#d0ffd8;--lt-glow:0 0 8px #00ff41,0 0 18px #00ff4188;--lt-font:var(--mono)}
+.lyrth-matrix{--lt-bg:repeating-linear-gradient(90deg,#00110400 0 13px,#00ff4109 13px 14px),#000;--lt-c:#00a82d;--lt-past:#00591a;--lt-next:#00d43a;--lt-on:#d0ffd8;--lt-glow:0 0 8px #00ff41,0 0 18px #00ff4188;--lt-font:var(--mono0)}
 /* Blueprint: white lines on drawing paper */
-.lyrth-blueprint{--lt-bg:repeating-linear-gradient(0deg,#ffffff14 0 1px,#0000 1px 20px),repeating-linear-gradient(90deg,#ffffff14 0 1px,#0000 1px 20px),#0f3d7a;--lt-c:#a9c8f0;--lt-past:#6f97cc;--lt-next:#d6e6ff;--lt-on:#ffffff;--lt-glow:none;--lt-font:var(--mono)}
+.lyrth-blueprint{--lt-bg:repeating-linear-gradient(0deg,#ffffff14 0 1px,#0000 1px 20px),repeating-linear-gradient(90deg,#ffffff14 0 1px,#0000 1px 20px),#0f3d7a;--lt-c:#a9c8f0;--lt-past:#6f97cc;--lt-next:#d6e6ff;--lt-on:#ffffff;--lt-glow:none;--lt-font:var(--mono0)}
 /* Chalkboard: chalk on a green board */
 .lyrth-chalkboard{--lt-bg:radial-gradient(ellipse at center,#2f5243,#1f3a2f);--lt-c:#b9cdbf;--lt-past:#7f998a;--lt-next:#e3ede6;--lt-on:#fff7b0;--lt-glow:0 0 3px #fff7b066;--lt-font:'Segoe Print','Bradley Hand','Comic Sans MS',cursive}
 /* Newspaper: black print on grey paper */
@@ -794,7 +798,7 @@ body.mini-mode .maingrip{display:none}
 /* Candy: pink, sky and lemon */
 .lyrth-candy{--lt-bg:linear-gradient(135deg,#5b2a86,#c2407f);--lt-c:#f5b8dc;--lt-past:#b87fb0;--lt-next:#ffe0f2;--lt-on:#fff27a;--lt-glow:0 2px 0 #7a1f5c;--lt-font:'Trebuchet MS',Verdana,sans-serif}
 /* Handheld: four greens of an old pocket console */
-.lyrth-handheld{--lt-bg:repeating-linear-gradient(0deg,#0f380f0d 0 1px,#0000 1px 3px),#9bbc0f;--lt-c:#306230;--lt-past:#6a8a1c;--lt-next:#1e4a1e;--lt-on:#0f380f;--lt-glow:none;--lt-font:var(--mono)}
+.lyrth-handheld{--lt-bg:repeating-linear-gradient(0deg,#0f380f0d 0 1px,#0000 1px 3px),#9bbc0f;--lt-c:#306230;--lt-past:#6a8a1c;--lt-next:#1e4a1e;--lt-on:#0f380f;--lt-glow:none;--lt-font:var(--mono0)}
 .lyrth-vars .lyr-text,.lyrth-vars.mode-both .lyr-text{background:var(--lt-bg);border-radius:6px;scrollbar-color:var(--lt-past) transparent}
 .lyrth-vars .lyr-line{font:600 15px/1.45 var(--lt-font);color:var(--lt-c);opacity:1}
 .lyrth-vars .lyr-line.past{color:var(--lt-past);opacity:1}
@@ -1266,3 +1270,20 @@ body.skinned .gd-text kbd{background:transparent;border-color:currentColor}
 .grid th[data-sort]:hover{filter:brightness(1.15)}
 .sort-ar{font-style:normal;font-size:8px;margin-left:5px;vertical-align:1px}
 .grid th.dur .sort-ar{margin-left:3px}
+
+/* ---------------- text font (Settings > Text font, text-fonts.js) ---------------- */
+@font-face{font-family:"Sx 8bit";src:url(vendor/soranix-pixel.ttf) format("truetype");font-display:swap;size-adjust:133%}
+@font-face{font-family:"Sx Audiowide";src:url(vendor/audiowide.ttf) format("truetype");font-display:swap;size-adjust:88%}
+@font-face{font-family:"Sx Orbitron";src:url(vendor/orbitron.ttf) format("truetype");font-weight:400 900;font-display:swap;size-adjust:88%}
+@font-face{font-family:"Sx Fredoka";src:url(vendor/fredoka.ttf) format("truetype");font-weight:300 700;font-display:swap;size-adjust:98%}
+@font-face{font-family:"Sx Comic Neue";src:url(vendor/comicneue.ttf) format("truetype");font-weight:100 900;font-display:swap;size-adjust:102%}
+@font-face{font-family:"Sx VT323";src:url(vendor/vt323.ttf) format("truetype");font-display:swap;size-adjust:125%}
+@font-face{font-family:"Sx Exo 2";src:url(vendor/exo2.ttf) format("truetype");font-weight:100 900;font-display:swap;size-adjust:100%}
+@font-face{font-family:"Sx Righteous";src:url(vendor/righteous.ttf) format("truetype");font-display:swap;size-adjust:96%}
+@font-face{font-family:"Sx Varela Round";src:url(vendor/varelaround.ttf) format("truetype");font-display:swap;size-adjust:96%}
+body.txtfont{--font:var(--tfont);--mono:var(--tfont)}
+body.txtfont .menu{font-family:var(--font)}
+body.txtfont.txtfont-8bit{-webkit-font-smoothing:none}
+body.txtfont-8bit :is(.marquee,.mini-marq) span.pxfallback{font-size:6px}
+/* buttons, toggles, window titles and the fixed main / EQ labels keep the original fonts */
+body.txtfont :is(.btn,.npbtn,.about-tab,.chip,.th-tog,.pb,.tb,.mb,.tbtn,.np-dl,.svc-btn,.svc-toggle,.svcfly-title,.led-btn,.plain-btn,.clutter,.badge,.title,.lcdbox,.lbl,.ind,.mini-time,.pltime,.plcur,.db,.eqlbl,button:not(.lyrs-row,.mdg-row)){--font:var(--font0);--mono:var(--mono0)}

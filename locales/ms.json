@@ -2080,5 +2080,19 @@
   "Load a preset file (.json, .milk)...": "Muatkan fail praset (.json, .milk)...",
   "Classic .milk presets: milkdrop-preset-converter by Jordan Berg (MIT)": "Praset .milk klasik: milkdrop-preset-converter oleh Jordan Berg (MIT)",
   "CONVERTING PRESETS:": "MENUKAR PRASET:",
-  "CONVERTING PRESETS: __I18N_0__ / __I18N_1__": "MENUKAR PRASET: __I18N_0__ / __I18N_1__"
+  "CONVERTING PRESETS: __I18N_0__ / __I18N_1__": "MENUKAR PRASET: __I18N_0__ / __I18N_1__",
+  "MilkDrop window": "Tetingkap MilkDrop",
+  "Audiowide": "Audiowide",
+  "Comic Neue": "Comic Neue",
+  "Exo 2": "Exo 2",
+  "Fredoka": "Fredoka",
+  "Orbitron": "Orbitron",
+  "Righteous": "Righteous",
+  "VT323": "VT323",
+  "Varela Round": "Varela Round",
+  "Text font": "Fon teks",
+  "Classic": "Klasik",
+  "8-bit": "8-bit",
+  "TEXT FONT: __I18N_0__": "FON TEKS: __I18N_0__",
+  "Text fonts: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous and Varela Round (SIL Open Font License)": "Fon teks: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous dan Varela Round (SIL Open Font License)"
 }

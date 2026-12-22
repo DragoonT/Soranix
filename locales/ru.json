@@ -2124,5 +2124,19 @@
   "CONVERTING PRESETS:": "ПРЕОБРАЗОВАНИЕ ПРЕСЕТОВ:",
   "CONVERTING PRESETS: __I18N_0__ / __I18N_1__": "ПРЕОБРАЗОВАНИЕ ПРЕСЕТОВ: __I18N_0__ / __I18N_1__",
   "- More MilkDrop presets: right-click MilkDrop > MilkDrop presets > Get more presets (or drop a .milk or Butterchurn .json preset on Soranix)": "- Дополнительные пресеты MilkDrop: щёлкните правой кнопкой мыши MilkDrop > Пресеты MilkDrop > Получить больше пресетов (или перетащите пресет .milk или Butterchurn .json на Soranix).",
-  "Classic .milk presets: milkdrop-preset-converter by Jordan Berg (MIT)": "Классические пресеты .milk: milkdrop-preset-converter от Jordan Berg (MIT)"
+  "Classic .milk presets: milkdrop-preset-converter by Jordan Berg (MIT)": "Классические пресеты .milk: milkdrop-preset-converter от Jordan Berg (MIT)",
+  "MilkDrop window": "Окно MilkDrop",
+  "Audiowide": "Audiowide",
+  "Comic Neue": "Comic Neue",
+  "Exo 2": "Exo 2",
+  "Fredoka": "Fredoka",
+  "Orbitron": "Orbitron",
+  "Righteous": "Righteous",
+  "VT323": "VT323",
+  "Varela Round": "Varela Round",
+  "Text font": "Шрифт текста",
+  "Classic": "Классический",
+  "8-bit": "8-битный",
+  "TEXT FONT: __I18N_0__": "ШРИФТ ТЕКСТА: __I18N_0__",
+  "Text fonts: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous and Varela Round (SIL Open Font License)": "Шрифты текста: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous и Varela Round (SIL Open Font License)"
 }

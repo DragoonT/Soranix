@@ -14,6 +14,7 @@ function settingsGroups() {
   by.look.unshift(
     { label: 'Size', sub: sizeItems },
     { label: 'Skins (classic Winamp skins)', sub: skinItems },
+    { label: 'Text font', sub: textFontItems },
     { label: 'Mini mode   (Ctrl+M)', check: MINI.on, fn: () => toggleMini() },
     { label: 'Show the time left instead of the time played', check: !!S.remaining, fn: () => setTimeMode(!S.remaining) });
   by.sound.unshift({ label: 'Equalizer window   (Alt+G)', check: isShown('eqz'), fn: () => toggleEqWin() });
@@ -21,6 +22,7 @@ function settingsGroups() {
     { label: 'Lyrics theme', sub: lyrThemeItems },
     ...(YT.on && typeof chatThemeItems === 'function' ? [{ label: 'Comments theme', sub: chatThemeItems }] : []),
     { label: 'Visualizer window', check: isShown('vz'), fn: () => toggleVizWin() },
+    { label: 'MilkDrop window', check: isShown('md'), fn: () => toggleMilkdrop() },
     { label: 'Visualizer look', sub: vzLookItems },
     { label: 'New look with every song', check: VZ.auto, fn: vzToggleAuto },
     { label: "The skin's colours", check: vzSkinOn(), disabled: !SKIN.on, fn: vzToggleSkin });
@@ -47,7 +49,7 @@ function setRow(it, key, depth) {
   if (tick) row.setAttribute('aria-checked', String(!!isTicked(it)));
   if (it.sub) row.setAttribute('aria-expanded', String(open));
   row.innerHTML = (tick ? `<i class="set-led${isTicked(it) ? ' on' : ''}"></i>` : '<i class="set-gap"></i>') +
-    `<span class="set-name">${esc(name)}${note ? `<small>${esc(note)}</small>` : ''}</span>` +
+    `<span class="set-name"${it.font ? ` style="font-family:${esc(it.font)}"` : ''}>${esc(name)}${note ? `<small>${esc(note)}</small>` : ''}</span>` +
     `<span class="set-val">${esc(value)}</span><span class="set-ar">${it.sub ? (open ? '\u25BC' : '\u25B6') : ''}</span>`;
   const act = async () => {
     if (it.disabled) return;

@@ -24,6 +24,7 @@ Handy things that are easy to miss:
 - [Right-click things](#right-click-things)
 - [Add a skin: drag it onto Soranix](#add-a-skin-drag-it-onto-soranix)
 - [Where to find skins](#where-to-find-skins)
+- [Change the text font](#change-the-text-font)
 - [Use the skin's own mouse cursors](#use-the-skins-own-mouse-cursors)
 - [Make everything bigger or smaller](#make-everything-bigger-or-smaller)
 - [Volume and balance](#volume-and-balance)
@@ -103,6 +104,10 @@ Main menu > **Skins** lists the ones that come with Soranix and the ones you add
 ### Remove a skin
 
 Put it on, then main menu > **Skins** > **Remove**. Skins that come with Soranix stay.
+
+### Change the text font
+
+Main menu > **Text font**, or Settings > Look and windows > **Text font**, changes the font of the player's text (buttons stay as they are). **Classic** goes back.
 
 ### Use the skin's own mouse cursors
 

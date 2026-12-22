@@ -469,6 +469,7 @@ body.skinned #w-main.minibar .mini-body > *{pointer-events:auto}
 body.skinned #w-main.minibar .mini-marq{left:80px;top:3px;width:46px;height:8px;background:none}
 body.skinned #w-main.minibar .mini-marq span{top:1px;color:var(--sk-c-text);fill:var(--sk-c-text)}
 body.skinned #w-main.minibar .mini-marq span.pxfallback{top:0;font-size:7px;line-height:8px}
+body.skinned.txtfont #w-main.minibar .mini-marq span.pxfallback{line-height:1}
 body.skinned #w-main.minibar .mini-time{left:128px;top:3px;width:30px;height:8px;padding-top:1px;color:var(--sk-c-text);
   background:var(--sk-titlebar) -125px -32px no-repeat}   /* (a blank piece of the same display, over the skin's own colon) */
 body.skinned #w-main.minibar .mini-time *{fill:var(--sk-c-text)}
