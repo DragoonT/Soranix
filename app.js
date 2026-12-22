@@ -2644,6 +2644,7 @@ function settingsItems() {
     { g: 'look', label: 'Song covers in the library lists', check: rowArt(), fn: () => setRowArt(!rowArt()) },
     { g: 'look', label: "Frame the other windows like the playlist (skins without their own)", check: skinGenFill(), disabled: !SKIN.on, fn: () => setSkinGenFill(!skinGenFill()) },
     { g: 'look', label: "Soranix's logo on skins (off: the skin's own logo)", check: LS.get('skinBadge', false), disabled: !SKIN.on, fn: () => setSkinBadge(!LS.get('skinBadge', false)) },
+    { g: 'look', label: "The skin's mouse cursors (when the skin has its own)", check: skinCursorsOn(), disabled: !SKIN.on, fn: () => setSkinCursors(!skinCursorsOn()) },
     { g: 'lyrics', label: 'Lyrics on the MilkDrop visualizer', check: VL.on, fn: () => setVisLyrics(!VL.on) },
     ...(YT.on ? [{ g: 'lyrics', label: 'Comments on the MilkDrop visualizer', check: typeof CHAT !== 'undefined' && CHAT.mdOn, fn: () => typeof setMdComments === 'function' && setMdComments(!CHAT.mdOn) }] : []),
     { g: 'sound', label: 'Lower music while someone talks (Discord, TeamSpeak...)', disabled: !window.desktop?.setDuck, sub: () =>

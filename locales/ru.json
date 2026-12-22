@@ -2072,5 +2072,9 @@
   "Sort: File name": "Сортировка: имя файла",
   "Service": "Сервис",
   "Sort: Service": "Сортировка: сервис",
-  "The skin's colours": "Цвета скина"
+  "The skin's colours": "Цвета скина",
+  "The skin's mouse cursors (when the skin has its own)": "Курсоры мыши из скина (если они в нём есть)",
+  "CURSORS: THE USUAL ONES": "КУРСОРЫ: ОБЫЧНЫЕ",
+  "CURSORS: THE SKIN'S OWN": "КУРСОРЫ: ИЗ СКИНА",
+  "THIS SKIN HAS NO CURSORS OF ITS OWN": "В ЭТОМ СКИНЕ НЕТ СВОИХ КУРСОРОВ"
 }

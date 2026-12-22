@@ -2072,5 +2072,9 @@
   "Sort: File name": "Ordenar: nome do arquivo",
   "Service": "Serviço",
   "Sort: Service": "Ordenar: serviço",
-  "The skin's colours": "As cores da skin"
+  "The skin's colours": "As cores da skin",
+  "The skin's mouse cursors (when the skin has its own)": "Os cursores do mouse da skin (quando a skin tem os seus)",
+  "CURSORS: THE USUAL ONES": "CURSORES: OS DE SEMPRE",
+  "CURSORS: THE SKIN'S OWN": "CURSORES: OS DA SKIN",
+  "THIS SKIN HAS NO CURSORS OF ITS OWN": "ESTA SKIN NÃO TEM CURSORES PRÓPRIOS"
 }

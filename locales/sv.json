@@ -2072,5 +2072,9 @@
   "Sort: File name": "Sortera: filnamn",
   "Service": "Tjänst",
   "Sort: Service": "Sortera: tjänst",
-  "The skin's colours": "Skalets färger"
+  "The skin's colours": "Skalets färger",
+  "The skin's mouse cursors (when the skin has its own)": "Skalets muspekare (när skalet har egna)",
+  "CURSORS: THE USUAL ONES": "MUSPEKARE: DE VANLIGA",
+  "CURSORS: THE SKIN'S OWN": "MUSPEKARE: SKALETS EGNA",
+  "THIS SKIN HAS NO CURSORS OF ITS OWN": "DET HÄR SKALET HAR INGA EGNA MUSPEKARE"
 }

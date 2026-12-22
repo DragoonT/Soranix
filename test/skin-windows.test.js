@@ -8,7 +8,7 @@ const path = require('path');
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const contrast = /^function skinContrast\(a, b\) \{[\s\S]*?\n\}/m.exec(read('skin.js').replace(/\r/g, ''))[0];
 const src = read('skin-windows.js').replace(/\r/g, '');
-const K = new Function(`${contrast}\n${src}\nreturn { skinContrast, skinReadable, skinToned, skinMix, skinWinColors, skinLetters, SKIN_SVC, SKIN_WIN_CSS };`)();
+const K = new Function(`${contrast}\n${src}\nreturn { skinContrast, skinReadable, skinToned, skinMix, skinWinColors, skinLetters, skinCurFrames, SKIN_SVC, SKIN_WIN_CSS };`)();
 
 const DARK = { itemBg: '#000000', itemFg: '#00ff00', winBg: '#38375a', winText: '#ffffff', btnText: '#000000', divider: '#757497', selBg: '#0000c6', headBg: '#484878', headText: '#ffffff', plNormal: '#00ff00', plCurrent: '#ffffff', plBg: '#000000', plSel: '#0000c6', text: '#00e000' };
 const SKINS = {
@@ -44,4 +44,23 @@ test('skin windows: the styles only touch a skinned page, and every colour they 
   for (const m of css.matchAll(/([^{}]+)\{[^{}]*\}/g)) assert.match(m[1].trim(), /^body\.skinned/, m[1].trim().slice(0, 80));
   const made = new Set([...Object.keys(DARK), ...Object.keys(K.skinWinColors(...SKINS.dark)), 'scrollBg', 'scrollFg']);
   for (const m of css.matchAll(/--sk-c-([A-Za-z_]+)/g)) assert.ok(made.has(m[1]), m[1]);
+});
+
+// a small animated cursor: two frames, shown 0 1 0, the last one longer
+const CUR = [0, 0, 2, 0, 1, 0, ...Array(20).fill(7)];
+const u32 = n => [n & 255, n >> 8 & 255, n >> 16 & 255, n >> 24 & 255], word = s => [...s].map(c => c.charCodeAt(0));
+const chunk = (k, d) => [...word(k), ...u32(d.length), ...d, ...(d.length & 1 ? [0] : [])];
+test('skin cursors: an animated one gives its frames, order and speed', () => {
+  const body = [...word('ACON'), ...chunk('anih', [36, 2, 3, 0, 0, 0, 0, 6, 1].flatMap(u32)), ...chunk('rate', [6, 6, 30].flatMap(u32)), ...chunk('seq ', [0, 1, 0].flatMap(u32)),
+    ...chunk('LIST', [...word('fram'), ...chunk('icon', [...CUR, 1]), ...chunk('icon', CUR)])];
+  const c = K.skinCurFrames(new Uint8Array([...word('RIFF'), ...u32(body.length), ...body]));
+  assert.equal(c.frames.length, 2); assert.deepEqual([...c.frames[1]], CUR);
+  assert.deepEqual(c.steps, [[0, 100], [1, 100], [0, 500]]);
+});
+test('skin cursors: an ordinary one is one frame; a broken file is none', () => {
+  assert.deepEqual(K.skinCurFrames(new Uint8Array(CUR)).steps, [[0, 0]]);
+  assert.equal(K.skinCurFrames(new Uint8Array(40).fill(9)), null);
+  assert.equal(K.skinCurFrames(undefined), null);
+  assert.equal(K.skinCurFrames(new Uint8Array([...word('RIFF'), ...u32(900), ...word('ACON'), ...chunk('LIST', word('fram'))])), null, 'no frames in it');
+  assert.equal(K.skinCurFrames(new Uint8Array([...word('RIFF'), ...u32(9e8), ...word('ACONLIST'), ...u32(9e8), 0, 0, 0, 0]))  , null, 'sizes past its end');
 });

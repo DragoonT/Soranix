@@ -193,6 +193,89 @@ function vzSkinTint(c, W, H) {
   c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.shadowBlur = 0; c.globalCompositeOperation = 'color'; c.fillStyle = vzSkinGrad.g; c.fillRect(0, 0, W, H); c.restore();
 }
 
+/* ---- the skin's mouse cursors (.cur files in the .wsz; Settings > The skin's mouse cursors, off by default).
+   Winamp has one for each part of its player, equalizer and playlist; the other windows take the playlist's.
+   A part the skin has none for keeps the usual cursor, and so do boxes to type in and the edges to resize. */
+const skinCursorsOn = () => LS.get('skinCursors', false);
+/* an animated cursor (many skins' .cur files are really Windows .ani): { frames: [bytes of a .cur], steps: [[frame, ms], ...] };
+   an ordinary one: a single frame. null: not a cursor */
+function skinCurFrames(b) {
+  if (!b || b.length < 22) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength), id = p => String.fromCharCode(b[p], b[p + 1], b[p + 2], b[p + 3]);
+  if (id(0) !== 'RIFF') return v.getUint16(0, true) === 0 && [1, 2].includes(v.getUint16(2, true)) && v.getUint16(4, true) ? { frames: [b], steps: [[0, 0]] } : null;
+  if (id(8) !== 'ACON') return null;
+  const frames = []; let count = 0, jif = 6, rate = null, seq = null;
+  const list = (p, end) => {
+    while (p + 8 <= end) {
+      const k = id(p), size = v.getUint32(p + 4, true), at = p + 8, stop = Math.min(at + size, end), nums = () => Array.from({ length: Math.floor((stop - at) / 4) }, (_, i) => v.getUint32(at + i * 4, true));
+      if (k === 'LIST') list(at + 4, stop);
+      else if (k === 'anih' && size >= 32 && at + 32 <= end) { count = v.getUint32(at + 8, true); jif = v.getUint32(at + 28, true) || 6; }
+      else if (k === 'rate') rate = nums();
+      else if (k === 'seq ') seq = nums();
+      else if (k === 'icon') frames.push(b.slice(at, stop));
+      p = at + size + (size & 1);
+    }
+  };
+  list(12, b.length);
+  if (!frames.length) return null;
+  const steps = Array.from({ length: Math.min(200, seq?.length || count || frames.length) }, (_, i) => [seq ? seq[i] : i, Math.max(50, Math.round((rate?.[i] || jif) * 1000 / 60))]).filter(([f]) => f < frames.length);
+  return { frames, steps: steps.length ? steps : [[0, 0]] };
+}
+/* which cursor goes where: [the skin's files, first one it has; the parts]. Later ones come over earlier ones */
+const SKIN_CURSORS = (() => {
+  const any = s => `${s},${s} *`, others = ':is(.win:not(#w-main,#w-eqz,#w-pl),.menu)', sh = '#w-main:is(.shaded,.minibar)';
+  const t = w => `${w} .title`, btn = (w, a) => `${w} .tbtn[data-act=${a}]`;
+  return [
+    [['normal'], any('#w-main')], [['eqnormal', 'normal'], any('#w-eqz')], [['pnormal', 'normal'], any('#w-pl')], [['pnormal', 'normal'], any(others)],
+    [['titlebar'], any(t('#w-main'))], [['eqtitle', 'titlebar'], any(t('#w-eqz'))], [['ptbar', 'titlebar'], `${any(t('#w-pl'))},${any(t(others))}`],
+    [['wsnormal'], `${any(sh)},${any(t(sh))}`],
+    [['mainmenu'], btn('#w-main', 'menu')], [['min'], btn('#w-main', 'minimize')], [['winbut'], `${btn('#w-main', 'shade')},${btn('#w-main', 'mini')}`], [['close'], btn('#w-main', 'close')],
+    [['wsmin'], btn(sh, 'minimize')], [['wswinbut'], `${btn(sh, 'shade')},${btn(sh, 'mini')}`], [['wsclose'], btn(sh, 'close')],
+    [['eqclose', 'close'], btn('#w-eqz', 'close')], [['pwinbut', 'winbut'], btn('#w-pl', 'shade')], [['pclose', 'close'], `${btn('#w-pl', 'close')},${btn(others, 'close')},.dlg .tbtn[data-x]`],
+    [['posbar'], any('#w-main .posbar')], [['wsposbar'], any('#w-main .mini-seek')], [['volbal', 'volbar'], `${any('#w-main #vol')},${any('#w-main #bal')}`], [['songname'], any('#w-main .marquee')],
+    [['eqslid'], any('#w-eqz .vs')], [['psize', 'pwsize'], '.win .plgrip,.win .rz-rb'],
+  ];
+})();
+const SKIN_CUR = { on: [], urls: [], el: null, timer: 0 };
+function skinCursorStop() {
+  clearTimeout(SKIN_CUR.timer); SKIN_CUR.timer = 0;
+  if (SKIN_CUR.el) { SKIN_CUR.el.style.removeProperty('cursor'); SKIN_CUR.el = null; }
+}
+// an animated cursor moves only while the mouse is over its part
+function skinCursorOver(e) {
+  const el = e.target; if (el === SKIN_CUR.el) return;
+  skinCursorStop();
+  if (!el?.closest || e.type === 'mouseout') return;
+  const now = getComputedStyle(el).cursor, c = SKIN_CUR.on.find(c => c.steps.length > 1 && now.includes(c.urls[c.steps[0][0]])); if (!c) return;
+  let i = 0; SKIN_CUR.el = el;
+  const next = () => { el.style.setProperty('cursor', `url(${c.urls[c.steps[i][0]]}),default`, 'important'); const ms = c.steps[i][1]; i = (i + 1) % c.steps.length; SKIN_CUR.timer = setTimeout(next, ms); };
+  next();
+}
+function skinCursors() {
+  skinCursorStop(); document.removeEventListener('mouseover', skinCursorOver); document.removeEventListener('mouseout', skinCursorOver);
+  $('#skin-cur')?.remove(); SKIN_CUR.urls.forEach(u => URL.revokeObjectURL(u)); SKIN_CUR.urls = []; SKIN_CUR.on = [];
+  if (!SKIN.on || !skinCursorsOn()) return;
+  const made = {}, get = k => {
+    if (k in made) return made[k];
+    const f = skinCurFrames(SKIN.curs?.[k]); if (!f) return (made[k] = null);
+    const urls = f.frames.map(b => URL.createObjectURL(new Blob([b], { type: 'image/x-icon' }))); SKIN_CUR.urls.push(...urls);
+    SKIN_CUR.on.push(made[k] = { urls, steps: f.steps }); return made[k];
+  };
+  const keep = ':not(input,textarea,select,.libsplit,.colrz,.rz-r,.rz-b,:disabled,.lyr-syncing *)';
+  const css = SKIN_CURSORS.map(([names, where]) => {
+    const c = names.map(get).find(Boolean); if (!c) return '';
+    // (as strong as two ids, so the order here decides, not the page's own rules)
+    return `body.skinned:not(#_a):not(#_b) :is(:where(${where}))${keep}{cursor:url(${c.urls[c.steps[0][0]]}),default}`;
+  }).filter(Boolean);
+  if (!css.length) return;
+  const st = document.createElement('style'); st.id = 'skin-cur'; st.textContent = css.join('\n'); document.head.appendChild(st);
+  if (SKIN_CUR.on.some(c => c.steps.length > 1)) { document.addEventListener('mouseover', skinCursorOver); document.addEventListener('mouseout', skinCursorOver); }
+}
+function setSkinCursors(on) {
+  LS.set('skinCursors', on); skinCursors();
+  showMsg(!on ? 'CURSORS: THE USUAL ONES' : SKIN.on && !SKIN_CUR.on.length ? 'THIS SKIN HAS NO CURSORS OF ITS OWN' : "CURSORS: THE SKIN'S OWN", 2500);
+}
+
 /* ---- the styles. S: "body.skinned" said three times, so these come before the page's own and the service's colours */
 const SKIN_WIN_CSS = (() => {
   const S = 'body.skinned.skinned.skinned', W = `${S} :is(.win.lib,.win.dlg)`, C = `${S} .classic:is(#w-eq,#w-qu,#w-vz)`;

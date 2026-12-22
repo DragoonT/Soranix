@@ -219,7 +219,9 @@ async function skinApply(name) {
     } : fromPl ? fromPl.cut : {}),
     ...win.cut,
   };
-  Object.assign(SKIN, { on: true, name, img, url, cut, colors: col, vis: skinVisColors(skinText(files['viscolor.txt'])) });
+  // (its mouse cursors, by name)
+  const curs = Object.fromEntries(Object.entries(files).filter(([n]) => /\.(cur|ani)$/.test(n)).map(([n, b]) => [n.replace(/\.\w+$/, ''), b]));
+  Object.assign(SKIN, { on: true, name, img, url, cut, curs, colors: col, vis: skinVisColors(skinText(files['viscolor.txt'])) });
   const r = document.documentElement.style;
   for (const [k, u] of Object.entries(url)) r.setProperty('--sk-' + k, `url(${u})`);
   for (const [k, u] of Object.entries(cut)) if (u) r.setProperty('--sc-' + k, `url(${u})`);
@@ -233,7 +235,7 @@ async function skinApply(name) {
   document.body.classList.toggle('sk-pl', !!p && !!cut.plTL);
   document.body.classList.toggle('sk-eq', !!eq);
   document.body.classList.toggle('sk-ownlogo', !LS.get('skinBadge', false));
-  skinTitles(); skinRefresh();
+  skinTitles(); skinCursors(); skinRefresh();
   LS.set('skin', name);
   // the lyrics take the skin's colours too (unless another lyrics theme was picked)
   if (typeof setLyricsTheme === 'function') { const t = LS.get('lyrTheme', 'green'); setLyricsTheme(t === 'green' ? 'skin' : t, true); }
@@ -259,8 +261,8 @@ function skinOff(keepName) {
   for (const k of [...r]) if (k.startsWith('--sk-') || k.startsWith('--sc-')) r.removeProperty(k);
   $('#skin-css')?.remove();
   document.body.classList.remove('skinned', 'sk-gen', 'sk-genfill', 'sk-pl', 'sk-eq', 'sk-ownlogo');
-  Object.assign(SKIN, { on: false, name: '', img: {}, url: {}, cut: {}, colors: {}, vis: [] });
-  skinTitles();
+  Object.assign(SKIN, { on: false, name: '', img: {}, url: {}, cut: {}, curs: {}, colors: {}, vis: [] });
+  skinTitles(); skinCursors();
   if (typeof setLyricsTheme === 'function' && LS.get('lyrTheme', 'green') === 'skin') setLyricsTheme('skin', true);   // (shows Default)
   if (typeof setChatTheme === 'function' && (LS.get('chatTheme') || LS.get('lyrTheme', 'green')) === 'skin') setChatTheme('skin', true);
   if (!keepName) { LS.set('skin', ''); skinRefresh(); }

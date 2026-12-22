@@ -2028,5 +2028,9 @@
   "Sort: File name": "Isih: nama fail",
   "Service": "Perkhidmatan",
   "Sort: Service": "Isih: perkhidmatan",
-  "The skin's colours": "Warna kulit"
+  "The skin's colours": "Warna kulit",
+  "The skin's mouse cursors (when the skin has its own)": "Kursor tetikus kulit (jika kulit mempunyainya sendiri)",
+  "CURSORS: THE USUAL ONES": "KURSOR: YANG BIASA",
+  "CURSORS: THE SKIN'S OWN": "KURSOR: MILIK KULIT",
+  "THIS SKIN HAS NO CURSORS OF ITS OWN": "KULIT INI TIADA KURSOR SENDIRI"
 }
