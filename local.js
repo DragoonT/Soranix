@@ -558,7 +558,7 @@ window.desktop?.onFiles?.(async f => {
   // another service, or none chosen yet: the Local player starts with them
   if (!locOn() || !FILES_IN.asked) {
     LS.set('filesResume', { paths: f.paths, at: Date.now() });
-    if (!FILES_IN.asked || !S.player) { LS.set('serviceNow', 'lf'); return location.reload(); }
+    if (!FILES_IN.asked || !S.player) { LS.set('serviceNow', 'lf'); return restartPlayer(); }
     showMsg('PLAYING YOUR FILES - SWITCHING TO LOCAL PLAYER...', 3000);
     return switchService('lf');
   }

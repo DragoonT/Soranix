@@ -1012,7 +1012,7 @@ async function mixSavePlaylistWindow() {
 function setupMyLists() {
   $('#pl-my').onclick = () => toggleMyLists();
   // it was open: open it again (after switching between Spotify and YouTube Music, or a restart)
-  if (LS.get('shown', {}).mx) { winEl('mx').classList.add('hidden'); setTimeout(() => toggleMyLists(true), 0); }
+  if (LS.get('shown', {}).mx) { winEl('mx').classList.add('hidden'); openAgain(sleep(0).then(() => { toggleMyLists(true); })); }
   $('#mx-new').onclick = async () => { const l = await mixNew(); if (l) { MXV.sel = l.id; MXV.song = -1; renderMyLists(); } };
   $('#mx-save').onclick = mixSavePlaylistWindow;
   $('#mx-play').onclick = () => mixToPlaylist(mixById(MXV.sel), true);
@@ -1930,6 +1930,7 @@ function showWin(k, on) {
   $('#tog-eq')?.classList.toggle('on', isShown('eq')); $('#tog-pl').classList.toggle('on', isShown('pl')); $('#tog-eqz').classList.toggle('on', isShown('eqz')); $('#np-chat')?.classList.toggle('on', isShown('chat'));
   if (on) focusWin(winEl(k));
   reportPlayer();
+  requestAnimationFrame(reportShape);   // (with its first picture, not at the next check: it blinked)
 }
 function focusWin(el) {
   if (MINI.on && el.dataset.win !== 'main') toggleMini(false); // another window was opened: full player again
@@ -2774,10 +2775,34 @@ function setupKeys() {
 /* The windows stay invisible until they're in their places and in the right colours. Until then
    Chromium keeps showing the previous picture, so restarting the player (switching between
    Spotify and YouTube Music) doesn't flash windows at their default spots for a moment. */
-function reveal() {
-  const show = () => document.documentElement.classList.add('ready');
-  // a skin is being put on: wait for it (at most 2.5 s), so its windows don't flash unskinned
-  if (SKIN.ready) Promise.race([SKIN.ready, sleep(2500)]).then(show); else show();
+const OPENING = [];   // the equalizer, queue, lyrics... that were open: they open again a moment later
+function openAgain(p) { OPENING.push(p.catch(() => {})); }
+function reveal(asking) {
+  const show = () => {
+    if (document.documentElement.classList.contains('ready')) return;   // (once: the timer below comes too)
+    // which window lies over which, as before the restart (opening them again shuffled them)
+    const was = asking ? null : LS.get('stack');
+    if (Array.isArray(was)) {
+      LS.set('stack', null);
+      const els = was.filter(k => WINS.includes(k)).map(winEl).filter(Boolean);
+      els.forEach(w => { w.style.zIndex = ++zTop; });
+      if (els.length) $$('.win').forEach(x => x.classList.toggle('active', x === els.at(-1)));
+    }
+    document.documentElement.classList.add('ready');
+    // drawn: the picture that stood in for the windows can go (restartPlayer)
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => { reportShape(); window.desktop?.pictureDone?.(); }, 60)));
+  };
+  // a skin is being put on, windows are being opened: wait for them (at most 2.5 s), so they all
+  // come up together and dressed. (asking: a question first, so nothing that waits for its answer)
+  Promise.race([Promise.all([SKIN.ready, ...(asking ? [] : OPENING)]), sleep(2500)]).then(show);
+}
+/* Switching service starts the page again. Meanwhile a still picture of all the windows stands in
+   for them (main.js), or every window would blink. */
+async function restartPlayer() {
+  closeMenus();
+  LS.set('stack', WINS.filter(k => isShown(k)).sort((a, b) => (+winEl(a).style.zIndex || 0) - (+winEl(b).style.zIndex || 0)));
+  try { await Promise.race([window.desktop?.holdPicture?.(), sleep(1200)]); } catch {}
+  location.reload();
 }
 setTimeout(reveal, 3000);   // whatever happens, never stay invisible
 async function boot() {
@@ -3766,7 +3791,7 @@ function renderNowInfo() {
 function setupNowPlaying() {
   // it was open: open it again (after switching between Spotify and YouTube Music, or a restart),
   // once the monitors are known, like the queue, visualizer and EQ
-  if (LS.get('shown', {}).lyr) { winEl('lyr').classList.add('hidden'); Promise.race([S.displaysReady, sleep(1500)]).then(() => toggleLyrics(true)); }
+  if (LS.get('shown', {}).lyr) { winEl('lyr').classList.add('hidden'); openAgain(Promise.race([S.displaysReady, sleep(1500)]).then(() => { toggleLyrics(true); })); }
   $('#np-cover').onclick = () => npToggle('cover');
   $('#np-lyr').onclick = () => npToggle('lyrics');
   $('#np-video').onclick = () => npToggle('video');
@@ -4341,7 +4366,7 @@ function setupArtistWindow() {
   // (once it's known which service plays: a YouTube Music / SoundCloud artist is shown by name)
   if (LS.get('shown', {}).art) {
     winEl('art').classList.add('hidden');
-    S.svcChosen.then(() => { if (YT.on) { const w = LS.get('artLastWeb'); if (w?.name) openWebArtist(w); } else if (LS.get('artLast')) openArtistInfo(LS.get('artLast')); });
+    openAgain(S.svcChosen.then(() => { if (YT.on) { const w = LS.get('artLastWeb'); if (w?.name) openWebArtist(w); } else if (LS.get('artLast')) openArtistInfo(LS.get('artLast')); }));
   }
   $('#np-artist').addEventListener('click', e => { const a = e.target.closest('.art-name-link'); if (!a) return; YT.on ? openWebArtist({ name: a.dataset.name }) : openArtistInfo(a.dataset.id); });
 }
@@ -5758,7 +5783,7 @@ function setupMilkdrop() {
   }, true);
   // it was open: open it again (after switching between Spotify and YouTube Music, or a restart),
   // once the monitors are known, like the queue, visualizer and EQ
-  if (LS.get('shown', {}).md) { winEl('md').classList.add('hidden'); Promise.race([S.displaysReady, sleep(1500)]).then(() => toggleMilkdrop(true)); }
+  if (LS.get('shown', {}).md) { winEl('md').classList.add('hidden'); openAgain(Promise.race([S.displaysReady, sleep(1500)]).then(() => { toggleMilkdrop(true); })); }
   $('#md-prev').onclick = () => mdPreset(MD.idx - 1);
   $('#md-next').onclick = () => mdPreset(MD.idx + 1);
   $('#md-rand').onclick = () => mdPreset(Math.floor(Math.random() * MD.names.length));
@@ -6011,7 +6036,7 @@ function setupQueueWin() {
   };
   renderQueue();
   // was open last time: opened again once the monitors are known (where it was, on its own monitor)
-  if (LS.get('shown', {}).qu) { winEl('qu').classList.add('hidden'); Promise.race([S.displaysReady, sleep(1500)]).then(() => toggleQueueWin(true)); }
+  if (LS.get('shown', {}).qu) { winEl('qu').classList.add('hidden'); openAgain(Promise.race([S.displaysReady, sleep(1500)]).then(() => { toggleQueueWin(true); })); }
 }
 
 /* ------------------------------------------------------------------ Visualizer window
@@ -6350,7 +6375,7 @@ function setupVisualizer() {
     { label: 'Close', fn: () => toggleVizWin(false) },
   ], { cols: true }));
   // was open last time: opened again once the monitors are known
-  if (LS.get('shown', {}).vz) { winEl('vz').classList.add('hidden'); Promise.race([S.displaysReady, sleep(1500)]).then(() => toggleVizWin(true)); }
+  if (LS.get('shown', {}).vz) { winEl('vz').classList.add('hidden'); openAgain(Promise.race([S.displaysReady, sleep(1500)]).then(() => { toggleVizWin(true); })); }
 }
 
 /* ------------------------------------------------------------------ equalizer
@@ -6493,7 +6518,7 @@ function setupEq() {
   // the player gets the settings as soon as it starts (it keeps them for every song)
   if (EQS.on) window.desktop?.setEq?.(EQS);
   addEventListener('keydown', e => { if (e.altKey && e.code === 'KeyG' && !e.target.closest('input,textarea')) { e.preventDefault(); toggleEqWin(); } });
-  if (LS.get('shown', {}).eqz) { winEl('eqz').classList.add('hidden'); Promise.race([S.displaysReady, sleep(1500)]).then(() => toggleEqWin(true)); }
+  if (LS.get('shown', {}).eqz) { winEl('eqz').classList.add('hidden'); openAgain(Promise.race([S.displaysReady, sleep(1500)]).then(() => { toggleEqWin(true); })); }
 }
 
 /* ------------------------------------------------------------------ Discord activity

@@ -185,7 +185,7 @@ function svcDialog(title, body) {
   // no "Connect your Spotify account" behind the question: it shows only once Spotify is picked
   // (and only if Spotify isn't connected yet)
   $('#login').style.display = 'none';
-  reveal();   // the question needs the windows visible
+  reveal(true);   // the question needs the windows visible
   const back = document.createElement('div');
   back.className = 'dlg-back';
   const d = (isShown('main') && displayOf(winEl('main'))) || primaryDisplay();
@@ -301,8 +301,8 @@ async function switchService(s) {
     // start the service's window now: it loads while the player restarts (it lives on in the
     // background process, so the restarted player finds it already loading)
     webCall(s, 'hello').catch(() => {});
-    setTimeout(() => location.reload(), 30);
-  } else location.reload();
+  }
+  restartPlayer();
 }
 // every service, with a tick if it shows in the logo's switch and in "Choose your music"; the menu
 // stays open, so several can be changed at once

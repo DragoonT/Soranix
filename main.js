@@ -5,7 +5,7 @@
 // through to the desktop and other apps, so the player windows float freely like a
 // classic desktop player. The page is served from http://127.0.0.1:8888/ (the Redirect
 // URI registered with Spotify) by a tiny built-in server, so no Python is needed.
-const { app, BrowserWindow, components, screen, ipcMain, shell, Menu, session, webFrameMain, Notification, Tray, dialog, clipboard, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, components, screen, ipcMain, shell, Menu, session, webFrameMain, Notification, Tray, dialog, clipboard, safeStorage } = require('electron');
 const { PLAYABLE_EXT, UNSUPPORTED_EXT, MIME_BY_EXT, readTags } = require('./local-tags');
 const { scanInBackground, stamp } = require('./local-scan');
 const http = require('http');
@@ -951,8 +951,47 @@ app.whenReady().then(async () => {
     applyHover();
     if (!win.webContents.isCrashed()) win.webContents.send('fullscreen-exit');
   };
+  /* Switching service starts the page again, and for a moment there is nothing to draw: every window
+     but the player (host's picture is under it) blinked. So a still picture of the whole layer lies
+     over the page, in the same window, until the new page says its windows are up. */
+  let picture = null, pictureTimer = 0, laterShape = null;
+  const pictureOff = () => {
+    clearTimeout(pictureTimer);
+    const v = picture, shape = laterShape; picture = laterShape = null;
+    if (!v || !win || win.isDestroyed()) return;
+    if (shape) takeShape(...shape);
+    try { win.contentView.removeChildView(v); v.webContents.close(); } catch {}
+  };
+  ipcMain.handle('hold-picture', async e => {
+    if (!win || win.isDestroyed() || e.sender !== win.webContents || !layerVisible()) return false;
+    pictureOff();
+    const v = picture = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    pictureTimer = setTimeout(pictureOff, 8000);   // (whatever happens, it never stays)
+    try {
+      v.setBackgroundColor('#00000000');
+      const [width, height] = win.getContentSize();
+      const [shot] = await Promise.all([win.webContents.capturePage(), v.webContents.loadURL('about:blank')]);
+      if (picture !== v || win.isDestroyed()) return false;
+      if (shot.isEmpty()) { pictureOff(); return false; }
+      v.setBounds({ x: 0, y: 0, width, height });
+      win.contentView.addChildView(v);
+      await v.webContents.executeJavaScript(`(async () => {
+        document.documentElement.style.cssText = document.body.style.cssText = 'margin:0;overflow:hidden;background:transparent';
+        const i = new Image(); i.src = ${JSON.stringify(shot.toDataURL())}; await i.decode();
+        i.style.cssText = 'display:block;width:100vw;height:100vh'; document.body.append(i);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      })()`);
+      return true;
+    } catch { if (picture === v) pictureOff(); return false; }
+  });
+  ipcMain.on('picture-done', e => { if (win && !win.isDestroyed() && e.sender === win.webContents) pictureOff(); });
+  win.webContents.on('render-process-gone', pictureOff);
   ipcMain.on('layer-shape', (e, rects, fullscreen) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !Array.isArray(rects)) return;
+    if (picture) { laterShape = [rects, fullscreen]; return; }   // (the picture needs the old one)
+    takeShape(rects, fullscreen);
+  });
+  const takeShape = (rects, fullscreen) => {
     if (fullscreen && !layerVisible()) {
       win.webContents.send('fullscreen-exit');
       return;
@@ -963,7 +1002,7 @@ app.whenReady().then(async () => {
       polledOver = layerVisible() && cursorOverShape(screen.getCursorScreenPoint());
       applyHover();
     }
-  });
+  };
   host.on('minimize', leaveFullscreen);
   win.on('minimize', leaveFullscreen);
   win.on('hide', leaveFullscreen);

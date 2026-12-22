@@ -779,14 +779,14 @@ function setSpotifyFreeMode(on) {
     LS.del('token');
     try { S.player?.disconnect(); } catch {}
     showMsg('SWITCHING TO SPOTIFY FREE...', 2000);
-    setTimeout(() => location.reload(), 300);
+    setTimeout(restartPlayer, 300);
   } else {
     if (LS.get('tokenPremium') && !LS.get('token')) LS.set('token', LS.get('tokenPremium'));
     LS.del('tokenPremium');
     try { spfPlayer.disconnect(); } catch {}
     window.desktop?.ytm?.('stop');
     showMsg('SWITCHING TO SPOTIFY PREMIUM (CLIENT ID)...', 2000);
-    setTimeout(() => location.reload(), 300);
+    setTimeout(restartPlayer, 300);
   }
 }
 

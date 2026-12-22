@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld('desktop', {
   minimize: () => ipcRenderer.send('app-cmd', 'minimize'),
   quit: () => ipcRenderer.send('app-cmd', 'quit'),
   close: () => ipcRenderer.send('app-cmd', 'close'),   // the player's X: to the tray, or quit
+  // switching service: a still picture of the windows until the page is back (main.js)
+  holdPicture: () => ipcRenderer.invoke('hold-picture'),
+  pictureDone: () => ipcRenderer.send('picture-done'),
   // Monitors' work areas and full bounds in page coordinates.
   getDisplays: () => ipcRenderer.invoke('get-displays'),
   onDisplays: cb => ipcRenderer.on('displays', (_e, d) => cb(d)),
