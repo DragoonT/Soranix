@@ -314,7 +314,6 @@ function skinEqCurve(c, W, H, pts) {
 /* ---- main menu > Skins, and dropping a .wsz on Soranix */
 let SKIN_LIST = [], SKIN_BUILTIN = [];
 // the skin Soranix wears until you pick another (one of the skins that come with it)
-const SKIN_DEFAULT = 'Classic.wsz';
 async function skinItems() {
   try { SKIN_LIST = await window.desktop.skins('list'); } catch { SKIN_LIST = []; }
   try { SKIN_BUILTIN = await window.desktop.skins('builtin'); } catch { SKIN_BUILTIN = []; }
@@ -361,9 +360,8 @@ function skinStart() {
   }, true);
   // (the windows stay hidden until it's on: no flash of Soranix's own look on start or when
   // switching service, which restarts the page)
-  // Soranix wears the Classic skin by default (once for everyone; "Soranix (no skin)" in
-  // Skins still takes it off, and that choice stays)
-  if (!LS.get('skinDefV1')) { LS.set('skinDefV1', true); if (!LS.get('skin', '')) LS.set('skin', SKIN_DEFAULT); }
+  // A new installation starts with Soranix's own look, "Soranix (no skin)": its buttons have their names on
+  // them, easier to learn than Winamp's. (Up to 1.0.349 it was the Classic skin; who wears a skin keeps it.)
   const n = LS.get('skin', ''); if (n) SKIN.ready = skinApply(n).catch(e => { console.warn('skin:', e); window.__skinErr = String(e?.stack || e); skinOff(); });
 }
 

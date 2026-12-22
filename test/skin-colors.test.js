@@ -64,3 +64,17 @@ test('skin: no gen.bmp: under the title, the stretch that continues the corner\'
   for (let y = 14; y < 20; y++) marks['127,' + y] = teal;
   assert.equal(skinGenPlan(pledit(marks)).titleUnder, false, 'the tile when it continues the corner as well');
 });
+
+test('skins: a new installation starts with no skin, and a skin already worn stays on', () => {
+  const src = take2(/^function skinStart\(\) \{[\s\S]*?\n\}/m);
+  const start = kept => {
+    const worn = [], LS = { get: (k, d) => (k in kept ? kept[k] : d), set: (k, v) => { kept[k] = v; } };
+    new Function('window', 'addEventListener', 'LS', 'SKIN', 'skinApply', 'skinOff', src + '\nskinStart();')(
+      { desktop: { skins() {} } }, () => {}, LS, {}, async n => { worn.push(n); }, () => {});
+    return worn;
+  };
+  assert.deepEqual(start({}), [], 'new installation');
+  assert.deepEqual(start({ skinDefV1: true, skin: 'Classic.wsz' }), ['Classic.wsz'], 'an update keeps the skin');
+  assert.deepEqual(start({ skinDefV1: true, skin: '' }), [], 'taken off stays off');
+});
+function take2(re) { return re.exec(require('fs').readFileSync(require('path').join(__dirname, '..', 'skin.js'), 'utf8').replace(/\r\n/g, '\n'))[0]; }
