@@ -1094,7 +1094,10 @@ app.whenReady().then(async () => {
   let osd = null, osdTimer = 0;
   ipcMain.on('song-popup', (_e, s) => {
     if (!s?.title || !host || host.isDestroyed() || visualizerFullscreen) return;
-    const wa = screen.getDisplayMatching(host.getBounds()).workArea, W = 340, H = 76;
+    const wa = screen.getDisplayMatching(host.getBounds()).workArea, W = 340;
+    // (a skin's frame: one PNG drawn by the page, nothing else gets through)
+    const fr = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(s.frame?.src || '') && s.frame.src.length < 5e5 ? s.frame : null;
+    const num = (v, a, b) => Math.max(a, Math.min(b, Math.round(+v || 0))), H = fr ? num(fr.h, 60, 200) : 76, pad = fr ? [0, 1, 2, 3].map(i => num(fr.pad?.[i], 0, 60)) : null;
     if (!osd || osd.isDestroyed()) {
       osd = new BrowserWindow({
         width: W, height: H, frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
@@ -1108,13 +1111,14 @@ app.whenReady().then(async () => {
     }
     osd.setBounds({ x: wa.x + wa.width - W - 16, y: wa.y + wa.height - H - 16, width: W, height: H });
     const e = t => String(t || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-    const col = c => /^#[0-9a-f]{3,8}$/i.test(c || '') ? c : '';
+    const col = c => /^(#[0-9a-f]{3,8}|rgb\(\d{1,3},\d{1,3},\d{1,3}\))$/i.test(c || '') ? c : '';
     const bg = col(s.bg) || '#000000', fg = col(s.fg) || '#00e000', hi = col(s.hi) || '#ffffff';
     const img = /^(https:\/\/|http:\/\/127\.0\.0\.1:8888\/)/.test(s.img || '') ? `<i style="background-image:url('${e(String(s.img).replace(/["'()\\\s]/g, c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')))}')"></i>` : '';   // (a cover that can't load: just nothing)
     osd.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<!DOCTYPE html><html><head>' +
-      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http://127.0.0.1:8888; style-src 'unsafe-inline'">` +
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http://127.0.0.1:8888${fr ? ' data:' : ''}; style-src 'unsafe-inline'">` +
       `<style>html,body{margin:0;height:100%;background:transparent;overflow:hidden;font:12px Tahoma,Arial,sans-serif}` +
       `.b{box-sizing:border-box;height:100%;display:flex;align-items:center;gap:10px;padding:8px;background:${bg};border:1px solid ${fg};color:${fg}}` +
+      (fr ? `.b{border:none;gap:8px;padding:${pad.map(p => p + 2 + 'px').join(' ')};background:url(${fr.src}) 0 0 no-repeat}` : '') +
       `i{width:58px;height:58px;background:center/cover no-repeat;flex:none}div{min-width:0}b,span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}` +
       `b{color:${hi};font-size:13px;margin-bottom:4px}</style></head><body><div class="b">${img}<div><b>${e(s.title)}</b><span>${e(s.artist)}</span></div></div></body></html>`));
     osd.showInactive();

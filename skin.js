@@ -8,40 +8,103 @@
    Loaded before app.js; started from boot (skinStart). */
 const SKIN = { on: false, name: '', img: {}, url: {}, cut: {}, colors: {}, vis: [], ready: null };
 
-/* ---- reading a .wsz: ZIP (stored or deflated), names without folders, any case */
-async function unzipSkin(buf) {
-  const v = new DataView(buf), u8 = new Uint8Array(buf), files = {};
-  let e = buf.byteLength - 22;
-  while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
-  if (e < 0) throw new Error('not a ZIP file');
-  let p = v.getUint32(e + 16, true);
-  const n = v.getUint16(e + 10, true);
-  for (let i = 0; i < n; i++) {
-    if (v.getUint32(p, true) !== 0x02014b50) break;
-    const method = v.getUint16(p + 10, true), size = v.getUint32(p + 20, true), nameLen = v.getUint16(p + 28, true);
-    const extra = v.getUint16(p + 30, true), comment = v.getUint16(p + 32, true), local = v.getUint32(p + 42, true);
-    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nameLen));
-    p += 46 + nameLen + extra + comment;
-    if (name.endsWith('/')) continue;
-    const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
-    const raw = u8.subarray(start, start + size);
-    let data;
-    if (method === 0) data = raw.slice();
-    else if (method === 8) data = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
-    else continue;
-    files[name.split('/').pop().toLowerCase()] = data;
+/* ---- reading a .wsz: a ZIP (stored or deflated), names in any case. Skins were made with 25 years of different programs, so the
+   reader is forgiving: a damaged or cut-off file loses only what is damaged, a ZIP without its list at the end is read from the
+   front, a skin may sit in a folder (or several in one file: the most complete one is worn) and Mac's hidden doubles are left out */
+const SKIN_PICS = ['main', 'titlebar', 'cbuttons', 'shufrep', 'posbar', 'volume', 'balance', 'monoster', 'playpaus', 'numbers', 'nums_ex', 'text', 'eqmain', 'eq_ex', 'pledit', 'gen', 'genex'];
+const skinBytes = async (blob, a, b) => new Uint8Array(await blob.slice(a, Math.min(b, blob.size)).arrayBuffer());
+// what is in a ZIP: [{ name, at (its place), size, method, locked }]. Only the list is read, so a file of a gigabyte is no problem
+async function zipList(blob) {
+  const out = [], text = d => new TextDecoder().decode(d).replace(/\\/g, '/');
+  const from = Math.max(0, blob.size - 65557), tail = await skinBytes(blob, from, blob.size), t = new DataView(tail.buffer);
+  let e = tail.length - 22; while (e >= 0 && t.getUint32(e, true) !== 0x06054b50) e--;
+  if (e >= 0) {
+    const size = t.getUint32(e + 12, true), said = t.getUint32(e + 16, true), real = from + e - size;   // (something in front of the ZIP moves everything)
+    for (const start of new Set([said, real])) {
+      if (start < 0 || start >= blob.size) continue;
+      const d = await skinBytes(blob, start, from + e), v = new DataView(d.buffer), shift = start === said ? 0 : real - said;
+      for (let p = 0; p + 46 <= d.length && v.getUint32(p, true) === 0x02014b50;) {
+        const len = v.getUint16(p + 28, true);
+        out.push({ name: text(d.subarray(p + 46, p + 46 + len)), at: v.getUint32(p + 42, true) + shift, size: v.getUint32(p + 20, true), method: v.getUint16(p + 10, true), locked: !!(v.getUint16(p + 8, true) & 1) });
+        p += 46 + len + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+      }
+      if (out.length) return out;
+    }
   }
+  if (blob.size > 6e7) return out;
+  // no list, or a broken one: file after file from the front
+  const d = await skinBytes(blob, 0, blob.size), v = new DataView(d.buffer), sig = p => p + 4 <= d.length && d[p] === 0x50 && d[p + 1] === 0x4b && [0x04034b50, 0x02014b50, 0x08074b50, 0x06054b50].includes(v.getUint32(p, true));
+  for (let p = 0; p + 30 <= d.length; p++) {
+    if (d[p] !== 0x50 || v.getUint32(p, true) !== 0x04034b50) continue;
+    const len = v.getUint16(p + 26, true), start = p + 30 + len + v.getUint16(p + 28, true), flags = v.getUint16(p + 6, true); let size = v.getUint32(p + 18, true);
+    if (!size || start + size > d.length) { let q = start; while (q < d.length && !sig(q)) q++; size = Math.max(0, q - start); }
+    out.push({ name: text(d.subarray(p + 30, p + 30 + len)), at: p, size, method: v.getUint16(p + 8, true), locked: !!(flags & 1) });
+    p = Math.max(p, start + size - 1);
+  }
+  return out;
+}
+// one file out of it. A damaged one gives what could be read
+async function zipRead(blob, x, most = 6e7) {
+  let d = await skinBytes(blob, x.at, x.at + x.size + 2048);
+  if (d.length < 30) throw new Error('cut off');
+  const v = new DataView(d.buffer); if (v.getUint32(0, true) !== 0x04034b50) throw new Error('damaged');
+  const start = 30 + v.getUint16(26, true) + v.getUint16(28, true);
+  if (start + x.size > d.length) d = await skinBytes(blob, x.at, x.at + start + x.size);
+  const raw = d.subarray(start, start + x.size);
+  if (x.method === 0) return raw.slice();
+  if (x.method !== 8) throw new Error('packed in a way Soranix can\'t read');
+  const r = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(), parts = []; let n = 0;
+  try { for (;;) { const { done, value } = await r.read(); if (done) break; parts.push(value); n += value.length; if (n > most) { r.cancel().catch(() => {}); break; } } }
+  catch (e) { if (!n) throw e; }
+  const out = new Uint8Array(n); let p = 0; for (const c of parts) { out.set(c, p); p += c.length; }
+  return out;
+}
+const SKIN_MODERN = 'this is a modern Winamp 3 / 5 skin; Soranix wears the classic ones (.wsz)';
+const skinReal = x => !x.name.endsWith('/') && !/(^|\/)(__MACOSX\/|\._)/i.test(x.name);
+const skinBase = n => n.split('/').pop().toLowerCase(), skinDir = n => n.slice(0, n.lastIndexOf('/') + 1).toLowerCase();
+/* which files are the skin: name -> its place in the list. The folder with the player's picture and the most of the others; what it doesn't
+   have may come from folders that aren't a skin of their own (cursors/, readme/). null: no skin here */
+function skinPick(names) {
+  const dirs = {}; names.forEach((n, i) => { (dirs[skinDir(n)] ||= {})[skinBase(n)] = i; });
+  const has = (d, k) => (d[k + '.bmp'] ?? d[k + '.png']) != null, score = d => SKIN_PICS.filter(k => has(d, k)).length + (has(d, 'main') ? 100 : 0);
+  const all = Object.values(dirs).map(d => [d, score(d)]).sort((a, b) => b[1] - a[1]);
+  if (!all.length || all[0][1] < 3) return null;   // (three pictures and no main.bmp: still a skin, the player is borrowed)
+  const out = { ...all[0][0] };
+  for (const [d, n] of all.slice(1)) if (n < 100) for (const [k, i] of Object.entries(d)) out[k] ??= i;
+  return out;
+}
+async function unzipSkin(buf, inner) {
+  const blob = new Blob([buf]), list = (await zipList(blob)).filter(skinReal);
+  if (!list.length) throw new Error('not a ZIP file, or a damaged one');
+  const pick = skinPick(list.map(x => x.name)), files = {};
+  if (!pick) {   // (a skin inside the ZIP)
+    const z = !inner && list.find(x => /\.(wsz|zip)$/i.test(x.name) && !x.locked);
+    return z ? unzipSkin(await zipRead(blob, z), true) : files;
+  }
+  if (Object.values(pick).every(i => list[i].locked || !/\.(bmp|png)$/i.test(list[i].name))) throw new Error('it is locked with a password');
+  await Promise.all(Object.entries(pick).map(async ([k, i]) => { if (!list[i].locked) try { files[k] = await zipRead(blob, list[i]); } catch {} }));
   return files;
 }
 const skinText = b => b ? new TextDecoder('latin1').decode(b) : '';
-// pledit.txt: [Text] Normal=#00FF00 ...
+// pledit.txt: [Text] Normal=#00FF00 ... (also in quotes, without the #, with a zero missing or an o for a zero)
 function skinIni(t) {
   const o = {};
-  for (const l of t.split(/\r?\n/)) { const m = /^\s*([A-Za-z]+)\s*=\s*(#?[0-9a-fA-F]{6})/.exec(l); if (m) o[m[1].toLowerCase()] = '#' + m[2].replace('#', ''); }
+  for (const l of t.split(/\r\n?|\n/)) {
+    const m = /^\s*([A-Za-z]+)\s*=\s*["']?\s*#?\s*([0-9a-fo]{3,8})(?![0-9a-z])/i.exec(l); if (!m) continue;
+    let h = m[2].replace(/o/gi, '0'); if (h.length === 3) h = [...h].map(c => c + c).join('');
+    o[m[1].toLowerCase()] = '#' + h.padStart(6, '0').slice(0, 6);
+  }
   return o;
 }
-// viscolor.txt: 24 lines "r,g,b"
-const skinVisColors = t => t.split(/\r?\n/).map(l => (/^\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(l) || []).slice(1).map(Number)).filter(c => c.length === 3).map(([r, g, b]) => `rgb(${r},${g},${b})`);
+/* viscolor.txt: 24 lines "r,g,b" (some with tabs or spaces between, or a word in front). Many skins leave the last ones out: a missing
+   peak colour is the last one's, more than that is Winamp's own */
+const SKIN_VIS0 = '0,0,0 24,33,41 239,49,16 206,41,16 214,90,0 214,102,0 214,115,0 198,123,8 222,165,24 214,181,33 189,222,41 148,222,33 41,206,16 50,190,16 57,181,16 49,156,8 41,148,0 24,132,8 255,255,255 214,214,222 181,189,189 160,170,175 148,156,165 150,150,150'.split(' ').map(c => `rgb(${c})`);
+function skinVisColors(t) {
+  const out = t.split(/\r\n?|\n/).map(l => /^[^\d/;]*(\d{1,3})\s*[,.;\s]\s*(\d{1,3})\s*[,.;\s]\s*(\d{1,3})/.exec(l)).filter(Boolean).map(m => `rgb(${m.slice(1, 4).map(v => Math.min(255, +v)).join(',')})`);
+  if (out.length < 3) return [];
+  while (out.length < 24) out.push(out.length === 23 ? out[22] : SKIN_VIS0[out.length]);
+  return out;
+}
 
 /* ---- pictures: every BMP as a URL (whole sheets, used with background-position), plus cut-out
    pieces for the frames that repeat (CSS can't crop one sheet into several layers) */
@@ -142,6 +205,10 @@ function skinGenPlan(at) {
    - the tile's own rows without the drawing: the line under the content, some of the band, the edge at the bottom
    - a tile that is a picture up to its top: the left side turned, so the frame goes round as one
    side: the rows come from the side; rows: [r, g, b] from top to bottom; band: the plain colour */
+const skinSideBottom = at => {
+  const mid = l => [0, 1, 2].map(k => l.map(c => c[k]).sort((a, b) => a - b)[l.length >> 1]), rows = Array.from({ length: 12 }, (_, i) => mid(Array.from({ length: 29 }, (_, y) => at(11 - i, 42 + y))));
+  return { side: true, band: mid(rows), rows };
+};
 function skinCalmBottom(at) {
   const off = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2])) > 24;
   const mid = l => [0, 1, 2].map(k => l.map(c => c[k]).sort((a, b) => a - b)[l.length >> 1]);
@@ -151,9 +218,21 @@ function skinCalmBottom(at) {
   for (let s = 1; s <= 8; s++) { let n = 0; for (const r of tile) for (let x = 0; x + s < 25; x++) if (off(r[x], r[x + s])) n++; if (n < 38 * 25 * .03) return null; }
   const count = {}; for (const c of tile.slice(4, 34).flat()) { const k = c.map(v => v >> 3).join(); (count[k] ||= []).push(c); }   // (the band: the colour most of it has)
   const band = mid(Object.values(count).sort((a, b) => b.length - a.length)[0]), plain = y => (odd[y] <= 12 ? mids[y] : band);
-  if ([0, 1, 2, 3].some(y => odd[y] > 12)) return { side: true, band, rows: Array.from({ length: 12 }, (_, i) => mid(Array.from({ length: 29 }, (_, y) => at(11 - i, 42 + y)))) };
+  if ([0, 1, 2, 3].some(y => odd[y] > 12)) return { ...skinSideBottom(at), band };
   return { side: false, band, rows: [0, 1, 2, 3].map(plain).concat(Array(8).fill(band), [34, 35, 36, 37].map(plain)) };
 }
+/* The bottom's stretch shows only in a playlist wider than Winamp's own, so many authors never drew it: it is still white, or another skin's.
+   Then it has nothing to do with the pieces it goes between, on either side */
+function skinTileOdd(at) {
+  const mid = l => [0, 1, 2].map(k => l.map(c => c[k]).sort((a, b) => a - b)[l.length >> 1]), off = (a, b) => Math.max(...a.map((v, k) => Math.abs(v - b[k])));
+  let l = 0, r = 0;
+  for (let y = 4; y < 34; y++) {
+    const t = mid(Array.from({ length: 25 }, (_, x) => at(179 + x, y)));
+    l += off(t, mid([121, 122, 123, 124].map(x => at(x, 72 + y)))); r += off(t, mid([126, 127, 128, 129].map(x => at(x, 72 + y))));
+  }
+  return Math.min(l, r) / 30 > 48;
+}
+const skinBottom = at => (skinTileOdd(at) ? { ...skinSideBottom(at), odd: true } : skinCalmBottom(at));
 function skinGenFromPlaylist(p) {
   if (!p || !skinGenFill() || p.width < 276 || p.height < 110) return null;
   const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g.imageSmoothingEnabled = false; return [c, g]; };
@@ -172,7 +251,7 @@ function skinGenFromPlaylist(p) {
       R: draw(25, 20, g => { put(g, 153, y0, 25, 14, 0, 0); put(g, under, y0 + 14, 8, 6, 0, 14); put(g, 153, y0 + 14, 5, 6, 8, 14); noScroll(g, 158, y0 + 14, 6, 13, 14); }),
     };
   };
-  const calm = skinCalmBottom((x, y) => { const i = (y * p.width + x) * 4; return [px[i], px[i + 1], px[i + 2]]; });
+  const calm = skinBottom((x, y) => { const i = (y * p.width + x) * 4; return [px[i], px[i + 1], px[i + 2]]; });
   const calmCut = () => {
     const H = calm.rows.length, css = c => `rgb(${c.join(',')})`, bar = (g, w) => calm.rows.forEach((c, i) => { g.fillStyle = css(c); g.fillRect(0, i, w, 1); });
     // how much of a side goes down on row i: all of it, and at the bottom's edge up to the corner's diagonal
@@ -206,20 +285,48 @@ function skinGenFromPlaylist(p) {
     gClose: draw(9, 9, g => put(g, 52, 42, 9, 9, 0, 0)),
     ...(calm ? calmCut() : {}),
   };
+  // (a wide playlist: its bottom goes on in the colours of the piece before)
+  if (calm?.odd) cut.plB = draw(25, 38, g => { for (let x = 0; x < 25; x++) put(g, 124, 72, 1, 38, x, 0); });
   return { cut, rows: H };
+}
+
+/* a picture of one skin in another's metal: each grey goes to the shade of `to` that `from` has there; lights and other strong colours
+   stay. On dark metal what is written dark becomes light, and light places only a little lighter than the metal */
+function skinRamp(d, from, to) {
+  const lum = (r, g, b) => (r * 3 + g * 6 + b) / 10, mid = Math.max(1, lum(...from)), up = Math.max(1, 255 - mid), dark = lum(...to) < 90;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2]; if (Math.max(r, g, b) - Math.min(r, g, b) > 100) continue;
+    const l = lum(r, g, b), t = l <= mid ? l / mid : (l - mid) / up;
+    for (let k = 0; k < 3; k++) d[i + k] = l > mid ? to[k] + (255 - to[k]) * t * (dark ? .3 : .6) : dark ? to[k] + (255 - to[k]) * (1 - t) * .6 : to[k] * t;
+  }
+  return d;
+}
+async function skinRecolor(bm, from, to) {
+  const c = document.createElement('canvas'); c.width = bm.width; c.height = bm.height;
+  const g = c.getContext('2d'); g.drawImage(bm, 0, 0); const px = g.getImageData(0, 0, c.width, c.height); skinRamp(px.data, from, to); g.putImageData(px, 0, 0);
+  const blob = await new Promise(r => c.toBlob(r)); return [await createImageBitmap(blob), URL.createObjectURL(blob)];
 }
 
 /* ---- a skin's files and pictures (for wearing it, and for its picture in the Skin browser) */
 async function skinRead(name) {
   const bytes = await window.desktop.skins('read', name);
   const files = await unzipSkin(bytes.buffer ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : bytes);
-  if (!files['main.bmp']) throw new Error('this isn\'t a classic Winamp 2 skin (no main.bmp)');
+  if (files['skin.xml']) throw new Error(SKIN_MODERN);
   const { img, url } = await skinLoadImages(files);
-  // a picture the skin doesn't have: the balance looks like the volume (as in Winamp), the player's others are the Classic skin's
-  const none = ['titlebar', 'cbuttons', 'shufrep', 'posbar', 'volume', 'monoster', 'playpaus'].filter(k => !img[k]);
+  if (SKIN_PICS.filter(k => img[k]).length < 3) throw new Error('this isn\'t a classic Winamp 2 skin (no main.bmp)');
+  // a picture the skin doesn't have (or only a dot in its place, for the frames of the windows): the balance looks like the volume (as in
+  // Winamp), the others are the Classic skin's, in this skin's colours
+  const small = { pledit: [276, 110], eqmain: [275, 116] };
+  const none = ['main', 'titlebar', 'cbuttons', 'shufrep', 'posbar', 'volume', 'monoster', 'playpaus', 'eqmain', 'pledit'].filter(k => !img[k] || (small[k] && (img[k].width < small[k][0] || img[k].height < small[k][1])));
   if (none.length && name !== 'Classic.wsz') try {
     const b = await window.desktop.skins('read', 'Classic.wsz'), more = await unzipSkin(b.buffer ? b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) : b);
     const got = await skinLoadImages(Object.fromEntries(none.map(k => [k + '.bmp', more[k + '.bmp']]).filter(x => x[1])));
+    const own = img.main && skinColors(img.main, 16, 74, 220, 30)[0], was = own && (await skinLoadImages({ 'main.bmp': more['main.bmp'] })), old = was && skinColors(was.img.main, 16, 74, 220, 30)[0];
+    if (was) for (const u of Object.values(was.url)) URL.revokeObjectURL(u);
+    for (const k of Object.keys(got.img)) {
+      if (own && old) try { const [bm, u] = await skinRecolor(got.img[k], skinRgb(old[0]), skinRgb(own[0])); URL.revokeObjectURL(got.url[k]); got.img[k] = bm; got.url[k] = u; } catch {}
+      if (url[k]) URL.revokeObjectURL(url[k]);
+    }
     Object.assign(img, got.img); Object.assign(url, got.url);
   } catch {}
   if (!img.balance && img.volume) { img.balance = img.volume; url.balance = url.volume; }
@@ -231,7 +338,7 @@ async function skinApply(name) {
   const { files, img, url } = await skinRead(name);
   skinOff(true);
   const pl = skinIni(skinText(files['pledit.txt']));
-  const gx = img.genex;
+  const gx = img.genex?.width >= 77 ? img.genex : null;   // (some have a dot in its place)
   const col = {
     text: skinTextColor(img.text, img.main) || '#00e000',
     plNormal: pl.normal || '#00ff00', plCurrent: pl.current || '#ffffff', plBg: pl.normalbg || '#000000', plSel: pl.selectedbg || '#0000c6',
@@ -247,13 +354,16 @@ async function skinApply(name) {
   if (col.headBg && !(skinContrast(col.btnText, col.headBg) >= 3))
     col.btnText = [col.headText, '#ffffff', '#000000'].find(t => t && skinContrast(t, col.headBg) >= 4.5) || col.headText;
   Object.assign(col, skinTabOn(col));
-  col.plNormal = skinReadable(col.plBg, 2, col.plNormal, col.plCurrent);   // (a playlist in its background's colour can't be read)
+  // (a playlist in its background's colour can't be read: the skin's colours, lighter or darker until they can)
+  const seen = (c, bg) => (skinContrast(c, bg) >= 3 ? c : skinToned(c, bg, 4.5));
+  col.plNormal = seen(col.plNormal, col.plBg); col.plCurrent = seen(col.plCurrent, col.plBg);
+  col.plSelText = seen(col.plNormal, col.plSel); col.plSelCur = seen(col.plCurrent, col.plSel);
   const parts = skinPartsOn(img, files, col);   // (what moves and lights up: skin-parts.js)
   const win = skinWinPieces(img, col);   // (buttons, scrollbars: skin-windows.js)
   Object.assign(col, skinWinColors(col, win.face)); [col.lamp, col.lamp2] = win.lamp || []; col.lampMix = skinLight(col.winBg) ? 'multiply' : 'screen';   // (words under it stay readable)
   const eq = img.eqmain;
-  col.eqLine = skinPixel(eq, 115, 294 + 9) || '#f0d020';
-  const g = img.gen, p = img.pledit;
+  col.eqLine = skinPixel(eq, 115, 294 + 9) || skinToned(col.text, `rgb(${(skinColors(eq, 86, 17, 113, 19)[0] || ['0,0,0'])[0]})`, 3);
+  const g = img.gen?.width >= 155 && img.gen.height >= 86 ? img.gen : null, p = img.pledit;
   const fromPl = g ? null : skinGenFromPlaylist(p);
   const cut = {
     // playlist frame (pledit.bmp): active (top row) and inactive pieces
@@ -287,7 +397,7 @@ async function skinApply(name) {
   document.body.classList.toggle('sk-genfill', !!fromPl);   // (the frame is made from the playlist's: skinGenFromPlaylist)
   document.body.classList.toggle('sk-pl', !!p && !!cut.plTL);
   document.body.classList.toggle('sk-glow', !skinLight(col.lcdBg, 40)); document.body.classList.toggle('sk-lamp', !!col.lamp);
-  document.body.classList.toggle('sk-eq', !!eq);
+  document.body.classList.toggle('sk-eq', !!eq); document.body.classList.toggle('sk-eqk', !!eq && eq.height < 290);   // (no pictures of its sliders)
   document.body.classList.toggle('sk-ownlogo', !LS.get('skinBadge', false));
   skinTitles(); skinCursors(); skinRefresh();
   LS.set('skin', name);
@@ -314,7 +424,7 @@ function skinOff(keepName) {
   const r = document.documentElement.style;
   for (const k of [...r]) if (k.startsWith('--sk-') || k.startsWith('--sc-')) r.removeProperty(k);
   $('#skin-css')?.remove();
-  document.body.classList.remove('skinned', 'sk-gen', 'sk-genfill', 'sk-pl', 'sk-eq', 'sk-ownlogo', 'sk-glow', 'sk-lamp', 'sk-vz', 'sk-vzl');
+  document.body.classList.remove('skinned', 'sk-gen', 'sk-genfill', 'sk-pl', 'sk-eq', 'sk-eqk', 'sk-ownlogo', 'sk-glow', 'sk-lamp', 'sk-vz', 'sk-vzl');
   skinPartsOff();
   Object.assign(SKIN, { on: false, name: '', img: {}, url: {}, cut: {}, curs: {}, colors: {}, vis: [] });
   skinTitles(); skinCursors();
@@ -360,16 +470,17 @@ function skinTime(c, m, s, lit, minus) {
 function skinEqCurve(c, W, H, pts) {
   if (!SKIN.on || !SKIN.img.eqmain) return false;
   c.clearRect(0, 0, W, H);
-  c.drawImage(SKIN.img.eqmain, 0, 294, 113, 19, 0, 0, W, H);
+  const own = SKIN.img.eqmain.height >= 313;   // (older skins have no graph: only the line, over their picture)
+  if (own) c.drawImage(SKIN.img.eqmain, 0, 294, 113, 19, 0, 0, W, H); else c.fillStyle = SKIN.colors.eqLine;
   // preamp line
   const pre = Math.round((H - 2) * (12 - EQS.pre) / 24 + 1);
-  c.drawImage(SKIN.img.eqmain, 0, 314, 113, 1, 0, pre, W, 1);
+  if (own) c.drawImage(SKIN.img.eqmain, 0, 314, 113, 1, 0, pre, W, 1);
   for (let x = 0; x < W; x++) {
     let k = 0; while (k < 8 && pts[k + 1][0] < x) k++;
     const [x0, y0] = pts[k], [x1, y1] = pts[k + 1], t = Math.max(0, Math.min(1, (x - x0) / (x1 - x0))), sm = t * t * (3 - 2 * t);
     const yy = Math.max(0, Math.min(H - 1, Math.round(y0 + (y1 - y0) * sm)));
     // each height has its own colour in the skin (eqmain.bmp, a 1-pixel column)
-    c.drawImage(SKIN.img.eqmain, 115, 294 + Math.min(18, yy), 1, 1, x, yy, 1, 1);
+    if (own) c.drawImage(SKIN.img.eqmain, 115, 294 + Math.min(18, yy), 1, 1, x, yy, 1, 1); else c.fillRect(x, yy, 1, 1);
   }
   return true;
 }
@@ -388,14 +499,33 @@ async function skinUse(n) {
   try { await skinApply(n); showMsg('SKIN: ' + n.replace(/\.(wsz|zip)$/i, '').replace(/_/g, ' ').toUpperCase(), 2000); }
   catch (e) { skinOff(); winAlert('This skin could not be used: ' + e.message, { title: 'SKIN' }); }
 }
-async function skinAdd(file) {
-  if (!/\.(wsz|zip)$/i.test(file.name)) return showMsg('NOT A SKIN (.WSZ) FILE', 2500);
-  try { const n = await window.desktop.skins('add', file.name, new Uint8Array(await file.arrayBuffer())); await skinUse(n); }
-  catch (e) { winAlert('This skin could not be added: ' + e.message, { title: 'SKIN' }); }
+async function skinAdd(...files) {
+  files = files.filter(f => /\.(wsz|zip)$/i.test(f.name)); if (!files.length) return showMsg('NOT A SKIN (.WSZ) FILE', 2500);
+  try {
+    const all = (await Promise.all(files.map(skinsIn))).flat(); if (!all.length) throw new Error('there is no classic Winamp 2 skin in it');
+    if (all.length === 1) return await skinUse(await window.desktop.skins('add', all[0].name, await skinCheck(await all[0].read())));
+    if (!await winConfirm(`Add these ${all.length} skins to Soranix?`, { title: 'SKIN', ok: 'Add' })) return;
+    let n = 0, bad = 0;
+    for (const s of all) { try { await window.desktop.skins('add', s.name, await skinCheck(await s.read())); n++; } catch { bad++; } if ((n + bad) % 10 === 0) showMsg(`ADDING SKINS: ${n} / ${all.length}`, 3000); }
+    showMsg(`SKINS ADDED: ${n}` + (bad ? ` (${bad} NOT)` : ''), 4000); if (n) toggleSkinBrowser(true);
+  } catch (e) { winAlert('This skin could not be added: ' + e.message, { title: 'SKIN' }); }
+}
+// the skins in a file: itself, or a ZIP of skins (also a big collection: only the list of it is read) -> [{ name, read() -> bytes }]
+async function skinsIn(file) {
+  const list = (await zipList(file)).filter(skinReal), own = skinPick(list.map(x => x.name));
+  const z = own ? [] : list.filter(x => /\.(wsz|zip)$/i.test(x.name) && !x.locked);
+  if (!z.length) return [{ name: file.name, read: async () => new Uint8Array(await file.arrayBuffer()) }];
+  return z.map(x => ({ name: x.name.split('/').pop(), read: () => zipRead(file, x) }));
+}
+// a file that can't be worn isn't added, and the skin you have on stays
+async function skinCheck(b) {
+  const f = await unzipSkin(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); if (f['skin.xml']) throw new Error(SKIN_MODERN);
+  if (SKIN_PICS.filter(k => f[k + '.bmp'] || f[k + '.png']).length < 3) throw new Error('this isn\'t a classic Winamp 2 skin (no main.bmp)');
+  return b;
 }
 function skinPickFile() {
-  const i = document.createElement('input'); i.type = 'file'; i.accept = '.wsz,.zip';
-  i.onchange = () => i.files[0] && skinAdd(i.files[0]); i.click();
+  const i = document.createElement('input'); i.type = 'file'; i.accept = '.wsz,.zip'; i.multiple = true;
+  i.onchange = () => i.files[0] && skinAdd(...i.files); i.click();
 }
 async function skinRemove(n = SKIN.name) {
   if (!n) return;
@@ -407,8 +537,8 @@ function skinStart() {
   // a .wsz dropped on Soranix: installed and worn
   addEventListener('dragover', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
   addEventListener('drop', e => {
-    const f = [...(e.dataTransfer?.files || [])].find(f => /\.(wsz|zip)$/i.test(f.name)); if (!f) return;
-    e.preventDefault(); e.stopPropagation(); skinAdd(f);
+    const f = [...(e.dataTransfer?.files || [])].filter(f => /\.(wsz|zip)$/i.test(f.name)); if (!f.length) return;
+    e.preventDefault(); e.stopPropagation(); skinAdd(...f);
   }, true);
   // (the windows stay hidden until it's on: no flash of Soranix's own look on start or when
   // switching service, which restarts the page)
@@ -560,6 +690,8 @@ body.skinned.sk-eq #w-eqz .vs::before{display:none}
 body.skinned.sk-eq #w-eqz .vthumb{left:1px;width:11px;height:11px;border:none;box-shadow:none;background:var(--sk-eqmain) 0 -164px no-repeat}
 body.skinned.sk-eq #w-eqz .vthumb::after{display:none}
 body.skinned.sk-eq #w-eqz .vs:active .vthumb{background-position:0 -176px}
+body.skinned.sk-eqk #w-eqz .vs{background:linear-gradient(var(--sk-c-eqLine),var(--sk-c-eqLine)) 6px 0/1px 100% no-repeat!important;opacity:.85}
+body.skinned.sk-eqk #w-eqz .vthumb{background:var(--sc-w_knob) 0 0 no-repeat!important} body.skinned.sk-eqk #w-eqz .vs:active .vthumb{background-image:var(--sc-w_knobD)!important}
 /* ===== playlist (pledit.bmp, pledit.txt) ===== */
 body.skinned.sk-pl #w-pl .zoom{border:none;box-shadow:none;background:none}
 body.skinned.sk-pl #w-pl .title{height:20px;padding:0;position:relative;
@@ -574,8 +706,8 @@ body.skinned.sk-pl #w-pl .pllist{background:var(--sk-c-plBg);color:var(--sk-c-pl
 body.skinned.sk-pl #w-pl .pllist::-webkit-scrollbar{width:8px}
 body.skinned.sk-pl #w-pl .pllist::-webkit-scrollbar-track{background:transparent}
 body.skinned.sk-pl #w-pl .pllist::-webkit-scrollbar-thumb{background:var(--sc-plThumb) center/8px 18px no-repeat;border:none;min-height:18px}
-body.skinned.sk-pl #w-pl .plrow.sel{background:var(--sk-c-plSel)}
-body.skinned.sk-pl #w-pl .plrow.cur{color:var(--sk-c-plCurrent)}
+body.skinned.sk-pl #w-pl .plrow.sel{background:var(--sk-c-plSel);color:var(--sk-c-plSelText)}
+body.skinned.sk-pl #w-pl .plrow.cur{color:var(--sk-c-plCurrent)} body.skinned.sk-pl #w-pl .plrow.sel.cur{color:var(--sk-c-plSelCur)}
 body.skinned.sk-pl #w-pl .plempty{color:var(--sk-c-plNormal)}
 body.skinned.sk-pl #w-pl .plfoot{position:relative;border:none;margin:0 -20px 0 -12px;padding:0;
   background:var(--sc-plBL) left top no-repeat,var(--sc-plBR) right top no-repeat,var(--sc-plB) 0 0 repeat-x}
@@ -593,65 +725,65 @@ body.skinned.sk-pl #w-pl .mini{position:absolute;left:3px;top:22px;width:60px;he
 body.skinned.sk-pl #w-pl .mini span{opacity:0}
 body.skinned.sk-pl #plcur{right:40px;left:auto;top:23px;color:var(--sk-c-text);background:none;border:none;box-shadow:none;font:7px/6px var(--mono)}
 /* ===== every other window (pop-ups too): the skin's general frame (gen.bmp) and colours (genex.bmp) ===== */
-body.skinned.sk-gen :is(.win.lib,.win.dlg),body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .zoom{border:none;box-shadow:0 6px 24px #0008;
+body.skinned.sk-gen :is(.win.lib,.win.dlg),body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .zoom{border:none;box-shadow:0 6px 24px #0008;
   background:var(--sc-gBL) left bottom no-repeat,var(--sc-gBR) right bottom no-repeat,var(--sc-gB) 0 100% repeat-x,
     var(--sc-gL) left top repeat-y,var(--sc-gR) right top repeat-y,var(--sk-c-winBg);padding:0 8px 14px 11px}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title{height:20px;margin:0 -8px 0 -11px;padding:0 6px 0 25px;position:relative;
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title{height:20px;margin:0 -8px 0 -11px;padding:0 6px 0 25px;position:relative;
   background:var(--sc-gTL) left top no-repeat,var(--sc-gTR) right top no-repeat,var(--sc-gTF) 0 0 repeat-x}
-body.skinned.sk-gen :is(.win.lib,.win.dlg):not(.active) > .title,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz):not(.active) .title{
+body.skinned.sk-gen :is(.win.lib,.win.dlg):not(.active) > .title,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave):not(.active) .title{
   background:var(--sc-gTLi) left top no-repeat,var(--sc-gTRi) right top no-repeat,var(--sc-gTFi) 0 0 repeat-x}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .ridge,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .ridge{visibility:hidden}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tname,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname{flex:none;margin:auto;padding:0 25px;color:var(--sk-c-winText);
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .ridge,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .ridge{visibility:hidden}
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tname,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tname{flex:none;margin:auto;padding:0 25px;color:var(--sk-c-winText);
   background:var(--sc-gTLE) left top no-repeat,var(--sc-gTRE) right top no-repeat,var(--sc-gTC) 0 0 repeat-x;height:20px;line-height:20px;font:bold 8px/20px var(--font)}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn{position:absolute;top:4px;background:none;border:none;box-shadow:none;color:transparent;width:9px;height:9px}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close],body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn[data-act=close]{right:3px}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close]:active,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn[data-act=close]:active{background:var(--sc-gClose)}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn:not([data-act=close]),body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn:not([data-act=close]){right:14px;opacity:.4}
-body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .body{background:none}
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tbtn{position:absolute;top:4px;background:none;border:none;box-shadow:none;color:transparent;width:9px;height:9px}
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close],body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tbtn[data-act=close]{right:3px}
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close]:active,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tbtn[data-act=close]:active{background:var(--sc-gClose)}
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn:not([data-act=close]),body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tbtn:not([data-act=close]){right:14px;opacity:.4}
+body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .body{background:none}
 /* every window's title bar the size of Winamp's and the Equalizer's (their pictures are 14 rows): this generic frame's pieces are 20 rows,
    of which the first 14 are the bar (rows 4 to 10, the stripes: where theirs are) and the frame's edge lines; cropped, not scaled, so no
    row is dropped or doubled (scaled to .7 the lines were uneven). The panels are scaled like the classic windows, by --z, with the
    same crisp pixels. The bars' ends where theirs are, the text in the middle (measured against them on a tablet, in screen pixels:
    bars 29 to 982 of 1001, the letters 22 tall and 2 below the bars' middle line). Dialogs keep the 20-row frame. */
-body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title{height:14px;margin:0 -8.1px 0 -11px;padding:0 14.45px 0 17.05px}
+body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title{height:14px;margin:0 -8.1px 0 -11px;padding:0 14.45px 0 17.05px}
 /* the panels' frames scaled by --z like the classic windows' (the frame's pieces z times larger, with crisp pixels), so their corners' resize
    hatch is the size of Up Next's and the visualizer's, and the title bar spans the window as theirs does */
 body.skinned.sk-gen .win.lib{padding:0 calc(8px*var(--z,1)) calc(14px*var(--z,1)) calc(11px*var(--z,1));image-rendering:pixelated;
   background-size:calc(125px*var(--z,1)) calc(14px*var(--z,1)),calc(125px*var(--z,1)) calc(14px*var(--z,1)),calc(25px*var(--z,1)) calc(14px*var(--z,1)),calc(11px*var(--z,1)) calc(29px*var(--z,1)),calc(8px*var(--z,1)) calc(29px*var(--z,1)),auto}
 body.skinned.sk-gen .win.lib > .title{zoom:var(--z,1);height:14px;margin:0 -8.1px 0 -11px;padding:0 14.45px 0 17.05px}
-body.skinned.sk-gen .win.lib > .title .tname,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname{height:14px;line-height:14px}
+body.skinned.sk-gen .win.lib > .title .tname,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tname{height:14px;line-height:14px}
 /* the titles' letters: Tiny5 (vendor/tiny5.ttf, a pixel font, SIL OFL), its weight nearest Winamp's lettering (the page's own 3x5 pixel font
    is thinner and narrower), 8.1 px = 6 rows tall, dimmed and softened as theirs are (their letters: grey 175,175,187 at the core, soft edges: .62 of the skin's text
    colour over the bar, a blur of .2 px); the page's own pixel-font svg (.pxs) is hidden here */
-body.skinned.sk-gen .win.lib > .title .tname .pxs,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname .pxs{display:none}
-body.skinned.sk-gen .win.lib > .title .tname::after,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname::after{content:attr(data-txt);font:8.1px/1 SxTitle;display:inline-block;vertical-align:middle;position:relative;opacity:.62;filter:blur(.2px)}
+body.skinned.sk-gen .win.lib > .title .tname .pxs,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tname .pxs{display:none}
+body.skinned.sk-gen .win.lib > .title .tname::after,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tname::after{content:attr(data-txt);font:8.1px/1 SxTitle;display:inline-block;vertical-align:middle;position:relative;opacity:.62;filter:blur(.2px)}
 body.skinned.sk-gen .win.lib > .title .tname{font-size:0;letter-spacing:0}   /* (these titles are plain text without a skin; here their letters are drawn from data-txt) */
 /* only the frame has crisp pixels: covers and other pictures inside are drawn smoothly, as without a skin */
 body.skinned.sk-gen .win.lib > :not(.title){image-rendering:auto}
-body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname::after{top:1.5px}
+body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tname::after{top:1.5px}
 body.skinned.sk-gen .win.lib > .title .tname::after{top:0;letter-spacing:1px}
 /* the plate round the title's text (its end caps) takes the window's state like the bars do: a window without the focus is dim all through
    (it was bright at the text and dim in the bars) */
-body.skinned.sk-gen .win.lib:not(.active) > .title .tname,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz):not(.active) .title .tname{
+body.skinned.sk-gen .win.lib:not(.active) > .title .tname,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave):not(.active) .title .tname{
   background:var(--sc-gTLEi) left top no-repeat,var(--sc-gTREi) right top no-repeat,var(--sc-gTCi) 0 0 repeat-x}
 /* the skin's frames draw their own resize hatch: the page's own light marks over it made a double one */
-body.skinned.sk-gen :is(.win.lib > .rz-rb,.classic:is(#w-eq,#w-qu,#w-vz) .plgrip),body.skinned.sk-pl #w-pl .plgrip{background:none}
+body.skinned.sk-gen :is(.win.lib > .rz-rb,.classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .plgrip),body.skinned.sk-pl #w-pl .plgrip{background:none}
 /* the playlist's title: the same 14 rows of its 20 */
 body.skinned.sk-pl #w-pl .title{height:14px}
 /* a skin without gen.bmp: the frame made from its playlist's (skinGenFromPlaylist, its sizes): 12-column sides, a bottom of --sk-gfb rows
    (the grip's size decides it), and the title's 20 rows: the bar's 14 and the 6 under it with the top of the line round the content. The
    bar's buttons where the playlist's are (its corner piece draws them) */
-body.skinned.sk-genfill :is(.win.lib,.win.dlg),body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .zoom{padding:0 12px calc(var(--sk-gfb)*1px) 12px}
-body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title{height:20px;margin:0 -12px}
+body.skinned.sk-genfill :is(.win.lib,.win.dlg),body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .zoom{padding:0 12px calc(var(--sk-gfb)*1px) 12px}
+body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title{height:20px;margin:0 -12px}
 body.skinned.sk-genfill .win.lib{padding:0 calc(12px*var(--z,1)) calc(var(--sk-gfb)*1px*var(--z,1)) calc(12px*var(--z,1));
   background-size:calc(31px*var(--z,1)) calc(var(--sk-gfb)*1px*var(--z,1)),calc(35px*var(--z,1)) calc(var(--sk-gfb)*1px*var(--z,1)),calc(25px*var(--z,1)) calc(var(--sk-gfb)*1px*var(--z,1)),calc(12px*var(--z,1)) calc(29px*var(--z,1)),calc(12px*var(--z,1)) calc(29px*var(--z,1)),auto}
-body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tname,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title .tname{margin:0 auto;align-self:flex-start;height:14px;line-height:14px}
+body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tname,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tname{margin:0 auto;align-self:flex-start;height:14px;line-height:14px}
 /* this frame has only the bar's stripes, no plate for a title: one in the playlist's own colours, so the letters can be read */
-body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tname,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title .tname{padding:0 5px;background:linear-gradient(var(--sk-c-plBg),var(--sk-c-plBg)) 0 2px/100% 10px no-repeat!important;color:var(--sk-c-plNormal)}
+body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tname,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tname{padding:0 5px;background:linear-gradient(var(--sk-c-plBg),var(--sk-c-plBg)) 0 2px/100% 10px no-repeat!important;color:var(--sk-c-plNormal)}
 body.skinned.sk-genfill .title .tname::after{opacity:.85!important}
-body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tbtn,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn{top:3px}
-body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close],body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn[data-act=close],body.skinned.sk-genfill .win.dlg > .title .tbtn[data-x]{right:2px}
-body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tbtn:not([data-act=close]):not([data-x]),body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn:not([data-act=close]){right:12px}
+body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tbtn,body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tbtn{top:3px}
+body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close],body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tbtn[data-act=close],body.skinned.sk-genfill .win.dlg > .title .tbtn[data-x]{right:2px}
+body.skinned.sk-genfill :is(.win.lib,.win.dlg) > .title .tbtn:not([data-act=close]):not([data-x]),body.skinned.sk-genfill .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .title .tbtn:not([data-act=close]){right:12px}
 /* colours inside: lists, tables, buttons, boxes */
 body.skinned :is(.win.lib,.win.dlg),body.skinned :is(.win.lib,.win.dlg) .body{color:var(--sk-c-winText)}
 body.skinned .tree,body.skinned .tablewrap,body.skinned .treehead,body.skinned .upn-list,body.skinned .lyr-body .lyr-text,body.skinned .chat-body:not([class*="lyrth-"]) .chat-log,body.skinned .chat-body.lyrth-green .chat-log{background:var(--sk-c-itemBg);color:var(--sk-c-itemFg);border-color:var(--sk-c-divider)}
@@ -662,7 +794,7 @@ body.skinned .grid tr.sel td,body.skinned .tree .node.sel{background:var(--sk-c-
 body.skinned .tree .node:hover{background:color-mix(in srgb,var(--sk-c-selBg) 40%,transparent)}
 body.skinned .tree .grp{color:var(--sk-c-itemFg)}
 body.skinned .viewhead,body.skinned .viewhead .sub{color:var(--sk-c-winText)}
-body.skinned :is(.win.lib,.win.dlg) .btn,body.skinned .classic:is(#w-eq,#w-qu,#w-vz) .pb{background:var(--sk-c-headBg);color:var(--sk-c-btnText);border-color:var(--sk-c-divider);box-shadow:none}
+body.skinned :is(.win.lib,.win.dlg) .btn,body.skinned .classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave) .pb{background:var(--sk-c-headBg);color:var(--sk-c-btnText);border-color:var(--sk-c-divider);box-shadow:none}
 body.skinned .win.lib .tabs .btn.on{background:var(--sk-c-tabOnBg);color:var(--sk-c-tabOnText);border-color:var(--sk-c-tabOnText)}
 body.skinned :is(.win.lib,.win.dlg) input{background:var(--sk-c-itemBg);color:var(--sk-c-itemFg);border-color:var(--sk-c-divider)}
 body.skinned :is(.win.lib,.win.dlg) ::-webkit-scrollbar-thumb{background:var(--sk-c-scrollFg)}
@@ -698,8 +830,8 @@ body.skinned .mdg-status,body.skinned .mdg-row.have .lyrs-t{color:var(--sk-c-win
 /* lyrics, Skin theme: the skin's playlist colours (pledit.txt): its background, its normal text,
    the playing line in its "current" colour */
 body.skinned .lyrth-skin .lyr-text{background:var(--sk-c-plBg);border-color:#000;scrollbar-color:var(--sk-c-plNormal) var(--sk-c-plBg)}
-body.skinned .lyrth-skin .lyr-line{color:var(--sk-c-plNormal);opacity:.7}
-body.skinned .lyrth-skin .lyr-line.past{color:var(--sk-c-plNormal);opacity:.4}
+body.skinned .lyrth-skin .lyr-line{color:var(--sk-c-plNormal);opacity:.8}
+body.skinned .lyrth-skin .lyr-line.past{color:var(--sk-c-plNormal);opacity:.6}
 body.skinned .lyrth-skin .lyr-line.next{color:var(--sk-c-plNormal);opacity:.9}
 body.skinned .lyrth-skin .lyr-line:hover{color:var(--sk-c-plCurrent);opacity:1}
 body.skinned .lyrth-skin .lyr-line.on span,body.skinned .lyrth-skin .lyr-line.on.words > span,body.skinned .lyrth-skin .lyr-line.on.words .w,body.skinned .lyrth-skin .lyr-line.on.words .w.ar{

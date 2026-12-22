@@ -92,6 +92,10 @@ async function skbLoad() {
 }
 function skbList() {
   const box = $('#skb-list'), top = box.scrollTop; SKB.shown = skbFind(SKB.names, SKB.q, skbTitle);
+  // (the same list isn't built again: a click whose row is replaced between press and release would be lost)
+  const is = JSON.stringify([SKB.shown, skbOn(), tr('No skin has that in its name.')]);
+  if (is === SKB.is && box.firstChild) { skbRowSel(); return skbInfo(); }
+  SKB.is = is;
   box.innerHTML = SKB.shown.map((n, i) => `<div class="mx-list${n === SKB.sel ? ' sel' : ''}" data-i="${i}" id="skb-${i}" role="option" aria-selected="${n === SKB.sel}" title="${esc(skbTitle(n))}"><i class="${n === skbOn() ? 'set-led on' : 'set-gap'}"></i><span class="n">${esc(skbTitle(n))}</span></div>`).join('') ||
     `<div class="mx-empty">${esc(tr('No skin has that in its name.'))}</div>`;
   box.scrollTop = top;
@@ -105,10 +109,13 @@ function skbInfo() {
   $('#skb-del').disabled = !n || !SKIN_LIST.includes(n);
   $('#skb-list').setAttribute('aria-activedescendant', i >= 0 ? 'skb-' + i : '');
 }
+function skbRowSel(scroll) {
+  $$('#skb-list .mx-list').forEach(el => { const s = SKB.shown[+el.dataset.i] === SKB.sel; el.classList.toggle('sel', s); el.setAttribute('aria-selected', s); if (s && scroll) el.scrollIntoView({ block: 'nearest' }); });
+}
 function skbPick(n, scroll) {
   if (n === undefined) return;
   SKB.sel = n;
-  $$('#skb-list .mx-list').forEach(el => { const s = SKB.shown[+el.dataset.i] === n; el.classList.toggle('sel', s); el.setAttribute('aria-selected', s); if (s && scroll) el.scrollIntoView({ block: 'nearest' }); });
+  skbRowSel(scroll);
   skbInfo(); skbShow();
 }
 // the picture: kept ones at once, others when you stay on one (holding an arrow key doesn't read every skin on the way)

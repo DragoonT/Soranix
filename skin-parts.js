@@ -130,10 +130,10 @@ function skinInk(d, w, h, back) {
 /* the two colours for a title on these bars (lit, dim). pairs: what the skin's own titles have, the best first */
 function skinTitleTones(bar, bar0, pairs, ...more) {
   const differ = ([a, b]) => a && b && skinContrast(a, b) >= 1.25;
-  const [a, b] = pairs.find(p => differ(p) && skinContrast(p[0], bar) >= 2.4) || pairs.find(p => p[0] && skinContrast(p[0], bar) >= 2.4) || [];
+  const [a, b] = pairs.find(p => differ(p) && skinContrast(p[0], bar) >= 3) || pairs.find(p => p[0] && skinContrast(p[0], bar) >= 3) || [];
   const on = skinReadable(bar, 3, a, ...more), dim = skinMix(on, bar0, .5);
   // (dim: the skin's own, else the lit one halfway to the bar; never brighter than the lit one, always still there)
-  const off = [b, dim, skinMix(on, bar0, .3)].find(c => c && skinContrast(c, bar0) >= 1.6 && skinContrast(c, on) >= 1.25 && skinContrast(c, bar0) < skinContrast(on, bar) * 1.05) || skinToned(dim, bar0, 1.8);
+  const off = [b, dim, skinMix(on, bar0, .3)].find(c => c && skinContrast(c, bar0) >= 2.2 && skinContrast(c, on) >= 1.25 && skinContrast(c, bar0) < skinContrast(on, bar) * 1.05) || skinToned(dim, bar0, 2.4);
   return [on, off];
 }
 function skinTitleLook(img, col) {
@@ -297,20 +297,20 @@ function skinPartsOff() {
 
 const SKIN_PART_CSS = (() => {
   const B = 'body.skinned.skinned.skinned', M = `${B} #w-main`, E = `${B}.sk-eq #w-eqz`, P = `${B}.sk-pl #w-pl`;
-  const G = `${B}.sk-gen :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz))`, btn = a => `.tbtn[data-act=${a}]`;
+  const G = `${B}.sk-gen :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave))`, btn = a => `.tbtn[data-act=${a}]`;
   const px = 'image-rendering:pixelated';
   return `
 /* titles: lit in the window you use, dim in the others */
 ${G} .title .tname:not(.sk-ltr){color:var(--sk-ttl);text-shadow:var(--sk-ttls)}
 ${G}:not(.active) .title .tname:not(.sk-ltr){color:var(--sk-ttl0);text-shadow:var(--sk-ttls0)}
 ${G} .title .tname:not(.sk-ltr)::after{opacity:1!important;filter:none}
-${B}.sk-genfill :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz)) .title .tname{background:var(--sk-ttlp)!important;padding:0 7px}
-${B}.sk-genfill :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz)):not(.active) .title .tname{background:var(--sk-ttlp0)!important}
+${B}.sk-genfill :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave)) .title .tname{background:var(--sk-ttlp)!important;padding:0 7px}
+${B}.sk-genfill :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave)):not(.active) .title .tname{background:var(--sk-ttlp0)!important}
 /* (in the middle of the bar, also in a narrow window, where the pieces beside it get shorter: its buttons stay free) */
 ${G} .title{padding:0!important} ${G} .title .ridge{display:none}
-${B}.sk-gen:not(.sk-genfill) :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz)) .title .tname{padding:0 clamp(3px,calc((100% - var(--sk-tw,110px))/2 - 14px),25px);
+${B}.sk-gen:not(.sk-genfill) :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave)) .title .tname{padding:0 clamp(3px,calc((100% - var(--sk-tw,110px))/2 - 14px),25px);
   background-origin:content-box;background-position:-25px 0,calc(100% + 25px) 0,0 0}
-${B}.sk-ltr1 :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz)):not(.active) .title .tname.sk-ltr::after{opacity:.5!important}
+${B}.sk-ltr1 :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave)):not(.active) .title .tname.sk-ltr::after{opacity:.5!important}
 /* the player */
 ${M}:not(.minibar):not(.shaded) ${btn('shade')}:active{background:var(--sk-titlebar) -9px -18px}
 ${M}.shaded:not(.minibar) ${btn('shade')}:active{background:var(--sk-titlebar) -9px -27px}
@@ -335,7 +335,7 @@ ${B}.sk-eqx #w-eqz .eqs i{position:absolute;top:0;width:3px;height:7px;backgroun
 ${E} .vs:active .vthumb{background-position:0 -176px}
 /* the playlist: its buttons, scroll handle, pop-up buttons, and rolled up */
 ${P}:not(.shaded) ${btn('shade')}:active{background:var(--sc-plU)} ${P}.shaded ${btn('shade')}:active{background:var(--sc-plD)} ${P} ${btn('close')}:active{background:var(--sc-plX)}
-${B}.sk-genfill :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz)) .title ${btn('shade')}:active{background:var(--sc-plU);opacity:1}
+${B}.sk-genfill :is(.win.lib,.win.dlg,.classic:is(#w-eq,#w-qu,#w-vz,#w-ymwave)) .title ${btn('shade')}:active{background:var(--sc-plU);opacity:1}
 ${P} .pllist::-webkit-scrollbar-thumb:active{background:var(--sc-plThumbOn) center/8px 18px no-repeat}
 ${B}:not(.txtfont).sk-pl #w-pl .pllist{font-family:var(--sk-plfont,var(--font))}
 ${P} .plfoot{z-index:3} ${P} .pb{top:8px} ${B}.sk-pops #w-pl .pb:active{background:none}

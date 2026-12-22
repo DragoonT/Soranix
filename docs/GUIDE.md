@@ -85,7 +85,7 @@ Press `F1`, or main menu > **Guide**. Type a word in the box to find a feature, 
 
 ### Add a skin: drag it onto Soranix
 
-Drag a `.wsz` skin file from a folder and drop it on any Soranix window. It's added to your skins and put on right away.
+Drag a `.wsz` skin file (or the `.zip` it came in) from a folder and drop it on any Soranix window. It's added to your skins and put on right away.
 
 ### Other ways to add a skin
 
@@ -93,6 +93,7 @@ In the **Skin browser** (main menu, or `Alt+S`):
 
 - **Load a skin file (.wsz)...** picks one from your computer.
 - **Open the skins folder** lets you copy in many at once.
+- Or drop several files, or one ZIP full of skins, on Soranix: it adds them all.
 
 ### Look at your skins before you put one on
 

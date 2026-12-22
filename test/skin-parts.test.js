@@ -67,7 +67,7 @@ test('skin buttons: a quick tap shows the pressed picture, the scrollbar rules s
 });
 
 test('skin windows: a drawing in the bottom\'s tile isn\'t repeated along the window', () => {
-  const { calm } = new Function(`${/^function skinCalmBottom\(at\) \{[\s\S]*?\n\}/m.exec(read('skin.js'))[0]}\nreturn { calm: skinCalmBottom };`)();
+  const { calm } = new Function(`${/^const skinSideBottom = [\s\S]*?\n\};/m.exec(read('skin.js'))[0]}\n${/^function skinCalmBottom\(at\) \{[\s\S]*?\n\}/m.exec(read('skin.js'))[0]}\nreturn { calm: skinCalmBottom };`)();
   const N = [20, 20, 30], line = [150, 150, 150], fig = [40, 200, 250], edge = [90, 90, 120];
   const plain = (x, y) => (y === 1 ? line : y === 37 ? edge : N);
   assert.equal(calm(plain), null, 'a plain tile stays');

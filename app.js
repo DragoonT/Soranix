@@ -833,6 +833,7 @@ function renderPL(save = true) {
   } else if (!list.length) {
     box.innerHTML = '<div class="plempty">Playlist is empty.<br>Press ADD or Eject to open your library.</div>';
   } else {
+    box.classList.toggle('mixed', new Set(list.map(svcOfRow)).size > 1);   // (a skin's own colours, unless the services have to be told apart)
     box.innerHTML = list.map((t, i) =>
       `<div class="plrow${S.plSel.has(i) ? ' sel' : ''}${cur && (t.uri === cur.uri || t.id === cur.id) ? ' cur' : ''}${' svc-' + svcOfRow(t)}" data-i="${i}">` +
       `<span class="t">${i + 1}. ${esc(t.artist)} - ${esc(t.name)}</span><span class="d">${fmtLen(t.dur, t.uri)}</span></div>`).join('');
@@ -7909,8 +7910,8 @@ function songExtrasTick() {
   const key = on ? (t.uri || t.id || t.name) : '';
   if (key && key !== songExtrasKey && LS.get('songPopup', false) && window.desktop?.songPopup) {
     const imgs = t.album?.images || [];
-    const c = SKIN.on ? SKIN.colors : {};
-    window.desktop.songPopup({ title: t.name, artist, img: (imgs[1] || imgs[0])?.url || '', bg: c.plBg, fg: c.plNormal, hi: c.plCurrent });
+    const c = SKIN.on ? SKIN.colors : {}, pop = frame => window.desktop.songPopup({ title: t.name, artist, img: (imgs[1] || imgs[0])?.url || '', bg: c.lcdBg, fg: c.lcdText, hi: c.lcdOn, frame: frame && { src: frame.src, pad: frame.pad, h: frame.h } });
+    skinPopFrame(340, 62).then(pop, () => pop(null));   // (in the skin's own frame)
   }
   if (key) songExtrasKey = key;
 }
