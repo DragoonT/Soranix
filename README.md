@@ -486,6 +486,7 @@ lipo -create voice-arm64 voice-x86_64 -output helpers/voice-mac && rm voice-arm6
 | `skin.js` | Classic Winamp skins (.wsz): reads them and dresses every window |
 | `link-watch.js` | Notices copied music links |
 | `search-commands.js` | Search commands (`artist:"Name"`, `year:1994`...) in every service |
+| `display-layout.js` | Where the see-through layer goes and where the page thinks the monitors are, also with different sizes and scales |
 | `installer/` | WiX installer definition and build script |
 | `electron-builder.yml`, `scripts/vmp-sign.js` | Mac and Linux packaging, and castLabs signing for Mac ([docs/SIGNING.md](docs/SIGNING.md)) |
 | `.github/workflows/` | The GitHub Actions builds: the Windows MSI, and Mac and Linux |
