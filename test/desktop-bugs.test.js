@@ -54,3 +54,11 @@ test('a folder added or removed is saved before the folders are read (Soranix ma
   m.call('add-paths', [C]);
   assert.ok(await until(() => m.saved().folders.length === 2, 1500), 'added'); assert.deepEqual(m.saved().folders, [A, C]);
 });
+
+test('a new folder is watched from the start: a song put in it while it is first read is noticed', async t => {
+  const D = folder('D'), m = musicFolders(t, { folders: [], files: [] });
+  const added = m.call('add-paths', [D]); await until(() => m.scans.length);
+  await wait(200); fs.writeFileSync(path.join(D, 'late.mp3'), 'x'); await wait(200);
+  m.scans[0].done([]); await added;
+  assert.ok(await until(() => m.scans.length > 1, 4000), 'the folder is read again');
+});

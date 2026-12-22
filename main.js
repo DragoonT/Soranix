@@ -2308,8 +2308,9 @@ app.whenReady().then(async () => {
   const lfTitles = new Intl.Collator(undefined, { sensitivity: 'base' });
   let lfScanning = Promise.resolve();
   const lfScanAll = (force = false) => (lfScanning = lfScanning.catch(() => {}).then(() => lfScanNow(force)));
-  // your folders or files changed: saved first, since Soranix may be closed before a long reading ends
-  const lfChanged = () => { lfSaveCfg(); return lfScanAll(false); };
+  // your folders or files changed: saved first, since Soranix may be closed before a long reading ends,
+  // and watched from now on, so a song put in a new folder during its first reading is noticed
+  const lfChanged = () => { lfSaveCfg(); lfWatchSync(); return lfScanAll(false); };
   const lfScanNow = async force => {
     const known = {};
     for (const [fp, c] of Object.entries(LF.cache)) if (c) known[fp] = stamp(c);
@@ -2423,14 +2424,14 @@ app.whenReady().then(async () => {
       if (r.canceled || !r.filePaths.length) return null;
       const picked = [];
       for (const p of r.filePaths) { const n = lfNorm(p); if (!LF.folders.includes(n)) LF.folders.push(n); picked.push(n); }
-      const tracks = await lfChanged(); lfWatchSync();
+      const tracks = await lfChanged();
       return { folders: LF.folders, tracks, picked, dlFolder: lfDlFolder() };
     }
     if (fn === 'add-dl-folder') {
       const dir = lfDlFolder();
       try { fs.mkdirSync(dir, { recursive: true }); } catch {}
       if (!LF.folders.includes(dir)) LF.folders.push(dir);
-      const tracks = await lfChanged(); lfWatchSync();
+      const tracks = await lfChanged();
       return { folders: LF.folders, tracks, dlFolder: dir };
     }
     if (fn === 'add-paths') {
@@ -2451,14 +2452,14 @@ app.whenReady().then(async () => {
         }
       }
       if (!addedPaths.size && !addedDirs.length) return null;
-      const tracks = await lfChanged(); lfWatchSync();
+      const tracks = await lfChanged();
       const added = tracks.filter(t => addedPaths.has(t.path) || addedDirs.some(d => t.path.startsWith(d)));
       return added.length ? { folders: LF.folders, tracks, added, dlFolder: lfDlFolder() } : null;
     }
     if (fn === 'remove-folder') {
       const n = lfNorm(arg);
       LF.folders = LF.folders.filter(f => f !== n);
-      const tracks = await lfChanged(); lfWatchSync();
+      const tracks = await lfChanged();
       return { folders: LF.folders, tracks, dlFolder: lfDlFolder() };
     }
     if (fn === 'show-in-folder') {
