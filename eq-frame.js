@@ -48,19 +48,24 @@
     return x;
   }
   // the gain to give each filter so that, together, they play the sliders
+  // (a band the output can't play is left flat: a Bluetooth headset in a call runs at 16 kHz, so
+  //  nothing from 8 kHz up exists there, and a filter up there has no numbers to work with: #107)
+  const heard = (hz, rate) => hz < rate / 2 * 0.98;
   function solvedGains(target, rate) {
+    target = target.map((g, i) => (heard(BANDS[i], rate) ? g : 0));
     if (target.every(g => Math.abs(g) <= FLAT)) return Array(10).fill(0);
-    const qs = BANDS.map((hz, i) => qOf(hz, widths[i], rate));
-    const unit = BANDS.map((_, i) => BANDS.map((hz, j) => dbAt(coeffs(hz, qs[j], 1, rate), BANDS[i], rate)));
+    const ok = BANDS.map(hz => heard(hz, rate));
+    const qs = BANDS.map((hz, i) => (ok[i] ? qOf(hz, widths[i], rate) : 1));
+    const unit = BANDS.map((_, i) => BANDS.map((hz, j) => (ok[i] && ok[j] ? dbAt(coeffs(hz, qs[j], 1, rate), BANDS[i], rate) : i === j ? 1 : 0)));
     let gains = target.slice();
     for (let round = 0; round < 6; round++) {
       const fs = BANDS.map((hz, j) => (Math.abs(gains[j]) > FLAT ? coeffs(hz, qs[j], gains[j], rate) : null));
-      const res = BANDS.map((f, i) => fs.reduce((s, c) => s + (c ? dbAt(c, f, rate) : 0), 0) - target[i]);
+      const res = BANDS.map((f, i) => (ok[i] ? fs.reduce((s, c) => s + (c ? dbAt(c, f, rate) : 0), 0) - target[i] : 0));
       if (res.every(x => Math.abs(x) < 0.01)) break;
       const step = solve(unit, res);
       gains = gains.map((g, j) => Math.max(-LIMIT, Math.min(LIMIT, g - step[j])));
     }
-    return gains;
+    return gains.map(g => (Number.isFinite(g) ? g : 0));
   }
 
   function graph(el) {
@@ -70,7 +75,7 @@
     if (EQ.sink) applySink();
     const src = ctx.createMediaElementSource(el);
     const pre = ctx.createGain();
-    const filters = BANDS.map((hz, i) => { const f = ctx.createBiquadFilter(); f.type = 'peaking'; f.frequency.value = hz; f.Q.value = qOf(hz, widths[i], ctx.sampleRate); f.gain.value = 0; return f; });
+    const filters = BANDS.map((hz, i) => { const f = ctx.createBiquadFilter(); f.type = 'peaking'; if (heard(hz, ctx.sampleRate)) { f.frequency.value = hz; f.Q.value = qOf(hz, widths[i], ctx.sampleRate); } f.gain.value = 0; return f; });
     // boosted sound can go past full scale: held just under it instead of crackling
     const lim = ctx.createDynamicsCompressor();
     lim.threshold.value = -1; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.08;
@@ -119,7 +124,12 @@
     for (const el of EQ.media) {
       // never touched until the equalizer is used: until then the player plays as it always did
       if (!s.on && !EQ.mix && !EQ.wired.has(el)) continue;
-      try { route(graph(el), s); } catch (e) { console.warn('[eq]', e.message); }
+      try { route(graph(el), s); } catch (e) {
+        console.warn('[eq]', e.message);
+        // (once caught, the player's sound only goes where it's sent: never left going nowhere)
+        const g = EQ.wired.get(el);
+        if (g) try { g.path = ''; g.src.disconnect(); g.src.connect(speakers()); } catch {}
+      }
     }
     if (EQ.ctx && EQ.ctx.state !== 'running') EQ.ctx.resume().catch(() => {});
   }

@@ -119,6 +119,42 @@ if (!window.__sx) window.__sx = (() => {
     };
   const cards = j => [...walk(j, 'musicTwoRowItemRenderer').map(two), ...walk(j, 'musicResponsiveListItemRenderer').map(r => (x => x && { ...x, kind: 'track' })(song(r)))].filter(Boolean);
 
+  // a video that says it's another version ("| Reggae Cover", "(Official Live Video)") only matches a
+  // song that says so too: otherwise the original played instead of the video you picked (#106)
+  const sameVersion = (video, song) => {
+    const OTHER = /\b(reggae|cover|remix|live|acoustic|instrumental|karaoke|slowed|sped up|nightcore|8d|mashup|bootleg|orchestral|piano version|metal version|jazz version|lo-?fi)\b/gi;
+    const has = x => new Set((String(x).match(OTHER) || []).map(w => w.toLowerCase()));
+    const s = has(song);
+    return [...has(video)].every(w => s.has(w));
+  };
+
+  // any YouTube video's details as a song row (none: private, removed or blocked here)
+  const videoOf = d => {
+    if (!d?.videoId || !d.title) return null;
+    const t = d.thumbnail?.thumbnails || [];
+    return { videoId: d.videoId, type: d.musicVideoType || '', title: d.title, artists: [String(d.author || '').replace(/ - Topic$/, '')].filter(Boolean), album: '', albumId: '',
+      dur: (Number(d.lengthSeconds) || 0) * 1000, img: t[0]?.url || '', imgLarge: t.at(-1)?.url || '' };
+  };
+
+  // YouTube Music joins a song of its own onto the end of the one playing. When Soranix plays the
+  // next one itself, that song could be heard for a moment (#113): from just before the end, another
+  // song than this one is silent until Soranix's own is loaded (or 10 s have passed)
+  const unhold = () => {
+    const h = window.__sxHold; if (!h) return;
+    clearInterval(h.t); window.__sxHold = null;
+    if (h.el) h.el.muted = false;
+  };
+  const hold = id => {
+    unhold();
+    const h = window.__sxHold = { until: Date.now() + 10000, el: null, t: 0 };
+    h.t = setInterval(() => {
+      if (Date.now() > h.until) return unhold();
+      const now = P()?.getVideoData?.()?.video_id, el = V();
+      if (!now || now === id || !el || el.muted) return;
+      el.muted = true; h.el = el;
+    }, 40);
+  };
+
   return {
     hello() { return { signedIn: !!window.ytcfg?.get?.('LOGGED_IN'), hasPlayer: !!P()?.getPlayerState }; },
     state() {
@@ -188,7 +224,7 @@ if (!window.__sx) window.__sx = (() => {
       const by = (dash ? t.split(/\s-\s/)[0] : String(artist)).toLowerCase();
       const sameArtist = s => s.artists.some(a => { a = a.toLowerCase(); return a.length > 1 && (by.includes(a) || a.includes(by)); });
       const list = songs(await call('search', { query: dash ? t : `${t} ${artist}`, params: 'EgWKAQIIAWoMEA4QChADEAQQCRAF' }))
-        .filter(s => s.type === 'MUSIC_VIDEO_TYPE_ATV' || !s.type);
+        .filter(s => (s.type === 'MUSIC_VIDEO_TYPE_ATV' || !s.type) && sameVersion(title, s.title));
       // only a sure match: same title (version included) and the same artist; otherwise the
       // upload itself plays (game soundtracks, slowed edits and the like often have no song)
       return list.find(s => noFeat(clean(s.title)).toLowerCase() === name && sameArtist(s)) || null;
@@ -209,7 +245,9 @@ if (!window.__sx) window.__sx = (() => {
       P()?.setVolume(v); P()?.unMute?.(); const el = V(); if (el) el.muted = false;
     },
     next() { P()?.nextVideo(); }, prev() { P()?.previousVideo(); },
-    load(id, startMs) { P()?.loadVideoById(String(id), (Number(startMs) || 0) / 1000); },
+    load(id, startMs) { unhold(); P()?.loadVideoById(String(id), (Number(startMs) || 0) / 1000); },
+    // this song is about to end and Soranix has the next one: YouTube Music's own pick isn't heard
+    hold(id) { hold(String(id)); return true; },
     // get a song ready without playing it (a mixed playlist switching over in a moment)
     cue(id) { P()?.cueVideoById(String(id)); return true; },
     async search(q) {
@@ -330,8 +368,9 @@ if (!window.__sx) window.__sx = (() => {
     },
     // one song or video by its id (a pasted / copied link): the same request the queue uses
     async song(id) {
-      const p = walk(await call('music/get_queue', { videoIds: [String(id)] }), 'playlistPanelVideoRenderer')[0];
-      if (!p) return null;
+      const p = walk(await call('music/get_queue', { videoIds: [String(id)] }).catch(() => null), 'playlistPanelVideoRenderer')[0];
+      // (a video that isn't music has no place in YouTube Music's queue: its own details)
+      if (!txt(p?.title)) return videoOf((await call('player', { videoId: String(id) }))?.videoDetails);
       const by = p.longBylineText?.runs || [], thumbs = p.thumbnail?.thumbnails || [];
       const who = by.filter(x => /ARTIST|USER_CHANNEL|PODCAST/.test(pageType(x))).map(x => x.text);
       return { videoId: p.videoId || String(id), type: p.navigationEndpoint?.watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType || '',

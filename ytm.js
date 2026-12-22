@@ -591,7 +591,7 @@ const ytRow = s => s && ({
    once), or with Now Playing > Video on, the music video. Either way it counts as the row. */
 const isVideoRow = t => (t.mvt || (YT.st?.id === t.id ? YT.st.mvType : '')).replace('MUSIC_VIDEO_TYPE_', '') in { OMV: 1, UGC: 1 };
 const ytAudioId = async t => (t.id in YT.audioOf ? YT.audioOf[t.id]
-  : (YT.audioOf[t.id] = await ytCached('audio:' + t.id, YT_KEEP.lookup, () => ytCall('songFor', t.name, t.artist)).catch(() => null)));
+  : (YT.audioOf[t.id] = await ytCached('audio2:' + t.id, YT_KEEP.lookup, () => ytCall('songFor', t.name, t.artist)).catch(() => null)));
 async function ytVersion(t) {
   const self = { videoId: t.id, dur: t.dur };
   if (YT.svc !== 'ytm') return self;   // (SoundCloud: songs only, played as they are)
@@ -772,6 +772,11 @@ function ytWatch() {
   // (at its end by the list's length: the page's length can be the joined stream's)
   const len = (cur && cur.id === sid ? cur.dur : YT.queuedItem?.id === sid ? YT.queuedItem.dur : 0) || 0;
   const atEnd = (st.dur && st.dur - st.pos < 3000) || (len && len - st.pos < 3000);
+  // YouTube Music's own next song isn't heard before ours starts (#113)
+  const more = QU.items.length || S.plCur + 1 < S.now.length || S.repeat || S.shuffle;
+  if (YT.svc === 'ytm' && ours && atEnd && more && st.ps === 1 && !S.sleepEnd && (YT.held !== st.id || Date.now() - YT.heldAt > 8000)) {
+    YT.held = st.id; YT.heldAt = Date.now(); ytCall('hold', st.id).catch(() => {});
+  }
   if (ours && atEnd) { YT.endOfOurs = Date.now(); YT.endedId = sid; } else if (tookOver) YT.endOfOurs = 0;
   // a song of ours ended (from the playlist, or one you queued): next one
   if ((st.ps === 0 && ours) || tookOver) {
@@ -1445,7 +1450,7 @@ function parseMusicLink(text) {
   if (h === 'youtu.be') return /^[\w-]{6,}$/.test(seg[0] || '') ? { svc: 'yt', kind: 'song', id: seg[0], raw: s } : null;
   if (/(^|\.)youtube\.com$/.test(h)) {
     const v = u.searchParams.get('v'), list = u.searchParams.get('list');
-    if (list && !/^(RD|LM$)/.test(list) && (seg[0] === 'playlist' || !v)) return { svc: 'yt', kind: 'playlist', id: list, raw: s };
+    if (list && !/^(RD(?!CLAK)|LM$)/.test(list) && (seg[0] === 'playlist' || !v)) return { svc: 'yt', kind: 'playlist', id: list, raw: s };
     if (v) return { svc: 'yt', kind: 'song', id: v, raw: s };
     if (seg[0] === 'shorts' && seg[1]) return { svc: 'yt', kind: 'song', id: seg[1], raw: s };
     const b = seg[0] === 'browse' || seg[0] === 'channel' ? seg[1] || '' : '';
