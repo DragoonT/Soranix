@@ -139,16 +139,18 @@ async function skinLoadImages(files) {
   }
   return { img, url };
 }
+// (small pictures that are read right back: kept in ordinary memory, not sent to the graphics card and fetched again)
+const SKIN_READ = { willReadFrequently: true };
 function skinCut(bm, x, y, w, h) {
   if (!bm || x + w > bm.width || y + h > bm.height) return '';
   const c = document.createElement('canvas'); c.width = w; c.height = h;
-  c.getContext('2d').drawImage(bm, x, y, w, h, 0, 0, w, h);
+  c.getContext('2d', SKIN_READ).drawImage(bm, x, y, w, h, 0, 0, w, h);
   return c.toDataURL();
 }
 function skinPixel(bm, x, y) {
   if (!bm || x >= bm.width || y >= bm.height) return '';
   const c = document.createElement('canvas'); c.width = c.height = 1;
-  const g = c.getContext('2d'); g.drawImage(bm, x, y, 1, 1, 0, 0, 1, 1);
+  const g = c.getContext('2d', SKIN_READ); g.drawImage(bm, x, y, 1, 1, 0, 0, 1, 1);
   const [r, gg, b] = g.getImageData(0, 0, 1, 1).data;
   return `rgb(${r},${gg},${b})`;
 }
@@ -157,7 +159,7 @@ function skinColors(bm, x, y, w, h) {
   if (!bm || x >= bm.width || y >= bm.height) return [];
   w = Math.min(w, bm.width - x); h = Math.min(h, bm.height - y);
   const c = document.createElement('canvas'); c.width = w; c.height = h;
-  const g = c.getContext('2d'); g.drawImage(bm, x, y, w, h, 0, 0, w, h);
+  const g = c.getContext('2d', SKIN_READ); g.drawImage(bm, x, y, w, h, 0, 0, w, h);
   const d = g.getImageData(0, 0, w, h).data, n = {};
   for (let i = 0; i < d.length; i += 4) { const k = `${d[i]},${d[i + 1]},${d[i + 2]}`; n[k] = (n[k] || 0) + 1; }
   return Object.entries(n).sort((a, b) => b[1] - a[1]);
@@ -256,7 +258,7 @@ function skinTileOdd(at) {
 const skinBottom = at => (skinTileOdd(at) ? { ...skinSideBottom(at), odd: true } : skinCalmBottom(at));
 function skinGenFromPlaylist(p) {
   if (!p || !skinGenFill() || p.width < 276 || p.height < 110) return null;
-  const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g.imageSmoothingEnabled = false; return [c, g]; };
+  const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', SKIN_READ); g.imageSmoothingEnabled = false; return [c, g]; };
   const [, sg] = canvas(p.width, p.height); sg.drawImage(p, 0, 0);
   const px = sg.getImageData(0, 0, p.width, p.height).data;
   const { grip, rows, titleUnder } = skinGenPlan((x, y) => { const i = (y * p.width + x) * 4; return [px[i], px[i + 1], px[i + 2]]; });
@@ -324,7 +326,7 @@ function skinRamp(d, from, to, deep) {   // (deep: what black, the wells, become
 }
 async function skinRecolor(bm, from, to, deep) {
   const c = document.createElement('canvas'); c.width = bm.width; c.height = bm.height;
-  const g = c.getContext('2d'); g.drawImage(bm, 0, 0); const px = g.getImageData(0, 0, c.width, c.height); skinRamp(px.data, from, to, deep); g.putImageData(px, 0, 0);
+  const g = c.getContext('2d', SKIN_READ); g.drawImage(bm, 0, 0); const px = g.getImageData(0, 0, c.width, c.height); skinRamp(px.data, from, to, deep); g.putImageData(px, 0, 0);
   const blob = await new Promise(r => c.toBlob(r)); return [await createImageBitmap(blob), URL.createObjectURL(blob)];
 }
 

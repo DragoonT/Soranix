@@ -116,6 +116,7 @@
     if (!root) return;
     if (root.nodeType === Node.TEXT_NODE) return translateText(root);
     if (root.nodeType !== Node.ELEMENT_NODE && root.nodeType !== Node.DOCUMENT_NODE) return;
+    if (root.nodeType === Node.ELEMENT_NODE && root.matches('.plrow, .upn-row, .mx-song, #grid tr[data-i]')) return;   // (songs: never translated, see isUserContent)
     if (root.nodeType === Node.ELEMENT_NODE) for (const a of ATTRS) translateAttribute(root, a);
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let n; while ((n = walker.nextNode())) translateText(n);

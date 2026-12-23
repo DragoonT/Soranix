@@ -90,8 +90,8 @@ test('Up Next: REM on a row that started playing a moment ago leaves the playing
 // renderPL itself, on a page that only has its button and list
 function drawPl(rows) {
   const els = {}, $ = s => (els[s] ??= { classList: { toggle() {} } });
-  new Function('$', 'plUp', 'plRows', 'S', 'updPlTime', 'LS', 'renderStatus', 'svcOfRow', 'esc', 'fmtLen', cut('function renderPL(', '/* "selected time') + 'renderPL(false);')(
-    $, () => true, () => rows, { plSel: new Set() }, () => {}, {}, () => {}, () => 'yt', String, String);
+  new Function('$', 'plUp', 'plRows', 'S', 'updPlTime', 'LS', 'renderStatus', 'svcOfRow', 'esc', 'fmtLen', 'plDraw', cut('function renderPL(', '/* "selected time') + 'renderPL(false);')(
+    $, () => true, () => rows, { plSel: new Set() }, () => {}, {}, () => {}, () => 'yt', String, String, () => {});
   return els;
 }
 test('"Save playlist window" can be pressed as soon as PL has songs', () => {

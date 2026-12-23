@@ -825,6 +825,23 @@ function plRemove() {
   if (plUp()) return plUpRemove();
   S.pl = S.pl.filter((_, i) => !S.plSel.has(i)); S.plSel.clear(); renderPL();
 }
+/* The rows of the playlist window, [class, what's in it] each. Only what changed is touched: the next song in a list of
+   5,000 is two rows, not 5,000 new ones (that took 100 ms, a visible hitch at every song). */
+const PLD = { rows: [], first: null };
+function plDraw(box, rows) {
+  const old = PLD.rows, html = (r, i) => `<div class="${r[0]}" data-i="${i}">${r[1]}</div>`, n = rows.length;
+  // (the same number of rows or more, and the ones on screen are the ones drawn here; a shorter list is drawn anew)
+  const same = old.length > 0 && n >= old.length && box.childElementCount === old.length && box.firstElementChild === PLD.first, diff = [];
+  if (same) for (let i = 0; i < old.length && diff.length <= 60; i++) if (old[i][1] !== rows[i][1]) diff.push(i);
+  if (!same || diff.length > 60) box.innerHTML = rows.map(html).join('');
+  else {
+    const at = box.children; for (const i of diff) at[i].innerHTML = rows[i][1];
+    // (a class can also have been changed by a click on a row, or while one is dragged: compared with the row itself)
+    let el = box.firstElementChild; for (let i = 0; i < old.length; i++, el = el.nextElementSibling) if (el.className !== rows[i][0]) el.className = rows[i][0];
+    if (n > old.length) box.insertAdjacentHTML('beforeend', rows.slice(old.length).map((r, k) => html(r, old.length + k)).join(''));
+  }
+  PLD.rows = rows; PLD.first = box.firstElementChild;
+}
 function renderPL(save = true) {
   const box = $('#pllist'), up = plUp(), list = plRows();
   // the playing song is marked only while the window is what plays
@@ -835,9 +852,8 @@ function renderPL(save = true) {
     box.innerHTML = '<div class="plempty">Playlist is empty.<br>Press ADD or Eject to open your library.</div>';
   } else {
     box.classList.toggle('mixed', new Set(list.map(svcOfRow)).size > 1);   // (a skin's own colours, unless the services have to be told apart)
-    box.innerHTML = list.map((t, i) =>
-      `<div class="plrow${S.plSel.has(i) ? ' sel' : ''}${cur && (t.uri === cur.uri || t.id === cur.id) ? ' cur' : ''}${' svc-' + svcOfRow(t)}" data-i="${i}">` +
-      `<span class="t">${i + 1}. ${esc(t.artist)} - ${esc(t.name)}</span><span class="d">${fmtLen(t.dur, t.uri)}</span></div>`).join('');
+    plDraw(box, list.map((t, i) => [`plrow${S.plSel.has(i) ? ' sel' : ''}${cur && (t.uri === cur.uri || t.id === cur.id) ? ' cur' : ''} svc-${svcOfRow(t)}`,
+      `<span class="t">${i + 1}. ${esc(t.artist)} - ${esc(t.name)}</span><span class="d">${fmtLen(t.dur, t.uri)}</span>`]));
   }
   updPlTime();
   $('#mx-save').disabled = !list.length;   // (My playlists: "Save playlist window")
@@ -2099,10 +2115,12 @@ function reportPlayer(dragging = false) {
    windows, open menus and pop-ups), so the see-through layer is shaped like the windows and
    screenshot tools / window pickers see what's behind everywhere else. */
 let lastShape = '';
+// (live lists the browser keeps itself: a search through the whole page 7 times a second took longer the longer your lists were)
+const SHAPE = Object.fromEntries([['win', 'win'], ['menu', 'menu'], ['fly', 'svcfly'], ['dlg', 'dlg-back']].map(([k, c]) => [k, document.getElementsByClassName(c)]));
+const shapePopups = () => [...SHAPE.menu, ...SHAPE.fly, ...[...SHAPE.dlg].flatMap(d => d.classList.contains('dlg-float') ? [d] : [...d.children].filter(c => c.classList.contains('dlg')))];
 function reportShape() {
   if (!window.desktop?.layerShape) return;
   const full = MD.fullscreen;
-  const popupRects = () => $$('.menu, .svcfly, .dlg-back.dlg-float, .dlg-back:not(.dlg-float) > .dlg');
   const rectOfElement = el => {
     const r = el.getBoundingClientRect(), M = 10; // room for the soft shadow
     const x = Math.max(0, Math.floor(r.left) - M), y = Math.max(0, Math.floor(r.top) - M);
@@ -2111,9 +2129,9 @@ function reportShape() {
   let rects;
   if (full) {
     rects = full.displayIds.map(id => displays().find(d => d.id === id)).filter(Boolean).map(displayBounds);
-    rects.push(...popupRects().map(rectOfElement));
+    rects.push(...shapePopups().map(rectOfElement));
   } else {
-    rects = [...$$('.win:not(.hidden)'), ...popupRects()].flatMap(el => skinCutRects(el) || rectOfElement(el));
+    rects = [...[...SHAPE.win].filter(w => !w.classList.contains('hidden')), ...shapePopups()].flatMap(el => skinCutRects(el) || rectOfElement(el));
   }
   rects = rects.filter(r => r.width > 0 && r.height > 0);
   const key = JSON.stringify([!!full, rects]);
