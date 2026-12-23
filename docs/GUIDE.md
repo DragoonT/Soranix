@@ -85,19 +85,19 @@ Press `F1`, or main menu > **Guide**. Type a word in the box to find a feature, 
 
 ### Add a skin: drag it onto Soranix
 
-Drag a Winamp skin file, classic (`.wsz`) or modern (`.wal`), or the `.zip` it came in, from a folder and drop it on any Soranix window. It's added to your skins and put on right away.
+Drag a Winamp skin file, classic (`.wsz`) or modern (`.wal`), a Windows Media Player skin (`.wmz`), or the `.zip` it came in, from a folder and drop it on any Soranix window. It's added to your skins and put on right away.
 
 ### Other ways to add a skin
 
 In the **Skin browser** (main menu, or `Alt+S`):
 
-- **Load a skin file (.wsz, .wal)...** picks one from your computer.
+- **Load a skin file (.wsz, .wal, .wmz)...** picks one from your computer.
 - **Open the skins folder** lets you copy in many at once.
 - Or drop several files, or one ZIP full of skins, on Soranix: it adds them all.
 
 ### Look at your skins before you put one on
 
-Main menu > **Skin browser**, or `Alt+S`. Click a name, or go through them with the arrow keys or the mouse wheel over the picture, and see the skin on the left. Classic skins (`.wsz`) come first, modern ones (`.wal`) below them. **Apply**, `Enter` or a double-click puts it on.
+Main menu > **Skin browser**, or `Alt+S`. Click a name, or go through them with the arrow keys or the mouse wheel over the picture, and see the skin on the left. Classic skins (`.wsz`) come first, modern ones (`.wal`) below them, then Windows Media Player ones (`.wmz`). **Apply**, `Enter` or a double-click puts it on.
 
 ### Where to find skins
 
@@ -127,6 +127,12 @@ Skins made for Winamp 3 and 5 work too: their own shape, buttons, small bar and 
 - colour themes: main menu > **Colours of this skin**.
 
 A skin's crossfade button does nothing: Soranix has no crossfade.
+
+### Windows Media Player skins (.wmz)
+
+Skins made for Windows Media Player 7 to 11 work too: their shape, buttons, sliders, opening lids and drawers, moving pictures and extra windows. They play what Soranix plays: the song's name and time, volume, equalizer, playlist, and the cover where Media Player showed a film. Right-click the player for the main menu. Their "full mode" button opens the Library.
+
+What they can't do here: open websites, play their own sounds, or change video settings.
 
 ### Use the skin's own mouse cursors
 

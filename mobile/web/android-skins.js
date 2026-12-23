@@ -1,6 +1,6 @@
 /* Soranix for Android: skins. On the desktop they're files in a Skins folder (main.js); here the
    ones that come with Soranix are packed into the app (www/skins, listed in list.json by
-   sync-web.js), and the ones you load (.wsz or .wal, from Android's file picker) are kept in the app's
+   sync-web.js), and the ones you load (.wsz, .wal or .wmz, from Android's file picker) are kept in the app's
    own storage (IndexedDB). The same calls as the desktop's window.desktop.skins. */
 (() => {
   const open = () => new Promise((res, rej) => {
@@ -15,7 +15,7 @@
       t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error);
     });
   };
-  const skinName = n => { const b = String(n || '').split(/[\\/]/).pop(); if (!/\.(wsz|wal|zip)$/i.test(b)) throw new Error('not a skin file'); return b; };
+  const skinName = n => { const b = String(n || '').split(/[\\/]/).pop(); if (!/\.(wsz|wal|wmz|zip)$/i.test(b)) throw new Error('not a skin file'); return b; };
   let builtin = null;
   const builtins = async () => builtin ||= await fetch('skins/list.json').then(r => r.json()).catch(() => []);
   const FN = {
@@ -30,7 +30,8 @@
     },
     async add(name, bytes) {
       const b = new Uint8Array(bytes);
-      if (b.length > 20e6 || new DataView(b.buffer, b.byteOffset).getUint32(0, true) !== 0x04034b50) throw new Error('not a skin file (a .wsz or .wal is a ZIP)');
+      const wmz = /\.wmz$/i.test(String(name)), sig = b.length > 4 ? new DataView(b.buffer, b.byteOffset).getUint32(0, true) : 0;
+      if (b.length > (wmz ? 80e6 : 20e6) || (sig !== 0x04034b50 && !(wmz && sig === 0x00010001))) throw new Error('not a skin file (a .wsz, .wal or .wmz is a ZIP)');
       const n = skinName(name);
       await tx('readwrite', s => s.put(b.buffer.slice(b.byteOffset, b.byteOffset + b.length), n));
       return n;

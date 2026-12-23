@@ -224,7 +224,7 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 - **Settings > Language**: English, Bahasa Melayu, Brazilian Portuguese, Russian or Swedish. The first start follows your system's language.
 
 **Skins and equalizer**
-- Winamp skins, classic (`.wsz`) and modern (`.wal`, made for Winamp 3 and 5): drop one in or pick it in the Skin browser. The player, equalizer, playlist, library and every other window follow it. **Soranix (no skin)** goes back.
+- Winamp skins, classic (`.wsz`) and modern (`.wal`, made for Winamp 3 and 5), and Windows Media Player skins (`.wmz`): drop one in or pick it in the Skin browser. The player, equalizer, playlist, library and every other window follow it. **Soranix (no skin)** goes back.
 - **Skin browser** (main menu, or `Alt+S`): go through your skins and see each one before you put it on.
 - **Built-in skins:** new installs start with Soranix's own look, no skin. Included: Classic, Classic Amber, Classic Cherry, Classic Emerald, Bento Classified and Nucleo NLog.
 - **The logo:** a skin shows its own logo. Turn on **Settings > Soranix's logo on skins** to have Soranix's there, in its service's color (green Spotify, red YouTube Music, orange SoundCloud, light blue Local player, violet Navidrome, orange and black Plex, mint green Radio, teal TuneIn, blue Pandora). Either way, a click there switches the music service. The library's and Now Playing's buttons wear the skin's colors.
@@ -501,6 +501,7 @@ lipo -create voice-arm64 voice-x86_64 -output helpers/voice-mac && rm voice-arm6
 | `skin-browser.js` | The Skin browser window: a picture of every skin, and Apply |
 | `skin.js`, `skin-windows.js`, `skin-parts.js` | Classic Winamp skins (.wsz): reads them and dresses every window |
 | `wal.js` | Modern Winamp skins (.wal): their layout, and their scripts, run boxed in (no files, no network) |
+| `wmz.js`, `wmz-script.js` | Windows Media Player skins (.wmz): their windows, moving pictures and scripts, boxed in the same way |
 | `link-watch.js` | Notices copied music links |
 | `search-commands.js` | Search commands (`artist:"Name"`, `year:1994`...) in every service |
 | `display-layout.js` | Where the see-through layer goes and where the page thinks the monitors are, also with different sizes and scales |

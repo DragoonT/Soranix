@@ -19,7 +19,7 @@ test('a skin is found by any words of its name, in any order', () => {
 
 test('classic skins (.wsz) stand above the modern ones (.wal)', () => {
   const order = new Function(`${line('skbModern')}\n${line('skbOrder')}\nreturn skbOrder;`)();
-  assert.deepEqual(order(['Classic.wsz'], ['A.wal', 'b.wsz', 'Classic.wsz', 'c.zip', 'D.WAL']), ['', 'Classic.wsz', 'b.wsz', 'c.zip', 'A.wal', 'D.WAL']);
+  assert.deepEqual(order(['Classic.wsz'], ['A.wal', 'A.wmz', 'b.wsz', 'Classic.wsz', 'c.zip', 'D.WAL']), ['', 'Classic.wsz', 'b.wsz', 'c.zip', 'A.wal', 'D.WAL', 'A.wmz']);
   assert.deepEqual(order([], []), ['']);
 });
 

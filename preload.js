@@ -100,7 +100,7 @@ contextBridge.exposeInMainWorld('desktop', {
   onThumbCmd: cb => ipcRenderer.on('thumb-cmd', (_e, cmd) => cb(cmd)),
   // Settings > Minimize to tray / Open when Windows starts: tray({ tray, startup }) -> { tray, startup }
   tray: change => ipcRenderer.invoke('tray', change || null),
-  // Skins (.wsz, .wal) in the Skins folder: skins('list') / ('read', name) / ('add', name, bytes) / ('remove', name) / ('folder')
+  // Skins (.wsz, .wal, .wmz) in the Skins folder: skins('list') / ('read', name) / ('add', name, bytes) / ('remove', name) / ('folder')
   skins: (fn, name, bytes) => ipcRenderer.invoke('skins', fn, name, bytes),
   presets: (fn, name, text) => ipcRenderer.invoke('presets', fn, name, text),
   // Links: follow a short link, the link Soranix was started with, watch the clipboard for copied

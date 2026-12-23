@@ -77,13 +77,13 @@ async function skinShot(name) {
 }
 
 /* ---- the window */
-const skbTitle = n => (n ? n.replace(/\.(wsz|wal|zip)$/i, '').replace(/_/g, ' ') : tr('Soranix (no skin)'));
+const skbTitle = n => (n ? n.replace(/\.(wsz|wal|wmz|zip)$/i, '').replace(/_/g, ' ') : tr('Soranix (no skin)'));
 const skbFind = (names, q, title) => { const w = q.toLowerCase().split(/\s+/).filter(Boolean); return names.filter(n => { const t = title(n).toLowerCase(); return w.every(x => t.includes(x)); }); };
 // where a key goes in a list of n: the new place, or -1 for a key that doesn't move
 const skbStep = (i, n, key) => { const to = { ArrowDown: i + 1, ArrowUp: i - 1, PageDown: i + 10, PageUp: i - 10, Home: 0, End: n - 1 }[key]; return to === undefined || !n ? -1 : Math.max(0, Math.min(n - 1, to)); };
-const skbModern = n => /\.wal$/i.test(n);
-// the list in its order: no skin, the classic ones (Soranix's own first), then the modern ones
-const skbOrder = (own, mine) => { const more = mine.filter(n => !own.includes(n)); return ['', ...own, ...more.filter(n => !skbModern(n)), ...more.filter(skbModern)]; };
+const skbModern = n => /\.wal$/i.test(n), skbWmp = n => /\.wmz$/i.test(n);
+// the list in its order: no skin, the classic ones (Soranix's own first), then the modern ones, then Windows Media Player's
+const skbOrder = (own, mine) => { const more = mine.filter(n => !own.includes(n)); return ['', ...own, ...more.filter(n => !skbModern(n) && !skbWmp(n)), ...more.filter(skbModern), ...more.filter(skbWmp)]; };
 const skbOn = () => (SKIN.on ? SKIN.name : '');
 
 async function skbLoad() {
@@ -98,7 +98,7 @@ function skbList() {
   const is = JSON.stringify([SKB.shown, skbOn(), tr('No skin has that in its name.'), tr('Classic skins (.wsz)')]);
   if (is === SKB.is && box.firstChild) { skbRowSel(); return skbInfo(); }
   SKB.is = is;
-  const part = n => (!n ? '' : skbModern(n) ? 'Modern skins (.wal)' : 'Classic skins (.wsz)'), count = p => SKB.shown.filter(n => part(n) === p).length;
+  const part = n => (!n ? '' : skbWmp(n) ? 'Media Player skins (.wmz)' : skbModern(n) ? 'Modern skins (.wal)' : 'Classic skins (.wsz)'), count = p => SKB.shown.filter(n => part(n) === p).length;
   const head = (p, was) => (p && p !== was ? `<div class="mx-head skb-sec" role="presentation"><span>${esc(tr(p))}</span><b>${count(p)}</b></div>` : '');
   box.innerHTML = SKB.shown.map((n, i) => head(part(n), i ? part(SKB.shown[i - 1]) : '') + `<div class="mx-list${n === SKB.sel ? ' sel' : ''}" data-i="${i}" id="skb-${i}" role="option" aria-selected="${n === SKB.sel}" title="${esc(skbTitle(n))}"><i class="${n === skbOn() ? 'set-led on' : 'set-gap'}"></i><span class="n">${esc(skbTitle(n))}</span></div>`).join('') ||
     `<div class="mx-empty">${esc(tr('No skin has that in its name.'))}</div>`;

@@ -164,6 +164,7 @@ async function walOpen(files, name = '') {
   return W;
 }
 function walClose(W) {
+  if (W.wmz) return wmzClose(W);   // (a Windows Media Player skin: wmz.js)
   walStop(W);
   for (const p of W.pics.values()) p.close?.();
   for (const f of W.fonts.values()) if (f.face) document.fonts.delete(f.face);
@@ -657,6 +658,7 @@ function walSlid(W, o, f, end) {
 /* ---- on the screen: the skin's windows in Soranix's (main -> the player, eq -> the equalizer, thinger -> its own small window) */
 const WAL_BOX = { main: 'main', eq: 'eqz', thinger: 'wx' };
 function walWear(W) {
+  if (W.wmz) return wmzWear(W);
   W.live = true; W.boxes = new Map(); W.sys = { tag: 'system', id: '', a: Object.create(null), kids: [], W }; W.set = Math.max(0, W.sets.findIndex(s => s.name === walCfg(W, 'theme'))); W.cuts.clear();
   for (const [cont, box] of Object.entries(WAL_BOX)) { const L = walLayout(W, cont); if (L) walPut(W, L, box); }
   walScripts(W, [...W.boxes.values()].flatMap(b => b.win.scripts).concat(W.scripts.map(s => ({ ...s, group: W.boxes.get('main')?.win.o || null }))));
@@ -688,7 +690,7 @@ function walSwitch(W, cont, which) {
 }
 // Winamp's double-click on the title: the skin's own small bar if it has one, or null (then Soranix's own mini bar)
 function walShade(w) {
-  const W = SKIN.wal, b = W && [...W.boxes.values()].find(x => winEl(x.win.box) === w), to = b?.win.layouts.find(l => (b.win.o.id === 'shade') !== (l === 'shade'));
+  const W = SKIN.wal; if (W?.wmz) return false; const b = W && [...W.boxes.values()].find(x => winEl(x.win.box) === w), to = b?.win.layouts.find(l => (b.win.o.id === 'shade') !== (l === 'shade'));
   return !!to && b.win.layouts.includes('shade') && !w.matches('.shaded,.minibar') && walSwitch(W, b.win.cont, to);
 }
 function walStop(W) {
@@ -788,7 +790,7 @@ function walMove(W, o, now) {
   return on;
 }
 function walTick(now) {
-  const W = SKIN.wal; if (!W?.live) return false; let busy = false; walNews(W);
+  const W = SKIN.wal; if (!W?.live) return false; if (W.wmz) return wmzTick(W, now); let busy = false; walNews(W);
   for (const b of W.boxes.values()) {
     const L = b.win, w = winEl(L.box); if (w.classList.contains('hidden') || w.matches('.shaded,.minibar') || !L.cv.isConnected) continue;
     const sig = [L.k, walZ(), devicePixelRatio, W.set]; let shape = ''; const seen = o => {
@@ -809,14 +811,15 @@ function walTick(now) {
   return busy;
 }
 // the shape of a window that isn't a rectangle: rows of what is painted, or null
-function walRects(L) {
-  const [, g] = skinCanvas(L.w, L.h); walPaint(g, L.o, { ...WAL_LIVE, vis: () => {} }, true); const d = g.getImageData(0, 0, L.w, L.h).data, out = []; let last = '', area = 0;
+const walRects = L => walShape(L.w, L.h, g => walPaint(g, L.o, { ...WAL_LIVE, vis: () => {} }, true));
+function walShape(W, H, paint, all) {
+  const L = { w: W, h: H }, [, g] = skinCanvas(W, H); paint(g); const d = g.getImageData(0, 0, W, H).data, out = []; let last = '', area = 0;
   for (let y = 0; y < L.h; y += 2) {
     const runs = [], on = x => d[(y * L.w + x) * 4 + 3] > 16 || (y + 1 < L.h && d[((y + 1) * L.w + x) * 4 + 3] > 16), h = Math.min(2, L.h - y);
     for (let x = 0; x < L.w; x++) if (on(x)) { const s = x; let gap = 0; while (x < L.w && gap < 4) { gap = on(x) ? 0 : gap + 1; x++; } runs.push([s, x - s - gap]); area += (x - s - gap) * h; }
     const key = runs.join('|'); if (key && key === last) for (let i = out.length - runs.length; i < out.length; i++) out[i][3] += h; else for (const [x, w] of runs) out.push([x, y, w, h]); last = key;
   }
-  return area > L.w * L.h * .985 || !area ? null : out;
+  return all ? out : area > L.w * L.h * .985 || !area ? null : out;
 }
 // the pieces of the screen a window in a modern skin covers (reportShape), or null for a plain one
 function walCutRects(el) {
@@ -837,7 +840,7 @@ function walFrame(W, w, h, tall) {
   const t = walGet(o, 'window.titlebar.title'), close = (() => { let b = null; walEach(o, k => { if (walLow(k.a.action) === 'close') b ||= walPic(W, k.a.image); }); return b; })();
   return { c, title: t && walColor(W, t.a.color), close };
 }
-function walClassic(W) {
+function walClassic(W, shot) {   // (shot: a picture of the player instead, for a skin without a frame of its own)
   const col = (or, ...ids) => { for (const i of ids) { const c = walColor(W, i); if (c) return c; } return or; }, list = ['wasabi.list.background', 'studio.list.background'], bg = col('rgb(0,0,0)', ...list), hex = c => '#' + skinRgb(c).map(v => v.toString(16).padStart(2, '0')).join('');
   const own = W.colors.size > 5, C = { bg, text: col('rgb(0,255,0)', 'wasabi.list.text', 'pledit.text', 'studio.list.text'), pl: col('', 'pledit.text', 'wasabi.list.text'), cur: col('rgb(255,255,255)', 'pledit.text.current', 'wasabi.list.text.current'), sel: col('rgb(0,0,198)', 'wasabi.list.text.selected.background', 'studio.list.item.selected'), win: col(bg, 'wasabi.window.background'), winText: col('', 'wasabi.window.text', 'wasabi.list.text'), head: col('', 'wasabi.list.column.background', 'studio.list.column.background'), headText: col('', 'wasabi.list.column.text', 'studio.list.column.text'), btn: col('', 'wasabi.button.text'), line: col('', 'wasabi.border.sunken') };
   const out = { img: {}, text: {}, metal: null, title: '' }, L = walLayout(W, 'main'), F = walFrame(W, 300, 180), T = walFrame(W, 300, 180, true) || F;
@@ -845,7 +848,7 @@ function walClassic(W) {
   // the metal: the frame's own colour, or the most of the player's picture that isn't nearly black or white
   const most = (cv, x, y, w, h) => { const [, g] = skinCanvas(w, h); g.drawImage(cv, x, y, w, h, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data, n = {}; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200) { const k = `${d[i] >> 4},${d[i + 1] >> 4},${d[i + 2] >> 4}`, m = n[k] ||= [0, 0, 0, 0]; m[0]++; for (let j = 0; j < 3; j++) m[j + 1] += d[i + j]; } return Object.values(n).sort((a, b) => b[0] - a[0]).map(m => [m[0], ...m.slice(1).map(v => Math.round(v / m[0]))]); };
   if (F) out.metal = most(F.c, 60, 1, 180, 12)[0].slice(1);
-  else if (L) { const [c, g] = skinCanvas(L.w, L.h); walPaint(g, L.o, { ...WAL_SAMPLE, vis: () => {}, plain: true }, true); const all = most(c, 0, 0, L.w, L.h), lum = m => (m[1] * 3 + m[2] * 6 + m[3]) / 10; const m = all.map(x => [x[0] * (lum(x) > 45 && lum(x) < 200 ? 3 : .15) * (1 + (Math.max(...x.slice(1)) - Math.min(...x.slice(1))) / 160), x]).sort((a, b) => b[0] - a[0])[0]?.[1]; if (m) { const up = Math.max(1, 52 / Math.max(1, lum(m))); out.metal = m.slice(1).map(v => Math.min(255, Math.round(v * up))); } }
+  else if (L || shot) { let c = shot?.c, g; if (!c) { [c, g] = skinCanvas(L.w, L.h); walPaint(g, L.o, { ...WAL_SAMPLE, vis: () => {}, plain: true }, true); } const all = most(c, 0, 0, c.width, c.height), lum = m => (m[1] * 3 + m[2] * 6 + m[3]) / 10; const m = all.map(x => [x[0] * (lum(x) > 45 && lum(x) < 200 ? 3 : .15) * (1 + (Math.max(...x.slice(1)) - Math.min(...x.slice(1))) / 160), x]).sort((a, b) => b[0] - a[0])[0]?.[1]; if (m) { const up = Math.max(1, 52 / Math.max(1, lum(m))); out.metal = m.slice(1).map(v => Math.min(255, Math.round(v * up))); } }
   // (a frame can be white or black; the pictures that only follow its colour stay readable in something softer)
   const l = out.metal && (out.metal[0] * 3 + out.metal[1] * 6 + out.metal[2]) / 10, k = !out.metal ? 1 : l > 160 ? 160 / l : l < 48 ? 0 : 1, soft = out.metal?.map(v => Math.round(k ? v * k : v + 48 - l));
   const css = c => `rgb(${c})`, metal = css(soft || [90, 90, 100]); out.metal = soft || null;
@@ -919,6 +922,7 @@ function walPledit(W, F, C, metal) {
 }
 /* the skin in the Skin browser: its player and equalizer where the classic picture has them (cv: skinShotDraw's, twice as big) */
 function walShot(W, cv) {
+  if (W.wmz) return wmzShot(W, cv);
   const g = cv.getContext('2d'), L = ['main', 'eq'].map(k => walLayout(W, k)).filter(Boolean); g.setTransform(1, 0, 0, 1, 0, 0); g.imageSmoothingEnabled = false;
   const plain = L[0]?.w === 275 && L[0].h === 116 && (!L[1] || (L[1].w === 275 && L[1].h === 116)); let y = 0; g.clearRect(0, 0, cv.width, plain && !L[1] ? 232 : 464);
   const k = plain ? 2 : Math.min(2, 550 / Math.max(...L.map(l => l.w)), 460 / L.reduce((n, l) => n + l.h, 0));
@@ -931,5 +935,6 @@ const WAL_CSS = `
 body.skinned.skinned.skinned .win.classic.wal-on:not(.shaded):not(.minibar) > .zoom{width:var(--walw)!important;height:var(--walh)!important;min-height:0;padding:0;border:0;background:none!important;box-shadow:none;clip-path:none}
 .win.classic.wal-on:not(.shaded):not(.minibar) > .zoom > :not(.wal){display:none!important}
 .win.classic.wal-on:not(.shaded):not(.minibar) > .zoom > .wal{display:block;width:100%;height:100%;image-rendering:pixelated;touch-action:none}
+.win.classic.wal-on:not(.shaded):not(.minibar) > .zoom > .wal.wmz{image-rendering:auto}
 html.desktop .win.classic.wal-cut::after{display:none}
 `;

@@ -47,7 +47,7 @@ async function zipList(blob) {
 async function zipRead(blob, x, most = 6e7) {
   let d = await skinBytes(blob, x.at, x.at + x.size + 2048);
   if (d.length < 30) throw new Error('cut off');
-  const v = new DataView(d.buffer); if (v.getUint32(0, true) !== 0x04034b50) throw new Error('damaged');
+  const v = new DataView(d.buffer), here = v.getUint32(0, true) === 0x04034b50 || (!x.at && new TextDecoder().decode(d.subarray(30, 30 + v.getUint16(26, true))).replace(/\\/g, '/') === x.name); if (!here) throw new Error('damaged');
   const start = 30 + v.getUint16(26, true) + v.getUint16(28, true);
   if (start + x.size > d.length) d = await skinBytes(blob, x.at, x.at + start + x.size);
   const raw = d.subarray(start, start + x.size);
@@ -71,6 +71,14 @@ async function unzipModern(blob, list, at) {
   for (let i = 0; i < want.length && room > 0; i += 16) await Promise.all(want.slice(i, i + 16).map(async x => { try { const b = await zipRead(blob, x, 3e7); if ((room -= b.length) > 0) files[x.name.slice(dir.length).toLowerCase()] = b; } catch {} }));
   return files;
 }
+// a Windows Media Player skin (.wmz: wmz.js) has a .wms
+async function unzipWmz(blob, list) {
+  const files = Object.create(null), want = list.filter(x => !x.locked && /\.(wms|js|png|bmp|jpe?g|gif)$/i.test(x.name)).slice(0, 3000); let room = 1.2e8;
+  if (list.find(x => /\.wms$/i.test(x.name)).locked) throw new Error('it is locked with a password');
+  for (let i = 0; i < want.length && room > 0; i += 16) await Promise.all(want.slice(i, i + 16).map(async x => { try { const b = await zipRead(blob, x, 3e7); if ((room -= b.length) > 0) files[walPath(x.name)] = b; } catch {} }));
+  return files;
+}
+const skinWmz = files => Object.keys(files).some(k => k.endsWith('.wms'));
 const skinReal = x => !x.name.endsWith('/') && !/(^|\/)(__MACOSX\/|\._)/i.test(x.name);
 const skinBase = n => n.split('/').pop().toLowerCase(), skinDir = n => n.slice(0, n.lastIndexOf('/') + 1).toLowerCase();
 /* which files are the skin: name -> its place in the list. The folder with the player's picture and the most of the others; what it doesn't
@@ -88,9 +96,10 @@ async function unzipSkin(buf, inner) {
   const blob = new Blob([buf]), list = (await zipList(blob)).filter(skinReal);
   if (!list.length) throw new Error('not a ZIP file, or a damaged one');
   const modern = skinModern(list.map(x => x.name)); if (modern >= 0) return unzipModern(blob, list, modern);
+  if (list.some(x => /\.wms$/i.test(x.name))) return unzipWmz(blob, list);
   const pick = skinPick(list.map(x => x.name)), files = {};
   if (!pick) {   // (a skin inside the ZIP)
-    const z = !inner && list.find(x => /\.(wsz|wal|zip)$/i.test(x.name) && !x.locked);
+    const z = !inner && list.find(x => /\.(wsz|wal|wmz|zip)$/i.test(x.name) && !x.locked);
     return z ? unzipSkin(await zipRead(blob, z), true) : files;
   }
   if (Object.values(pick).every(i => list[i].locked || !/\.(bmp|png)$/i.test(list[i].name))) throw new Error('it is locked with a password');
@@ -323,14 +332,14 @@ async function skinRecolor(bm, from, to, deep) {
 async function skinRead(name) {
   const bytes = await window.desktop.skins('read', name);
   let files = await unzipSkin(bytes.buffer ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : bytes), wal = null, metal = '';
-  if (files['skin.xml']) {   // (a modern skin: its own player and equalizer, and classic pictures in its look for the other windows)
-    wal = await walOpen(files, name); files = {};
-    const like = walClassic(wal); metal = like.metal ? `rgb(${like.metal})` : ''; wal.look = { metal, title: like.title, bg: like.bg };
+  const wmz = skinWmz(files); if (wmz || files['skin.xml']) {   // (a modern skin: its own player and equalizer, and classic pictures in its look for the other windows)
+    wal = await (wmz ? wmzOpen : walOpen)(files, name); files = {};
+    let like; try { like = wmz ? await wmzClassic(wal) : walClassic(wal); } catch (e) { walClose(wal); throw e; } metal = like.metal ? `rgb(${like.metal})` : ''; wal.look = { metal, title: like.title, bg: like.bg };
     for (const [k, c] of Object.entries(like.img)) files[k + '.png'] = new Uint8Array(await (await new Promise(r => c.toBlob(r))).arrayBuffer());
     for (const [k, t] of Object.entries(like.text)) files[k + '.txt'] = new TextEncoder().encode(t);
   }
   const { img, url } = await skinLoadImages(files);
-  if (!wal && SKIN_PICS.filter(k => img[k]).length < 3) throw new Error('this isn\'t a Winamp skin (no main.bmp or skin.xml)');
+  if (!wal && SKIN_PICS.filter(k => img[k]).length < 3) throw new Error('this isn\'t a Winamp skin (no main.bmp, skin.xml or .wms)');
   // a picture the skin doesn't have (or only a dot in its place, for the frames of the windows): the balance looks like the volume (as in
   // Winamp), the others are the Classic skin's, in this skin's colours
   const small = { pledit: [276, 110], eqmain: [275, 116] };
@@ -519,11 +528,11 @@ async function skinNames() {
   SKIN_LIST = mine; SKIN_BUILTIN = [...own.filter(old).sort((a, b) => (b === 'Classic.wsz') - (a === 'Classic.wsz')), ...own.filter(n => !old(n))];
 }
 async function skinUse(n) {
-  try { if (await skinApply(n) !== false) showMsg('SKIN: ' + n.replace(/\.(wsz|wal|zip)$/i, '').replace(/_/g, ' ').toUpperCase(), 2000); }
+  try { if (await skinApply(n) !== false) showMsg('SKIN: ' + n.replace(/\.(wsz|wal|wmz|zip)$/i, '').replace(/_/g, ' ').toUpperCase(), 2000); }
   catch (e) { skinOff(); winAlert('This skin could not be used: ' + e.message, { title: 'SKIN' }); }
 }
 async function skinAdd(...files) {
-  files = files.filter(f => /\.(wsz|wal|zip)$/i.test(f.name)); if (!files.length) return showMsg('NOT A SKIN (.WSZ OR .WAL) FILE', 2500);
+  files = files.filter(f => /\.(wsz|wal|wmz|zip)$/i.test(f.name)); if (!files.length) return showMsg('NOT A SKIN (.WSZ, .WAL OR .WMZ) FILE', 2500);
   try {
     const all = (await Promise.all(files.map(skinsIn))).flat(); if (!all.length) throw new Error('there is no Winamp skin in it');
     if (all.length === 1) { const b = await skinCheck(await all[0].read()); return await skinUse(await window.desktop.skins('add', await skinNamed(all[0].name, b), b)); }
@@ -534,23 +543,24 @@ async function skinAdd(...files) {
   } catch (e) { winAlert('This skin could not be added: ' + e.message, { title: 'SKIN' }); }
 }
 // a modern skin that came as a .zip is kept as a .wal, so it stands with the others of its kind
-const skinNamed = async (name, b) => (/\.zip$/i.test(name) && skinModern((await zipList(new Blob([b]))).filter(skinReal).map(x => x.name)) >= 0 ? name.replace(/\.zip$/i, '.wal') : name);
+const skinNamed = async (name, b) => { if (!/\.zip$/i.test(name)) return name; const all = (await zipList(new Blob([b]))).filter(skinReal).map(x => x.name); return name.replace(/\.zip$/i, skinModern(all) >= 0 ? '.wal' : all.some(n => /\.wms$/i.test(n)) ? '.wmz' : '.zip'); };
 // the skins in a file: itself, or a ZIP of skins (also a big collection: only the list of it is read) -> [{ name, read() -> bytes }]
 async function skinsIn(file) {
-  const list = (await zipList(file)).filter(skinReal), names = list.map(x => x.name), own = skinModern(names) >= 0 || skinPick(names);
-  const z = own ? [] : list.filter(x => /\.(wsz|wal|zip)$/i.test(x.name) && !x.locked);
+  const list = (await zipList(file)).filter(skinReal), names = list.map(x => x.name), own = skinModern(names) >= 0 || names.some(n => /\.wms$/i.test(n)) || skinPick(names);
+  const z = own ? [] : list.filter(x => /\.(wsz|wal|wmz|zip)$/i.test(x.name) && !x.locked);
   if (!z.length) return [{ name: file.name, read: async () => new Uint8Array(await file.arrayBuffer()) }];
   return z.map(x => ({ name: x.name.split('/').pop(), read: () => zipRead(file, x) }));
 }
 // a file that can't be worn isn't added, and the skin you have on stays
 async function skinCheck(b) {
   const f = await unzipSkin(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+  if (skinWmz(f)) { const W = await wmzOpen(f); try { await wmzClassic(W); } finally { walClose(W); } return b; }
   if (f['skin.xml']) { const W = await walOpen(f); try { if (!walLayout(W, 'main')) throw new Error('there is no player in it'); } finally { walClose(W); } return b; }
-  if (SKIN_PICS.filter(k => f[k + '.bmp'] || f[k + '.png']).length < 3) throw new Error('this isn\'t a Winamp skin (no main.bmp or skin.xml)');
+  if (SKIN_PICS.filter(k => f[k + '.bmp'] || f[k + '.png']).length < 3) throw new Error('this isn\'t a Winamp skin (no main.bmp, skin.xml or .wms)');
   return b;
 }
 function skinPickFile() {
-  const i = document.createElement('input'); i.type = 'file'; i.accept = '.wsz,.wal,.zip'; i.multiple = true;
+  const i = document.createElement('input'); i.type = 'file'; i.accept = '.wsz,.wal,.wmz,.zip'; i.multiple = true;
   i.onchange = () => i.files[0] && skinAdd(...i.files); i.click();
 }
 async function skinRemove(n = SKIN.name) {
@@ -563,7 +573,7 @@ function skinStart() {
   // a .wsz dropped on Soranix: installed and worn
   addEventListener('dragover', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
   addEventListener('drop', e => {
-    const f = [...(e.dataTransfer?.files || [])].filter(f => /\.(wsz|wal|zip)$/i.test(f.name)); if (!f.length) return;
+    const f = [...(e.dataTransfer?.files || [])].filter(f => /\.(wsz|wal|wmz|zip)$/i.test(f.name)); if (!f.length) return;
     e.preventDefault(); e.stopPropagation(); skinAdd(...f);
   }, true);
   // (the windows stay hidden until it's on: no flash of Soranix's own look on start or when
