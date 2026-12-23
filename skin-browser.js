@@ -81,22 +81,26 @@ const skbTitle = n => (n ? n.replace(/\.(wsz|wal|zip)$/i, '').replace(/_/g, ' ')
 const skbFind = (names, q, title) => { const w = q.toLowerCase().split(/\s+/).filter(Boolean); return names.filter(n => { const t = title(n).toLowerCase(); return w.every(x => t.includes(x)); }); };
 // where a key goes in a list of n: the new place, or -1 for a key that doesn't move
 const skbStep = (i, n, key) => { const to = { ArrowDown: i + 1, ArrowUp: i - 1, PageDown: i + 10, PageUp: i - 10, Home: 0, End: n - 1 }[key]; return to === undefined || !n ? -1 : Math.max(0, Math.min(n - 1, to)); };
+const skbModern = n => /\.wal$/i.test(n);
+// the list in its order: no skin, the classic ones (Soranix's own first), then the modern ones
+const skbOrder = (own, mine) => { const more = mine.filter(n => !own.includes(n)); return ['', ...own, ...more.filter(n => !skbModern(n)), ...more.filter(skbModern)]; };
 const skbOn = () => (SKIN.on ? SKIN.name : '');
 
 async function skbLoad() {
   await skinNames();
-  const mine = SKIN_LIST.filter(n => !SKIN_BUILTIN.includes(n));
-  SKB.names = ['', ...SKIN_BUILTIN, ...mine];
+  SKB.names = skbOrder(SKIN_BUILTIN, SKIN_LIST);
   if (!SKB.names.includes(SKB.sel)) SKB.sel = SKB.names.includes(skbOn()) ? skbOn() : '';
   skbList();
 }
 function skbList() {
   const box = $('#skb-list'), top = box.scrollTop; SKB.shown = skbFind(SKB.names, SKB.q, skbTitle);
   // (the same list isn't built again: a click whose row is replaced between press and release would be lost)
-  const is = JSON.stringify([SKB.shown, skbOn(), tr('No skin has that in its name.')]);
+  const is = JSON.stringify([SKB.shown, skbOn(), tr('No skin has that in its name.'), tr('Classic skins (.wsz)')]);
   if (is === SKB.is && box.firstChild) { skbRowSel(); return skbInfo(); }
   SKB.is = is;
-  box.innerHTML = SKB.shown.map((n, i) => `<div class="mx-list${n === SKB.sel ? ' sel' : ''}" data-i="${i}" id="skb-${i}" role="option" aria-selected="${n === SKB.sel}" title="${esc(skbTitle(n))}"><i class="${n === skbOn() ? 'set-led on' : 'set-gap'}"></i><span class="n">${esc(skbTitle(n))}</span></div>`).join('') ||
+  const part = n => (!n ? '' : skbModern(n) ? 'Modern skins (.wal)' : 'Classic skins (.wsz)'), count = p => SKB.shown.filter(n => part(n) === p).length;
+  const head = (p, was) => (p && p !== was ? `<div class="mx-head skb-sec" role="presentation"><span>${esc(tr(p))}</span><b>${count(p)}</b></div>` : '');
+  box.innerHTML = SKB.shown.map((n, i) => head(part(n), i ? part(SKB.shown[i - 1]) : '') + `<div class="mx-list${n === SKB.sel ? ' sel' : ''}" data-i="${i}" id="skb-${i}" role="option" aria-selected="${n === SKB.sel}" title="${esc(skbTitle(n))}"><i class="${n === skbOn() ? 'set-led on' : 'set-gap'}"></i><span class="n">${esc(skbTitle(n))}</span></div>`).join('') ||
     `<div class="mx-empty">${esc(tr('No skin has that in its name.'))}</div>`;
   box.scrollTop = top;
   skbInfo();
@@ -110,7 +114,7 @@ function skbInfo() {
   $('#skb-list').setAttribute('aria-activedescendant', i >= 0 ? 'skb-' + i : '');
 }
 function skbRowSel(scroll) {
-  $$('#skb-list .mx-list').forEach(el => { const s = SKB.shown[+el.dataset.i] === SKB.sel; el.classList.toggle('sel', s); el.setAttribute('aria-selected', s); if (s && scroll) el.scrollIntoView({ block: 'nearest' }); });
+  $$('#skb-list .mx-list').forEach(el => { const s = SKB.shown[+el.dataset.i] === SKB.sel; el.classList.toggle('sel', s); el.setAttribute('aria-selected', s); if (s && scroll) el.scrollIntoView({ block: 'nearest' }); if (s && scroll && el.dataset.i === '0') $('#skb-list').scrollTop = 0; });
 }
 function skbPick(n, scroll) {
   if (n === undefined) return;

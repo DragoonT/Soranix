@@ -17,6 +17,12 @@ test('a skin is found by any words of its name, in any order', () => {
   assert.deepEqual(find(names, 'wsz', title), []);
 });
 
+test('classic skins (.wsz) stand above the modern ones (.wal)', () => {
+  const order = new Function(`${line('skbModern')}\n${line('skbOrder')}\nreturn skbOrder;`)();
+  assert.deepEqual(order(['Classic.wsz'], ['A.wal', 'b.wsz', 'Classic.wsz', 'c.zip', 'D.WAL']), ['', 'Classic.wsz', 'b.wsz', 'c.zip', 'A.wal', 'D.WAL']);
+  assert.deepEqual(order([], []), ['']);
+});
+
 test('the keys stay inside the list', () => {
   const step = new Function(`${line('skbStep')}\nreturn skbStep;`)();
   assert.equal(step(0, 5, 'ArrowDown'), 1); assert.equal(step(0, 5, 'ArrowUp'), 0); assert.equal(step(4, 5, 'ArrowDown'), 4);

@@ -97,7 +97,7 @@ In the **Skin browser** (main menu, or `Alt+S`):
 
 ### Look at your skins before you put one on
 
-Main menu > **Skin browser**, or `Alt+S`. Click a name, or go through them with the arrow keys or the mouse wheel over the picture, and see the skin on the left. **Apply**, `Enter` or a double-click puts it on.
+Main menu > **Skin browser**, or `Alt+S`. Click a name, or go through them with the arrow keys or the mouse wheel over the picture, and see the skin on the left. Classic skins (`.wsz`) come first, modern ones (`.wal`) below them. **Apply**, `Enter` or a double-click puts it on.
 
 ### Where to find skins
 

@@ -526,13 +526,15 @@ async function skinAdd(...files) {
   files = files.filter(f => /\.(wsz|wal|zip)$/i.test(f.name)); if (!files.length) return showMsg('NOT A SKIN (.WSZ OR .WAL) FILE', 2500);
   try {
     const all = (await Promise.all(files.map(skinsIn))).flat(); if (!all.length) throw new Error('there is no Winamp skin in it');
-    if (all.length === 1) return await skinUse(await window.desktop.skins('add', all[0].name, await skinCheck(await all[0].read())));
+    if (all.length === 1) { const b = await skinCheck(await all[0].read()); return await skinUse(await window.desktop.skins('add', await skinNamed(all[0].name, b), b)); }
     if (!await winConfirm(`Add these ${all.length} skins to Soranix?`, { title: 'SKIN', ok: 'Add' })) return;
     let n = 0, bad = 0;
-    for (const s of all) { try { await window.desktop.skins('add', s.name, await skinCheck(await s.read())); n++; } catch { bad++; } if ((n + bad) % 10 === 0) showMsg(`ADDING SKINS: ${n} / ${all.length}`, 3000); }
+    for (const s of all) { try { const b = await skinCheck(await s.read()); await window.desktop.skins('add', await skinNamed(s.name, b), b); n++; } catch { bad++; } if ((n + bad) % 10 === 0) showMsg(`ADDING SKINS: ${n} / ${all.length}`, 3000); }
     showMsg(`SKINS ADDED: ${n}` + (bad ? ` (${bad} NOT)` : ''), 4000); if (n) toggleSkinBrowser(true);
   } catch (e) { winAlert('This skin could not be added: ' + e.message, { title: 'SKIN' }); }
 }
+// a modern skin that came as a .zip is kept as a .wal, so it stands with the others of its kind
+const skinNamed = async (name, b) => (/\.zip$/i.test(name) && skinModern((await zipList(new Blob([b]))).filter(skinReal).map(x => x.name)) >= 0 ? name.replace(/\.zip$/i, '.wal') : name);
 // the skins in a file: itself, or a ZIP of skins (also a big collection: only the list of it is read) -> [{ name, read() -> bytes }]
 async function skinsIn(file) {
   const list = (await zipList(file)).filter(skinReal), names = list.map(x => x.name), own = skinModern(names) >= 0 || skinPick(names);

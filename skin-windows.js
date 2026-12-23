@@ -519,7 +519,7 @@ ${W} input:is([type=checkbox],[type=radio],[type=range]){accent-color:${v('selBg
 /* my playlists and Settings */
 ${W} .mx-list{color:${v('itemFg')}} ${W} .mx-list:not(.sel):hover{background:${v('hovBg')}}
 ${W} :is(.mx-list,.mx-song).sel{background:${v('selBg')} ${sheen};color:${v('selText')}}
-${W} .mx-head{background:${v('lcdBg')};color:${v('lcdText')};padding:1px 6px;${well}} ${W} .mx-empty{color:${v('itemDim')}} ${W} .mx-note{color:${v('winDim')}}
+${W} #skb-list .skb-sec{background:${v('winBg')};color:${v('winText')}} ${W} .mx-head{background:${v('lcdBg')};color:${v('lcdText')};padding:1px 6px;${well}} ${W} .mx-empty{color:${v('itemDim')}} ${W} .mx-note{color:${v('winDim')}}
 ${W} .set-head{color:${v('headText')};background:${v('headBg')} ${sheen};box-shadow:inset 0 1px 0 ${v('headLight')},inset 0 -1px 0 ${v('headDark')}}
 ${W} .set-row{color:${v('itemFg')}} ${W} .set-val{color:${v('curText')}}
 ${W} .set-row:is(:hover,:focus-visible){background:${v('hovBg')}}

@@ -1270,6 +1270,7 @@ body.skinned .set-led.on{background:currentColor;box-shadow:none}
 .skb-side .set-top input{width:100%;box-sizing:border-box}
 #skb-list{width:auto;flex:1;min-height:0;outline:none}
 #skb-list .set-led{width:7px;height:7px}#skb-list .set-gap{width:7px}
+#skb-list .skb-sec{position:sticky;top:0;z-index:1;display:flex;gap:6px;padding:2px 6px;background:#23253a}#skb-list .skb-sec span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}#skb-list .skb-sec b{font-weight:normal;opacity:.7}#skb-list .mx-list{scroll-margin-top:26px}
 #skb-list:focus-visible .sel{outline:1px dotted currentColor;outline-offset:-2px}
 .skb-row{display:flex;align-items:center;gap:8px;min-height:24px}
 #skb-note{flex:1;min-width:0;font:11px/14px var(--font);color:#a4a8c2}
