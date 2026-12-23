@@ -100,6 +100,13 @@ test('.wmz: a drawer that hangs over the edge of its part can be clicked, and a 
   const n = await open('<theme><view id="v" width="90" height="50"><effects id="e" width="30" height="30" zIndex="-2"/><subview id="back" zIndex="-1" width="30" height="30" backgroundImage="a.bmp" backgroundColor="#000000"/></view></theme>');
   assert.equal(n.wmzHit(n.V.o, 5, 5).id, 'e');
 });
+test('.wmz: the visual keeps its speed, however often the skin is drawn (it ran at double speed while something slid or the mouse moved)', () => {
+  const src = /^function vzInto\([\s\S]*?\n\}/m.exec(at('app.js'))[0]; let steps = 0; const VZ = { style: 0, bars: [], peaks: [], peakV: [], fx: {} };
+  const into = new Function('VZ', 'VZ_STYLES', 'VZ_DRAW', 'SKIN', 'vzSkinOn', 'vzPlaying', 'vzSkinTint', src + '\nreturn vzInto;')(VZ, [['a'], ['b']], { a: () => steps++, b: () => steps++ }, { name: 'x' }, () => false, () => true, () => {});
+  const run = (every, more = []) => { const st = {}, at = []; for (let t = 0; t < 3000; t += every) at.push(t, ...more.map(m => t + m)); steps = 0; for (const t of at.sort((a, b) => a - b)) into(st, {}, 90, 40, 1, 1000 + t); return steps / 3; };
+  const alone = run(1000 / 30); assert.ok(Math.abs(alone - 30) <= 1, `alone ${alone}`); for (const [what, n] of [['a second timer', run(1000 / 30, [15])], ['the mouse', run(7)], ['a 60 Hz screen', run(1000 / 60)]]) assert.ok(Math.abs(n - 30) <= 1.5, `${what}: ${n}`);
+  const st = {}; steps = 0; into(st, {}, 90, 40, 1, 5000); VZ.style = 1; into(st, {}, 90, 40, 1, 5002); assert.equal(steps, 2, 'another look shows at once');
+});
 test('.wmz: a skin that notes "exit" closes the player once, not again at every click after you bring it back', async () => {
   const k = await open('<theme><view id="v" width="9" height="9" scriptFile="a.js" onTimer="look()"/></theme>', 'function look(){ if("true"==theme.loadPreference("exitView")) view.close(); }'), X = '#w-main .tbtn[data-act=close]', closed = () => k.pressed.filter(p => p === X).length;
   k.wmzTell(k.V.o, 'ontimer'); assert.equal(closed(), 0); k.store.wmzPrefs = { 'A.wmz': { exitview: 'true' } }; k.wmzTell(k.V.o, 'ontimer'); assert.equal(closed(), 0, 'never by itself');

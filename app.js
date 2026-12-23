@@ -6377,9 +6377,13 @@ function vzSong() {
   VZ.lastUri = uri;
 }
 /* The look you picked, drawn somewhere else too (a skin's own visual window, wmz.js). st is what that place remembers between
-   pictures, so the Visualizer window and every other place each move at their own size. True while it still moves. */
-function vzInto(st, c, W, H, px) {
+   pictures, so the Visualizer window and every other place each move at their own size. True while it still moves.
+   A look goes on one step with every picture, and a skin is drawn more often while a drawer slides or the mouse moves over it (the
+   look ran at double speed then): 30 steps a second here, and in between the last picture stays. */
+function vzInto(st, c, W, H, px, now = performance.now()) {
   const look = VZ_STYLES[VZ.style][0], key = `${look} ${W}x${H} ${SKIN.name} ${vzSkinOn()}`, fresh = st.key !== key;
+  if (!fresh && now < st.next - 4) return !st.idle;
+  st.next = fresh || now - st.next > 1000 / 30 ? now + 1000 / 30 : st.next + 1000 / 30;
   if (fresh) Object.assign(st, { key, idle: false, mem: { bars: [], peaks: [], peakV: [], fx: {} } });
   const keep = { bars: VZ.bars, peaks: VZ.peaks, peakV: VZ.peakV, fx: VZ.fx };
   Object.assign(VZ, st.mem);
