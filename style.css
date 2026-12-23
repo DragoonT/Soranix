@@ -139,7 +139,7 @@ canvas{image-rendering:pixelated}
 .pllist::-webkit-scrollbar-track{background:#2a2b3d}
 .pllist::-webkit-scrollbar-thumb{background:linear-gradient(90deg,#c4c7d6,#8c90a8);border:1px solid #000}
 .pllist{scrollbar-color:#a8abbe #2a2b3d}
-.plrow{display:flex;padding:0 3px;cursor:default;white-space:nowrap;content-visibility:auto;contain-intrinsic-size:0 12px;contain-intrinsic-height:auto 12px}
+.plrow{display:flex;padding:0 3px;cursor:default;white-space:nowrap}
 .plrow .t{flex:1;overflow:hidden;text-overflow:ellipsis}
 .plrow .d{padding-left:6px}
 .plrow.sel{background:#0000c6}
