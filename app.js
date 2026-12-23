@@ -2888,8 +2888,8 @@ function toggleLyrics(on = !isShown('lyr')) {
   if (on) {
     const l = winEl('lib'), y = winEl('lyr');
     if (l.offsetHeight && !LS.get('sizes', {}).lyr) y.style.height = l.offsetHeight + 'px';
-    // beside the library until you drag it somewhere yourself; always fully on screen
-    if (!wasMoved('lyr')) { placeLyrics(); if (!inside(rectOf(y), displayOf(y) || primaryDisplay())) placeFree(y); }
+    // beside the library (a free spot when that is closed) until you drag it somewhere yourself; always fully on screen
+    if (!wasMoved('lyr')) { if (isShown('lib')) placeLyrics(); if (!isShown('lib') || !inside(rectOf(y), displayOf(y) || primaryDisplay())) placeFree(y); }
     else fitOnScreen(y);
     if (NP.video && YT.on) ytVideoMode(false);
     NP.cover = NP.lyrics = true; NP.video = false; applyNpMode(); // opens with cover art and lyrics

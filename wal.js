@@ -380,8 +380,8 @@ function walCurve(g, o, w, h, E) {
 
 /* ---- the thinger: a small window with a row of pictures, one for each of Soranix's windows. 12 x 12, a row of hexadecimal each */
 const WAL_WINS = [
-  ['Playlist', 'pl', 'fff801bfda01801bfda01801bfda01801801fff000000000'], ['Library', 'lib', '000db6db6db6db6db6db7dbbdbbdbddb000fff000000'.padEnd(36, '0')], ['Up Next', 'eq', '000c00e00f0cf8cfccfccf8cf0ce0cc0000'.padEnd(36, '0')],
-  ['Lyrics', 'lyr', '3fc4028018018018014023fc0601c0300400'], ['Now Playing', 'art', '0ff0ff0810810810810816077f77f7e60000'], ['Visualizer', 'vz', '0000400404405455455455455555557ff000'.padEnd(36, '0')],
+  ['Playlist', 'pl', 'fff801bfd801bfd801bfd801bfd801801fff'], ['Library', 'lib', '000db6db6db6db6db7dbbdbdddb000fff000'], ['Up Next', 'eq', '000c00e00f0cf8cfccfccf8cf0ce0cc0000'.padEnd(36, '0')],
+  ['Now Playing', 'lyr', '0ff0ff0810810810810816077f77f7e60000'], ['Visualizer', 'vz', '0000400404405455455455455555557ff000'.padEnd(36, '0')],
   ['MilkDrop', 'md', '0f03fc7fe79ef0ff0ff0ff0f79e7fe3fc0f0'], ['Equalizer', 'eqz', '124124124724127125127125124e24124124'], ['Settings', 'set', '0f0369ffff9f70e60660670ef9ffff3690f0'.padEnd(36, '0')], ['Skins', 'sk', '1861f87fefffdfb1f81f81f81f81f81f81f8'],
 ];
 const walOpenWin = k => ({ lyr: () => toggleLyrics(), md: () => toggleMilkdrop(), vz: () => toggleVizWin(), eqz: () => toggleEqWin(), set: () => toggleSettingsWin(), sk: () => toggleSkinBrowser() }[k] || (() => showWin(k, !isShown(k))))();
@@ -601,7 +601,7 @@ function walMenu(W, o) {
 
 /* ---- Soranix behind it: what is playing, and what the buttons do */
 const walLoose = s => String(s || '').replace(/^guid:/i, '').replace(/[{}]/g, '').toLowerCase();
-const WAL_GUID = { ml: 'lib', '6b0edf80-c9a5-11d3-9f26-00c04f39ffc6': 'lib', pl: 'pl', '45f3f7c1-a6f3-4ee6-a15e-125e92fc3f8d': 'pl', avs: 'md', vis: 'md', '0000000a-000c-0010-ff7b-01014263450c': 'md', eq: 'eqz', equalizer: 'eqz', thinger: 'wx', video: 'art', 'f0816d7b-fffc-4343-80f2-e8199aa15cc3': 'art', browser: 'lib' };
+const WAL_GUID = { ml: 'lib', '6b0edf80-c9a5-11d3-9f26-00c04f39ffc6': 'lib', pl: 'pl', '45f3f7c1-a6f3-4ee6-a15e-125e92fc3f8d': 'pl', avs: 'md', vis: 'md', '0000000a-000c-0010-ff7b-01014263450c': 'md', eq: 'eqz', equalizer: 'eqz', thinger: 'wx', video: 'lyr', 'f0816d7b-fffc-4343-80f2-e8199aa15cc3': 'lyr', browser: 'lib' };
 const walWinOf = o => WAL_GUID[walLoose(o.a.param)];
 const WAL_LIVE = {
   has: () => !!S.track && !S.stopped, state: () => (!S.track || S.stopped ? 'stopped' : S.paused ? 'paused' : 'playing'),

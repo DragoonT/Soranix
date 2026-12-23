@@ -13,7 +13,7 @@ function load() {
     $: sel => ({ click: () => pressed.push(sel), dataset: {} }), setVol: v => { S.vol = Math.round(v); }, showMsg: () => {}, updateBanner: () => '', curPos: () => 0, vis: { bars: [0] }, console: { warn() {} },
     skinRgb: v => { const h = /#([0-9a-f]{6})/i.exec(v); return h ? [0, 2, 4].map(i => parseInt(h[1].substr(i, 2), 16)) : (v.match(/\d+/g) || [0, 0, 0]).slice(0, 3).map(Number); },
   };
-  const api = new Function(...Object.keys(env), `${src}\nreturn { walXml, walXmlText, walPath, walFind, walParse, walLayout, walBox, walMoved, walGet, walUnder, walColor, walMaki, walRun, walTell, walCall, walTimer, walWants, WAL_API, WAL_MAX, WAL_ARGC };`)(...Object.values(env));
+  const api = new Function(...Object.keys(env), `${src}\nreturn { walXml, walXmlText, walPath, walFind, walParse, walLayout, walBox, walMoved, walGet, walUnder, walColor, walMaki, walRun, walTell, walCall, walTimer, walWants, WAL_API, WAL_MAX, WAL_ARGC, WAL_WINS, WAL_GUID };`)(...Object.values(env));
   return { ...api, S, store, pressed };
 }
 const files = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'string' ? new TextEncoder().encode(v) : v]));
@@ -89,4 +89,11 @@ test('scripts: a damaged file is refused, never half read', () => {
 test('scripts: nothing in the list of calls reaches files, the network or the page', () => {
   const { WAL_API } = load(), body = Object.entries(WAL_API).map(([k, f]) => k + ' ' + f).join('\n');
   assert.doesNotMatch(body, /fetch|XMLHttp|window\.desktop|\beval\b|Function\(|innerHTML|import\(|\blocation\b|\bopen\(/);
+});
+test('the thinger and the skins\' buttons open real windows, and Now Playing is the one with the song (not the artist window)', () => {
+  const { WAL_WINS, WAL_GUID } = load(), html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const title = k => new RegExp(`id="w-${k}"[\\s\\S]*?data-txt="([^"]*)"`).exec(html)?.[1];
+  assert.equal(title(WAL_WINS.find(x => x[0] === 'Now Playing')[1]), 'SORANIX NOW PLAYING');
+  const all = [...WAL_WINS.map(x => x[1]), ...Object.values(WAL_GUID)]; assert.ok(!all.includes('art')); for (const k of all) assert.ok(html.includes(`id="w-${k}"`), k);
+  assert.equal(new Set(WAL_WINS.map(x => x[1])).size, WAL_WINS.length); for (const [n, , bits] of WAL_WINS) assert.match(bits, /^[0-9a-f]{36}$/, n);
 });
