@@ -14,13 +14,13 @@ const WEB = {
   sc: { name: 'SoundCloud', up: 'SOUNDCLOUD', pre: 'sc:', row: 'sc', cls: 'svc-sc', color: '#FF9F27', snap: true, logo: 'scLogo5', logoColor: '#FF9F27', queue: 'myQueueSC', liked: 'Likes', edit: true, likeOn: 'Like on SoundCloud', likeOff: 'Unlike on SoundCloud' },
   lf: { name: 'Local player', up: 'LOCAL PLAYER', pre: 'file:', row: 'lf', cls: 'svc-lf', color: '#4cc9f0', snap: true, logo: 'lfLogo1', logoColor: '#4cc9f0', queue: 'myQueueLF', liked: 'All songs' },
   // Navidrome (your own music server, Subsonic API: navidrome.js), violet
-  nd: { name: 'Navidrome', up: 'NAVIDROME', pre: 'nd:', row: 'nd', cls: 'svc-nd', color: '#B07CFF', snap: true, logo: 'ndLogo2', logoColor: '#B07CFF', queue: 'myQueueND', liked: 'Starred songs', edit: true, likeOn: 'Star on Navidrome', likeOff: 'Unstar' },
+  nd: { name: 'Navidrome', up: 'NAVIDROME', pre: 'nd:', row: 'nd', cls: 'svc-nd', color: '#B07CFF', snap: true, logo: 'ndLogo3', logoColor: '#B07CFF', queue: 'myQueueND', liked: 'Starred songs', edit: true, likeOn: 'Star on Navidrome', likeOff: 'Unstar' },
   // Plex Media Server (plex.js), gold
   px: { name: 'Plex', up: 'PLEX', pre: 'px:', row: 'px', cls: 'svc-px', color: '#E5A00D', snap: true, logo: 'pxLogo4', logoColor: '#E5A00D', logoColor2: '#1A1A1A', queue: 'myQueuePX', liked: 'Top rated songs', edit: true, likeOn: 'Rate 5 stars on Plex', likeOff: 'Clear Plex rating' },
   // Jellyfin (jellyfin.js), blue; its logo purple and blue
   jf: { name: 'Jellyfin', up: 'JELLYFIN', pre: 'jf:', row: 'jf', cls: 'svc-jf', color: '#00A4DC', snap: true, logo: 'jfLogo1', logoColor: '#AA5CC3', logoColor2: '#00A4DC', queue: 'myQueueJF', liked: 'Favorite songs', edit: true, likeOn: 'Add to Jellyfin favorites', likeOff: 'Remove from favorites' },
   // Yandex Music (yandex.js), yellow
-  ym: { name: 'Yandex Music', up: 'YANDEX MUSIC', pre: 'ym:', row: 'ym', cls: 'svc-ym', color: '#FFCC00', snap: true, logo: 'ndLogo2', logoColor: '#FFCC00', queue: 'myQueueYM', liked: 'Liked songs', edit: false, likeOn: 'Like on Yandex Music', likeOff: 'Remove from Likes' },
+  ym: { name: 'Yandex Music', up: 'YANDEX MUSIC', pre: 'ym:', row: 'ym', cls: 'svc-ym', color: '#FFCC00', snap: true, logo: 'ymLogo1', logoColor: '#FFCC00', queue: 'myQueueYM', liked: 'Liked songs', edit: false, likeOn: 'Like on Yandex Music', likeOff: 'Remove from Likes' },
   // Radio Browser (radio.js), mint-teal
   rb: { name: 'Radio', up: 'RADIO', pre: 'rb:', row: 'rb', cls: 'svc-rb', color: '#2EE6A8', snap: true, logo: 'rbLogo1', logoColor: '#2EE6A8', queue: 'myQueueRB', liked: 'Favorite stations', edit: false, likeOn: 'Save to Favorite stations', likeOff: 'Remove from Favorite stations' },
   // Pandora (stations, USA only: pandora.js), blue

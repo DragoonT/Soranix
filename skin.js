@@ -363,10 +363,15 @@ async function skinRead(name) {
 
 /* ---- wearing a skin */
 let SKIN_TURN = 0;
+/* pictures loaded (a broken one doesn't hold up the rest, and nothing waits longer than a second) */
+async function skinReady(urls) {
+  const all = [...new Set(urls)].filter(Boolean).map(u => { const i = new Image(); i.src = u; return i; });
+  await Promise.race([Promise.allSettled(all.map(i => i.decode())), new Promise(r => setTimeout(r, 1000))]);
+  return all;
+}
 async function skinApply(name) {
   const turn = ++SKIN_TURN, { files, img, url, wal } = await skinRead(name);
   if (turn !== SKIN_TURN) { if (wal) walClose(wal); return false; }   // (another one was picked while this one was read)
-  skinOff(true);
   const pl = skinIni(skinText(files['pledit.txt']));
   const gx = img.genex?.width >= 77 ? img.genex : null;   // (some have a dot in its place)
   const col = {
@@ -388,8 +393,6 @@ async function skinApply(name) {
   const seen = (c, bg) => (skinContrast(c, bg) >= 3 ? c : skinToned(c, bg, 4.5));
   col.plNormal = seen(col.plNormal, col.plBg); col.plCurrent = seen(col.plCurrent, col.plBg);
   col.plSelText = seen(col.plNormal, col.plSel); col.plSelCur = seen(col.plCurrent, col.plSel);
-  const parts = skinPartsOn(img, files, col);   // (what moves and lights up: skin-parts.js)
-  if (wal?.look.title && wal.look.metal) parts.vars['--sk-ttl'] = skinReadable(wal.look.metal, 2.5, wal.look.title);
   const win = skinWinPieces(img, col);   // (buttons, scrollbars: skin-windows.js)
   Object.assign(col, skinWinColors(col, win.face)); [col.lamp, col.lamp2] = win.lamp || []; col.lampMix = skinLight(col.winBg) ? 'multiply' : 'screen';   // (words under it stay readable)
   const eq = img.eqmain;
@@ -409,8 +412,16 @@ async function skinApply(name) {
       gBL: skinCut(g, 0, 42, 125, 14), gBR: skinCut(g, 0, 57, 125, 14), gB: skinCut(g, 127, 72, 25, 14),
       gL: skinCut(g, 127, 42, 11, 29), gR: skinCut(g, 139, 42, 8, 29), gClose: skinCut(g, 148, 42, 9, 9),
     } : fromPl ? fromPl.cut : {}),
-    ...win.cut, ...parts.cut,
+    ...win.cut,
   };
+  // its pictures are ready before the old look goes (else the plain look shows for a moment in between)
+  const ready = await skinReady([...Object.values(url), ...Object.values(cut)]);
+  if (turn !== SKIN_TURN) { if (wal) walClose(wal); return false; }
+  skinOff(true);
+  const parts = skinPartsOn(img, files, col);   // (what moves and lights up: skin-parts.js)
+  if (wal?.look.title && wal.look.metal) parts.vars['--sk-ttl'] = skinReadable(wal.look.metal, 2.5, wal.look.title);
+  Object.assign(cut, parts.cut);
+  setTimeout(() => ready.length = 0, 1000);   // (kept until they are on the screen)
   // (its mouse cursors, by name)
   const curs = Object.fromEntries(Object.entries(files).filter(([n]) => /\.(cur|ani)$/.test(n)).map(([n, b]) => [n.replace(/\.\w+$/, ''), b]));
   Object.assign(SKIN, { on: true, name, img, url, cut, curs, colors: col, vis: skinVisColors(skinText(files['viscolor.txt'])) });

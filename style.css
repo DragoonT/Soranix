@@ -212,6 +212,7 @@ input:not([type]):focus{box-shadow:inset 0 0 0 1px #0a0}
 .th-tog svg{display:block}
 .chips{display:grid;grid-template-columns:1fr 1fr;gap:4px}
 .chips .chip{text-align:center;width:100%}
+.treehead .chips:has(#th-open-files){display:flex;flex-wrap:wrap}.treehead .chips:has(#th-open-files) .chip{flex:1 1 auto;width:auto}.treehead .chips #th-sort{flex-basis:100%}   /* (words wider than half: the next row, not over the list) */
 .chip{font-weight:normal;padding:2px 7px;font-size:11px}
 .chip.on{background:linear-gradient(#8f8,#2b2)}
 .chip.x{padding:2px 6px;font-weight:bold}
