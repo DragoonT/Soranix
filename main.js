@@ -1017,7 +1017,7 @@ app.whenReady().then(async () => {
   win.webContents.on('render-process-gone', (_e, d) => {
     if (gpuQuitting || d.reason === 'clean-exit') return;
     const now = Date.now(); pageGone = pageGone.filter(t => now - t < 2 * 60000).concat(now);
-    console.log('[page] stopped:', d.reason, d.exitCode, 'time', pageGone.length);
+    fs.appendFile(logFile, `${new Date(now).toISOString()} [page] stopped: ${d.reason} ${d.exitCode} (${pageGone.length} in 2 minutes)\n`, () => {});
     if (pageGone.length < 4) setTimeout(() => { if (!win.isDestroyed()) win.loadURL(ORIGIN + '/' + (pageGone.length > 1 ? '#no-skin' : '')); }, 400);
   });
   win.webContents.on('render-process-gone', () => {
