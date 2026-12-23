@@ -100,3 +100,7 @@ test('.wmz: a drawer that hangs over the edge of its part can be clicked, and a 
   const n = await open('<theme><view id="v" width="90" height="50"><effects id="e" width="30" height="30" zIndex="-2"/><subview id="back" zIndex="-1" width="30" height="30" backgroundImage="a.bmp" backgroundColor="#000000"/></view></theme>');
   assert.equal(n.wmzHit(n.V.o, 5, 5).id, 'e');
 });
+test('.wmz: an on/off value with a typo in it is left as it was, not off', async () => {
+  const k = await open('<theme><view id="v" width="50" height="50"><subview id="a" visible="wmppprop:b.visible"/><subview id="b" visible="False"/><subview id="c" visible="1"/><button id="d" down="player.settings.mute"/></view></theme>');
+  assert.deepEqual(['a', 'b', 'c'].map(n => k.wmzGet(k.id(n), 'visible')), [true, false, true]); assert.equal(k.wmzGet(k.id('d'), 'down'), false);
+});

@@ -95,11 +95,13 @@ function wmzMake(V, node, p) {
   for (const k of node.k) { const c = wmzMake(V, k, o); if (c) o.kids.push(c); } return o;
 }
 /* a value: set already, or worked out now from the .wms ("jscript:..." once; "wmpprop:..." is followed all the time) */
+// (an on/off value nobody can read, as visible="wmppprop:..." with a letter too many: Media Player leaves such a one as it was)
+const wmzOdd = (o, k) => WMZ_BOOL.has(k) && k in WMZ_START && !/^\s*(true|false|yes|no|-?[\d.]*|(jscript|javascript|wmpprop|wmpenabled|wmpdisabled)\s*:[\s\S]*)\s*$/i.test(String(o.a[k]));
 function wmzVal(o, k) {
   if (k in o.v) return o.v[k];
   if (k in o.a && !/^on|_onchange$/.test(k)) {
     if (o.busy?.has(k)) return WMZ_START[k]; (o.busy ||= new Set()).add(k);
-    try { return (o.v[k] = wmzTypeOf(o, k, wmzRaw(o, k))); } finally { o.busy.delete(k); }
+    try { return (o.v[k] = wmzOdd(o, k) ? WMZ_START[k] : wmzTypeOf(o, k, wmzRaw(o, k))); } finally { o.busy.delete(k); }
   }
   return undefined;
 }
@@ -218,7 +220,7 @@ function wmzWorld(W) {
   const playing = () => ({ stopped: P().song() ? 1 : 10, paused: 2, playing: 3 }[P().state()]);
   const player = kit({ controls, settings, network, currentmedia: () => (song() ? now : null), currentplaylist: () => list, playstate: playing, openstate: () => (song() ? 13 : 0), status: () => { const t = song(), s = P().state(); return s === 'playing' ? `Playing '${t.name}': 320 K bits/second` : s === 'paused' ? 'Paused' : 'Stopped'; }, url: () => (song() ? 'soranix' : ''), fullscreen: false, versioninfo: '11.0.5721.5145', enabled: true, uimode: 'custom', isonline: true, isremote: false, windowlessvideo: false, stretchtofit: false, playerapplication: null,
     cdromcollection: kit({ count: 0, item: wmzFn(() => drive), getbydrivespecifier: wmzFn(() => drive) }), mediacollection: collection, playlistcollection: collection, closedcaption: kit({ samifilename: '', samilang: '', samistyle: '', captioningid: '' }), dvd: kit({ isavailable: wmzFn(() => false), domain: '' }), launchurl: nothing, close: nothing, openplayer: nothing, newplaylist: wmzFn(() => empty), newmedia: wmzFn(() => now), error: kit({ errorcount: 0, clearerrorqueue: nothing, webhelp: nothing, item: nothing }) });
-  const kept = new Map(Object.entries({ effecttype: 'Bars', videozoom: 100, videostretchtofit: true, videoshrinktofit: true, contrastmode: false })), mediacenter = new WmsHost(k => (k === 'effectpreset' ? VZ.style : kept.get(k)), (k, v) => { if (k === 'effectpreset') return wmzVisSet(v); if (kept.size < 60) kept.set(k, v !== null && typeof v === 'object' ? '' : v); });
+  const kept = new Map(Object.entries({ effecttype: 'Bars', videozoom: 100, videostretchtofit: true, videoshrinktofit: true, contrastmode: false, showeffects: true, showtitles: true })), mediacenter = new WmsHost(k => (k === 'effectpreset' ? VZ.style : kept.get(k)), (k, v) => { if (k === 'effectpreset') return wmzVisSet(v); if (kept.size < 60) kept.set(k, v !== null && typeof v === 'object' ? '' : v); });
   const pref = (k, v) => { if (!W.live) { W.told ||= new Map(); if (v === undefined) return W.told.get(k) ?? '--'; if (W.told.size < 80) W.told.set(k, String(v).slice(0, 300)); return; } const all = LS.get('wmzPrefs', {}), mine = all[W.name] || {}; if (v === undefined) return Object.hasOwn(mine, k) ? mine[k] : '--'; if ((Object.keys(mine).length >= 80 && !Object.hasOwn(mine, k))) return; mine[k] = String(v).slice(0, 300); all[W.name] = mine; LS.set('wmzPrefs', all); };
   const theme = kit({ id: () => String(W.theme.a.id || ''), title: () => String(W.theme.a.title || ''), author: () => String(W.theme.a.author || ''), copyright: '', currentviewid: () => W.base?.id || '', loadpreference: wmzFn(k => pref(String(k).toLowerCase().slice(0, 80))), savepreference: wmzFn((k, v) => { pref(String(k).toLowerCase().slice(0, 80), wmsText(null, v ?? '')); }), openview: wmzFn(id => wmzLater(W, 'open', id)), openviewrelative: wmzFn(id => wmzLater(W, 'open', id)), closeview: wmzFn(id => wmzLater(W, 'close', id)), opendialog: wmzFn(() => { wmzPress('#b-eject'); return ''; }), playsound: nothing, loadstring: wmzFn(() => ''), logstring: nothing, showhelp: nothing, showerrordialog: nothing },
     { currentviewid: v => wmzLater(W, 'go', v) });
