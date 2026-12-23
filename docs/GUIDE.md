@@ -184,7 +184,7 @@ On the left edge of the player:
 
 ### Mini mode
 
-Press `Ctrl+M` for a small bar with the song and the buttons. Double-click the song name on it, or press `Ctrl+M` again, to go back.
+Press the **minimize** button on the player, or `Ctrl+M`, for a small bar with the song and the buttons. Press it again, or double-click the song name on the bar, to go back. The button works like this in skins too.
 
 ### Dock windows together
 

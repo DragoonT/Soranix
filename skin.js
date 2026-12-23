@@ -614,7 +614,6 @@ body.skinned #w-main .tbtn[data-act=menu]{left:6px} body.skinned #w-main .tbtn[d
 body.skinned #w-main .tbtn[data-act=minimize]{left:244px} body.skinned #w-main .tbtn[data-act=minimize]:active{background:var(--sk-titlebar) -9px -9px}
 body.skinned #w-main .tbtn[data-act=shade]{left:254px} body.skinned #w-main .tbtn[data-act=shade]:active{background:var(--sk-titlebar) 0 -27px}
 body.skinned #w-main .tbtn[data-act=close]{left:264px} body.skinned #w-main .tbtn[data-act=close]:active{background:var(--sk-titlebar) -18px -9px}
-body.skinned #w-main .tbtn[data-act=mini]{left:234px;width:9px;opacity:0}
 body.skinned #w-main .main-body{height:102px;background:none}
 body.skinned #w-main .lcd{background:none;box-shadow:none;border:none}
 body.skinned #w-main .clutter{left:1px;top:0;height:43px;background:var(--sk-titlebar) -304px 0 no-repeat;box-shadow:none;border:none}
@@ -681,15 +680,13 @@ body.skinned #w-main #tog-pl.on{background-position:-23px -73px} body.skinned #w
 /* mini mode: the skin's own windowshade bar (titlebar.bmp 27,29; inactive 27,42), one 14px strip.
    Soranix's mini controls sit on the skin's pictures: song + time in its black display, the five
    small buttons, the position slot (thumb: titlebar.bmp 20,36); the shade button goes back to the
-   full player. The volume has no place in it (the mouse wheel still sets it). */
+   full player, like the minimize button that opened it. The volume has no place in it (the mouse wheel still sets it). */
 body.skinned #w-main:is(.minibar,.shaded) .zoom{border:none;box-shadow:none;background:none;height:14px}
 body.skinned #w-main:is(.minibar,.shaded) .title{position:relative;padding:0;background:var(--sk-titlebar) -27px -29px no-repeat}
 body.skinned #w-main:is(.minibar,.shaded):not(.active) .title{background-position:-27px -42px}
 body.skinned #w-main:is(.minibar,.shaded) .title .ridge,body.skinned #w-main:is(.minibar,.shaded) .title .tname{visibility:hidden}
 body.skinned #w-main.minibar .tbtn{position:absolute;top:3px;background:none;border:none;box-shadow:none;color:transparent}
-body.skinned #w-main.minibar .tbtn[data-act=shade]{display:none}
-body.skinned #w-main.minibar .tbtn[data-act=mini]{left:254px;opacity:1}
-body.skinned #w-main.minibar .tbtn[data-act=mini]:active{background:var(--sk-titlebar) -9px -27px}
+body.skinned #w-main.minibar .tbtn[data-act=shade]:active{background:var(--sk-titlebar) -9px -27px}
 body.skinned #w-main:is(.minibar,.shaded) .mini-body{display:block;position:absolute;left:0;top:0;width:275px;height:14px;pointer-events:none}
 body.skinned #w-main:is(.minibar,.shaded) .mini-body > *{pointer-events:auto}
 body.skinned #w-main:is(.minibar,.shaded) .mini-marq{left:80px;top:3px;width:46px;height:8px;background:none}

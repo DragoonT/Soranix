@@ -2231,9 +2231,8 @@ function setupWindows() {
     $$('.tbtn', w).forEach(b => b.addEventListener('click', e => {
       const act = b.dataset.act, k = w.dataset.win;
       if (act === 'shade') toggleShade(w);
-      else if (act === 'mini') toggleMini();
       else if (act === 'menu') mainMenu(e);
-      else if (act === 'minimize') { if (window.desktop) window.desktop.minimize(); else w.classList.toggle('shaded'); }
+      else if (act === 'minimize') toggleMini();   // (the minimize button, also a skin's own: the mini bar, and back)
       else if (act === 'close') {
         if (k !== 'main') showWin(k, false);
         else if (window.desktop) (window.desktop.close || window.desktop.quit)(); // to the tray (Settings > Close to tray), or quit

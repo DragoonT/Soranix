@@ -35,7 +35,7 @@ const GUIDE = [
     { q: 'Volume and balance', a: 'Drag the sliders, or turn the mouse wheel over the player for the volume and over the balance slider for left and right. `Ctrl+Shift+Down` mutes.', k: 'sound loud quiet mute wheel left right pan', tip: 1 },
     { q: 'Time played or time left', a: 'Click the time, or press `Ctrl+T`.', k: 'elapsed remaining clock' },
     { q: 'The letters O A I D V', a: 'On the left edge of the player:\n- **O**: options menu.\n- **A**: always on top of other windows.\n- **I**: song info.\n- **D**: double size.\n- **V**: visualizer menu.', k: 'clutter bar options', tip: 1 },
-    { q: 'Mini mode', a: 'Press `Ctrl+M` for a small bar with the song and the buttons. Double-click the song name on it, or press `Ctrl+M` again, to go back.', k: 'small compact tiny bar', go: 'mini' },
+    { q: 'Mini mode', a: 'Press the **minimize** button on the player, or `Ctrl+M`, for a small bar with the song and the buttons. Press it again, or double-click the song name on the bar, to go back. The button works like this in skins too.', k: 'small compact tiny bar minimize minimise', go: 'mini' },
     { q: 'Dock windows together', a: 'Drag a window next to another one and it snaps on. Dragging the player\'s title bar then moves everything docked to it.', k: 'snap attach move stick' },
     { q: 'Roll a window up', a: 'Double-click its title bar to shrink it to just that bar, and again to open it.', k: 'shade collapse minimize', tip: 1 },
     { q: 'Keep Soranix on top', a: 'Click **A** on the player\'s left edge, or Settings > Look and windows > **Always on top**.', k: 'pin above front', go: 'set:look' },

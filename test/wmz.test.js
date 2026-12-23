@@ -12,13 +12,13 @@ function load() {
   const env = {
     ...S16, S, SKIN, LS: { get: (k, d) => store[k] ?? d, set: (k, v) => { store[k] = v; } }, EQS: { bands: Array(10).fill(0), on: true }, EQ_PRESETS: [['Club', Array(10).fill(2)]], MENU: null, eqChanged: () => pressed.push('eq'), toggleMute: () => pressed.push('mute'), setBal: v => pressed.push('bal ' + v),
     $: sel => ({ click: () => pressed.push(sel) }), setVol: v => { S.vol = Math.round(v); }, curPos: () => 65000, vis: { bars: [0] }, screen: { width: 1, height: 1 }, skinCanvas: (w, h) => { const c = { width: w, height: h, getContext: () => ctx }; return [c, ctx]; }, skinLight: () => false,
-    tr: s => s, plUp: () => !!S.up, plRows: () => (S.up ? S.upRows : S.pl), VZ: { style: 1 }, VZ_STYLES: [['a', 'Bars'], ['b', 'Rings'], ['c', 'Plasma']], vzSet: n => pressed.push('look ' + n), toggleVizWin: () => {}, skinApply: async n => pressed.push('wear ' + n),
+    tr: s => s, plUp: () => !!S.up, plRows: () => (S.up ? S.upRows : S.pl), VZ: { style: 1 }, VZ_STYLES: [['a', 'Bars'], ['b', 'Rings'], ['c', 'Plasma']], vzSet: n => pressed.push('look ' + n), toggleVizWin: () => {}, skinApply: async n => pressed.push('wear ' + n), MINI: { on: false },
     walTick: () => {}, walWake: () => {}, walSoon: () => {}, winEl: () => ({ classList: { contains: () => false } }), requestAnimationFrame: () => {},
   };
   const wal = at('wal.js'), cut = (a, b) => wal.slice(wal.indexOf(a), wal.indexOf(b, wal.indexOf(a)));
   const need = ['walXmlText', 'walXml', 'walPath', 'walFind'].map(n => { const m = new RegExp(`^(?:const ${n} = [^\\n]*|function ${n}\\([\\s\\S]*?\\n\\})`, 'm').exec(wal); assert.ok(m, n); return m[0]; }).join('\n');
   const names = Object.keys(env), api = new Function(...names, 'walOpenWin', 'WAL_LIVE', 'walShape', `${need}\n${at('wmz.js')}\nreturn { wmzOpen, wmzView, wmzGet, wmzPut, wmzTell, wmzSize, wmzBox, wmzFollow, wmzNews, wmzColor, wmzMoves, wmzClock, WMZ_LIVE, wmzShut, wmzOrder, wmzHit, wmzTwice };`)(...names.map(n => env[n]), k => pressed.push('win ' + k), { has: () => true, state: () => (S.st || 'playing') }, () => []);
-  void cut; return { ...api, S, SKIN, store, pressed, EQS: env.EQS };
+  void cut; return { ...api, MINI: env.MINI, S, SKIN, store, pressed, EQS: env.EQS };
 }
 const files = o => Object.assign(Object.create(null), Object.fromEntries(Object.entries(o).map(([k, v]) => [k, new TextEncoder().encode(v)])));
 async function open(wms, js = '', more = {}) {
@@ -106,6 +106,11 @@ test('.wmz: the visual keeps its speed, however often the skin is drawn (it ran 
   const run = (every, more = []) => { const st = {}, at = []; for (let t = 0; t < 3000; t += every) at.push(t, ...more.map(m => t + m)); steps = 0; for (const t of at.sort((a, b) => a - b)) into(st, {}, 90, 40, 1, 1000 + t); return steps / 3; };
   const alone = run(1000 / 30); assert.ok(Math.abs(alone - 30) <= 1, `alone ${alone}`); for (const [what, n] of [['a second timer', run(1000 / 30, [15])], ['the mouse', run(7)], ['a 60 Hz screen', run(1000 / 60)]]) assert.ok(Math.abs(n - 30) <= 1.5, `${what}: ${n}`);
   const st = {}; steps = 0; into(st, {}, 90, 40, 1, 5000); VZ.style = 1; into(st, {}, 90, 40, 1, 5002); assert.equal(steps, 2, 'another look shows at once');
+});
+test('the minimize button, also a skin\'s own, opens the mini bar; there is no other button for it and nothing is minimized', async () => {
+  const app = at('app.js'), html = at('index.html'); assert.match(app, /act === 'minimize'\) toggleMini\(\)/); assert.doesNotMatch(app, /desktop\.minimize\(/); assert.doesNotMatch(html, /data-act="mini"/); assert.equal(html.match(/data-act="minimize"/g).length, 1);
+  const k = await open('<theme><view id="v" width="9" height="9" scriptFile="a.js" onTimer="view.minimize()"/></theme>'), X = '#w-main .tbtn[data-act=minimize]', n = () => k.pressed.filter(p => p === X).length;
+  k.wmzTell(k.V.o, 'ontimer'); assert.equal(n(), 0, 'never by itself'); k.W.hand = Date.now(); k.wmzTell(k.V.o, 'ontimer'); assert.equal(n(), 1); k.MINI.on = true; k.wmzTell(k.V.o, 'ontimer'); assert.equal(n(), 1, 'not back from it');
 });
 test('.wmz: a skin that notes "exit" closes the player once, not again at every click after you bring it back', async () => {
   const k = await open('<theme><view id="v" width="9" height="9" scriptFile="a.js" onTimer="look()"/></theme>', 'function look(){ if("true"==theme.loadPreference("exitView")) view.close(); }'), X = '#w-main .tbtn[data-act=close]', closed = () => k.pressed.filter(p => p === X).length;
