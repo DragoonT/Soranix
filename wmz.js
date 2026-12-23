@@ -194,10 +194,13 @@ const WMZ_LIVE = {
 };
 const WMZ_SAMPLE = { song: () => ({ name: 'First song', artist: 'Some Artist', album: 'An Album', len: 225 }), at: () => 83, list: () => ({ length: 4, at: i => { const s = [['First song', 225], ['Second song', 252], ['Third song', 178], ['Last one', 320]][i]; return s && { name: s[0], artist: 'Some Artist', len: s[1], on: !i }; }, now: () => 0 }), vol: () => 75, mute: () => false, pan: () => 0, mode: () => false, state: () => 'playing' };
 const wmzPress = id => wmzHand(() => $(id).click());
+/* The skin closes the player. Media Player was gone then, but Soranix may only go to the tray. Many skins note "exit" for themselves and close
+   when they next look at the note, so once back every click closed the player again: it closes once, and the skin starts afresh */
+function wmzLeave(W) { if (W.left) return; W.left = true; W.hand = 0; $('#w-main .tbtn[data-act=close]').click(); setTimeout(() => { if (SKIN.wal === W && W.live) skinApply(W.name).catch(() => {}); }, 700); }
 function wmzDo(what) {
   const st = WAL_LIVE.state();
   switch (what) {
-    case 'play': return st === 'playing' ? undefined : wmzPress('#b-play'); case 'pause': return st === 'playing' ? wmzPress('#b-pause') : undefined; case 'stop': return wmzPress('#b-stop'); case 'next': return wmzPress('#b-next'); case 'previous': return wmzPress('#b-prev'); case 'eject': return wmzPress('#b-eject'); case 'minimize': return wmzPress('#w-main .tbtn[data-act=minimize]'); case 'close': return wmzPress('#w-main .tbtn[data-act=close]');
+    case 'play': return st === 'playing' ? undefined : wmzPress('#b-play'); case 'pause': return st === 'playing' ? wmzPress('#b-pause') : undefined; case 'stop': return wmzPress('#b-stop'); case 'next': return wmzPress('#b-next'); case 'previous': return wmzPress('#b-prev'); case 'eject': return wmzPress('#b-eject'); case 'minimize': return wmzPress('#w-main .tbtn[data-act=minimize]'); case 'close': return wmzHand(() => wmzLeave(SKIN.wal));
     case 'mute': return wmzHand(() => toggleMute()); case 'shuffle': return wmzPress('#tog-shuf'); case 'loop': return wmzPress('#tog-rep'); case 'fastforward': return wmzSeek(WMZ_LIVE.at() + 10); case 'fastreverse': return wmzSeek(WMZ_LIVE.at() - 10); case 'return': return wmzHand(() => walOpenWin('lib'));
   }
 }
@@ -247,7 +250,7 @@ function wmzView(W, id) {
 }
 function wmzViewGet(V, k) {
   switch (k) {
-    case 'close': return wmzFn(() => wmzHand(() => { if (V === V.W.base || V === V.W.now) $('#w-main .tbtn[data-act=close]').click(); else wmzLater(V.W, 'close', V.id); })); case 'minimize': return wmzFn(() => wmzPress('#w-main .tbtn[data-act=minimize]')); case 'returntomediacenter': return wmzFn(() => wmzDo('return'));
+    case 'close': return wmzFn(() => wmzHand(() => { if (V === V.W.base || V === V.W.now) wmzLeave(V.W); else wmzLater(V.W, 'close', V.id); })); case 'minimize': return wmzFn(() => wmzPress('#w-main .tbtn[data-act=minimize]')); case 'returntomediacenter': return wmzFn(() => wmzDo('return'));
     case 'size': case 'maximize': case 'restore': case 'focusobject': return wmzFn(() => {}); case 'screenx': case 'screeny': return 0; case 'title': return String(V.o.v.title ?? V.o.a.title ?? ''); case 'theme': return V.W.world.theme; case 'focusobjectid': return ''; case 'maximized': return false;
   }
 }

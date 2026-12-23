@@ -593,6 +593,9 @@ function skinStart() {
   // switching service, which restarts the page)
   // A new installation starts with Soranix's own look, "Soranix (no skin)": its buttons have their names on
   // them, easier to learn than Winamp's. (Up to 1.0.349 it was the Classic skin; who wears a skin keeps it.)
+  // (started with --no-skin: off, once. The page also starts again when you switch service, with the skin you picked since)
+  if (window.desktop?.noSkin && !sessionStorage.getItem('noSkin')) { sessionStorage.setItem('noSkin', '1'); LS.set('skin', ''); }
+  if (location.hash === '#no-skin') { LS.set('skin', ''); history.replaceState(null, '', location.pathname); }   // (main.js: the page crashed twice)
   const n = LS.get('skin', ''); if (n) SKIN.ready = skinApply(n).catch(e => { console.warn('skin:', e); window.__skinErr = String(e?.stack || e); skinOff(); });
 }
 

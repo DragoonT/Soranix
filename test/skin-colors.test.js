@@ -67,15 +67,18 @@ test('skin: no gen.bmp: under the title, the stretch that continues the corner\'
 
 test('skins: a new installation starts with no skin, and a skin already worn stays on', () => {
   const src = take2(/^function skinStart\(\) \{[\s\S]*?\n\}/m);
-  const start = kept => {
+  const start = (kept, noSkin, hash = '', seen = {}) => {
     const worn = [], LS = { get: (k, d) => (k in kept ? kept[k] : d), set: (k, v) => { kept[k] = v; } };
-    new Function('window', 'addEventListener', 'LS', 'SKIN', 'skinApply', 'skinOff', src + '\nskinStart();')(
-      { desktop: { skins() {} } }, () => {}, LS, {}, async n => { worn.push(n); }, () => {});
+    new Function('window', 'addEventListener', 'LS', 'SKIN', 'skinApply', 'skinOff', 'location', 'history', 'sessionStorage', src + '\nskinStart();')(
+      { desktop: { skins() {}, noSkin } }, () => {}, LS, {}, async n => { worn.push(n); }, () => {}, { hash, pathname: '/' }, { replaceState() {} }, { getItem: k => seen[k] ?? null, setItem: (k, v) => { seen[k] = v; } });
     return worn;
   };
   assert.deepEqual(start({}), [], 'new installation');
   assert.deepEqual(start({ skinDefV1: true, skin: 'Classic.wsz' }), ['Classic.wsz'], 'an update keeps the skin');
   assert.deepEqual(start({ skinDefV1: true, skin: '' }), [], 'taken off stays off');
+  const kept = { skin: 'Bad.wmz' }, seen = {}; assert.deepEqual(start(kept, true, '', seen), [], 'started with --no-skin'); assert.equal(kept.skin, '');
+  kept.skin = 'Good.wmz'; assert.deepEqual(start(kept, true, '', seen), ['Good.wmz'], 'the one picked since stays on when the page starts again');
+  assert.deepEqual(start({ skin: 'Bad.wmz' }, false, '#no-skin'), [], 'the page crashed twice');
 });
 function take2(re) { return re.exec(require('fs').readFileSync(require('path').join(__dirname, '..', 'skin.js'), 'utf8').replace(/\r\n/g, '\n'))[0]; }
 test('skin: no gen.bmp: a playlist picture without the empty columns after 275 works too', () => {

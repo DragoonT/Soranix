@@ -12,7 +12,7 @@ function load() {
   const env = {
     ...S16, S, SKIN, LS: { get: (k, d) => store[k] ?? d, set: (k, v) => { store[k] = v; } }, EQS: { bands: Array(10).fill(0), on: true }, EQ_PRESETS: [['Club', Array(10).fill(2)]], MENU: null, eqChanged: () => pressed.push('eq'), toggleMute: () => pressed.push('mute'), setBal: v => pressed.push('bal ' + v),
     $: sel => ({ click: () => pressed.push(sel) }), setVol: v => { S.vol = Math.round(v); }, curPos: () => 65000, vis: { bars: [0] }, screen: { width: 1, height: 1 }, skinCanvas: (w, h) => { const c = { width: w, height: h, getContext: () => ctx }; return [c, ctx]; }, skinLight: () => false,
-    tr: s => s, plUp: () => !!S.up, plRows: () => (S.up ? S.upRows : S.pl), VZ: { style: 1 }, VZ_STYLES: [['a', 'Bars'], ['b', 'Rings'], ['c', 'Plasma']], vzSet: n => pressed.push('look ' + n), toggleVizWin: () => {},
+    tr: s => s, plUp: () => !!S.up, plRows: () => (S.up ? S.upRows : S.pl), VZ: { style: 1 }, VZ_STYLES: [['a', 'Bars'], ['b', 'Rings'], ['c', 'Plasma']], vzSet: n => pressed.push('look ' + n), toggleVizWin: () => {}, skinApply: async n => pressed.push('wear ' + n),
     walTick: () => {}, walWake: () => {}, walSoon: () => {}, winEl: () => ({ classList: { contains: () => false } }), requestAnimationFrame: () => {},
   };
   const wal = at('wal.js'), cut = (a, b) => wal.slice(wal.indexOf(a), wal.indexOf(b, wal.indexOf(a)));
@@ -99,6 +99,16 @@ test('.wmz: a drawer that hangs over the edge of its part can be clicked, and a 
   assert.equal(k.wmzHit(k.V.o, 60, 10)?.id, 'drawer'); assert.equal(k.wmzHit(k.V.o, 80, 10), null);
   const n = await open('<theme><view id="v" width="90" height="50"><effects id="e" width="30" height="30" zIndex="-2"/><subview id="back" zIndex="-1" width="30" height="30" backgroundImage="a.bmp" backgroundColor="#000000"/></view></theme>');
   assert.equal(n.wmzHit(n.V.o, 5, 5).id, 'e');
+});
+test('.wmz: a skin that notes "exit" closes the player once, not again at every click after you bring it back', async () => {
+  const k = await open('<theme><view id="v" width="9" height="9" scriptFile="a.js" onTimer="look()"/></theme>', 'function look(){ if("true"==theme.loadPreference("exitView")) view.close(); }'), X = '#w-main .tbtn[data-act=close]', closed = () => k.pressed.filter(p => p === X).length;
+  k.wmzTell(k.V.o, 'ontimer'); assert.equal(closed(), 0); k.store.wmzPrefs = { 'A.wmz': { exitview: 'true' } }; k.wmzTell(k.V.o, 'ontimer'); assert.equal(closed(), 0, 'never by itself');
+  k.W.hand = Date.now(); k.wmzTell(k.V.o, 'ontimer'); assert.equal(closed(), 1); for (let i = 0; i < 3; i++) { k.W.hand = Date.now(); k.wmzTell(k.V.o, 'ontimer'); } assert.equal(closed(), 1); assert.equal(k.W.left, true);
+  await new Promise(r => setTimeout(r, 750)); assert.deepEqual(k.pressed.filter(p => /^wear/.test(p)), ['wear A.wmz'], 'and it starts afresh');
+});
+test('a skin that will not work: --no-skin takes it off, and a page that crashes twice comes back without it', () => {
+  const m = at('main.js'), s = at('skin.js'); assert.match(m, /includes\('--no-skin'\) \? \['--soranix-no-skin'\]/); assert.match(at('preload.js'), /noSkin: process\.argv\.includes\('--soranix-no-skin'\)/);
+  assert.match(m, /pageGone\.length > 1 \? '#no-skin' : ''/); const i = s.indexOf("location.hash === '#no-skin'"); assert.ok(i > 0 && i < s.indexOf("const n = LS.get('skin', ''); if (n) SKIN.ready"));
 });
 test('.wmz: an on/off value with a typo in it is left as it was, not off', async () => {
   const k = await open('<theme><view id="v" width="50" height="50"><subview id="a" visible="wmppprop:b.visible"/><subview id="b" visible="False"/><subview id="c" visible="1"/><button id="d" down="player.settings.mute"/></view></theme>');

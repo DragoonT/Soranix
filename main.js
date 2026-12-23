@@ -668,7 +668,7 @@ app.whenReady().then(async () => {
       resizable: true, movable: true, maximizable: true, fullscreenable: true,
     } : {}),
     webPreferences: {
-      additionalArguments: ONE_WINDOW ? ['--soranix-one-window'] : [],
+      additionalArguments: [...(ONE_WINDOW ? ['--soranix-one-window'] : []), ...(process.argv.includes('--no-skin') ? ['--soranix-no-skin'] : [])],
       preload: path.join(ROOT, 'preload.js'), contextIsolation: true, nodeIntegration: false,
       autoplayPolicy: 'no-user-gesture-required', // a music player may start audio without an extra click
       backgroundThrottling: false,                // keep playback and timers running when the app isn't focused
@@ -1011,6 +1011,14 @@ app.whenReady().then(async () => {
     if (!d.isMainFrame || d.isSameDocument) return;
     leaveFullscreen();
     if (!String(d.url).startsWith(ORIGIN)) setShape([]);
+  });
+  // the page itself crashed: noted, and it starts again (the second time in 2 minutes with no skin, in case that was the reason)
+  let pageGone = [];
+  win.webContents.on('render-process-gone', (_e, d) => {
+    if (gpuQuitting || d.reason === 'clean-exit') return;
+    const now = Date.now(); pageGone = pageGone.filter(t => now - t < 2 * 60000).concat(now);
+    console.log('[page] stopped:', d.reason, d.exitCode, 'time', pageGone.length);
+    if (pageGone.length < 4) setTimeout(() => { if (!win.isDestroyed()) win.loadURL(ORIGIN + '/' + (pageGone.length > 1 ? '#no-skin' : '')); }, 400);
   });
   win.webContents.on('render-process-gone', () => {
     leaveFullscreen();

@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('desktop', {
   getDisplays: () => ipcRenderer.invoke('get-displays'),
   onDisplays: cb => ipcRenderer.on('displays', (_e, d) => cb(d)),
   platform: process.platform,
+  noSkin: process.argv.includes('--soranix-no-skin'),   // (started with --no-skin: a skin that won't work is taken off)
   oneWindow: process.argv.includes('--soranix-one-window'),   // (Linux, tiling desktops: main.js)
   oneWindowMode: (fn, arg) => ipcRenderer.invoke('one-window', fn || 'get', arg),
   playerDropped: () => ipcRenderer.invoke('player-dropped'),
