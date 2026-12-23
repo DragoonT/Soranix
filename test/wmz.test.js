@@ -7,16 +7,17 @@ const at = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8').replace(/
 const S16 = require('../wmz-script.js');
 
 function load() {
-  const store = {}, pressed = [], S = { vol: 50, dur: 200000, track: { name: 'Song', artists: [{ name: 'Band' }], uri: 'x' }, pl: [], visMode: 0, player: { seek: ms => pressed.push('seek ' + ms) } }, SKIN = {};
+  const store = {}, pressed = [], S = { vol: 50, dur: 200000, track: { name: 'Song', artists: [{ name: 'Band' }], uri: 'x' }, pl: [], plSel: new Set(), visMode: 0, player: { seek: ms => pressed.push('seek ' + ms) } }, SKIN = {};
   const ctx = { font: '', measureText: s => ({ width: s.length * 6 }), set fillStyle(v) { this.f = v === 'black' ? '#000000' : v; }, get fillStyle() { return this.f; } };
   const env = {
     ...S16, S, SKIN, LS: { get: (k, d) => store[k] ?? d, set: (k, v) => { store[k] = v; } }, EQS: { bands: Array(10).fill(0), on: true }, EQ_PRESETS: [['Club', Array(10).fill(2)]], MENU: null, eqChanged: () => pressed.push('eq'), toggleMute: () => pressed.push('mute'), setBal: v => pressed.push('bal ' + v),
     $: sel => ({ click: () => pressed.push(sel) }), setVol: v => { S.vol = Math.round(v); }, curPos: () => 65000, vis: { bars: [0] }, screen: { width: 1, height: 1 }, skinCanvas: (w, h) => { const c = { width: w, height: h, getContext: () => ctx }; return [c, ctx]; }, skinLight: () => false,
+    tr: s => s, plUp: () => !!S.up, plRows: () => (S.up ? S.upRows : S.pl), VZ: { style: 1 }, VZ_STYLES: [['a', 'Bars'], ['b', 'Rings'], ['c', 'Plasma']], vzSet: n => pressed.push('look ' + n), toggleVizWin: () => {},
     walTick: () => {}, walWake: () => {}, walSoon: () => {}, winEl: () => ({ classList: { contains: () => false } }), requestAnimationFrame: () => {},
   };
   const wal = at('wal.js'), cut = (a, b) => wal.slice(wal.indexOf(a), wal.indexOf(b, wal.indexOf(a)));
   const need = ['walXmlText', 'walXml', 'walPath', 'walFind'].map(n => { const m = new RegExp(`^(?:const ${n} = [^\\n]*|function ${n}\\([\\s\\S]*?\\n\\})`, 'm').exec(wal); assert.ok(m, n); return m[0]; }).join('\n');
-  const names = Object.keys(env), api = new Function(...names, 'walOpenWin', 'WAL_LIVE', 'walShape', `${need}\n${at('wmz.js')}\nreturn { wmzOpen, wmzView, wmzGet, wmzPut, wmzTell, wmzSize, wmzBox, wmzFollow, wmzNews, wmzColor, wmzMoves, wmzClock, WMZ_LIVE, wmzShut };`)(...names.map(n => env[n]), k => pressed.push('win ' + k), { has: () => true, state: () => (S.st || 'playing') }, () => []);
+  const names = Object.keys(env), api = new Function(...names, 'walOpenWin', 'WAL_LIVE', 'walShape', `${need}\n${at('wmz.js')}\nreturn { wmzOpen, wmzView, wmzGet, wmzPut, wmzTell, wmzSize, wmzBox, wmzFollow, wmzNews, wmzColor, wmzMoves, wmzClock, WMZ_LIVE, wmzShut, wmzOrder, wmzHit, wmzTwice };`)(...names.map(n => env[n]), k => pressed.push('win ' + k), { has: () => true, state: () => (S.st || 'playing') }, () => []);
   void cut; return { ...api, S, SKIN, store, pressed, EQS: env.EQS };
 }
 const files = o => Object.assign(Object.create(null), Object.fromEntries(Object.entries(o).map(([k, v]) => [k, new TextEncoder().encode(v)])));
@@ -61,4 +62,41 @@ test('.wmz: of two .wms files the one whose pictures are there; colours, clock, 
   const K = load(), W = await K.wmzOpen(files({ 'z.wms': '<theme><view id="good" backgroundImage="a.txt"/></theme>', 'a.wms': '<theme><view id="old" backgroundImage="gone.bmp"/></theme>', 'a.txt': '' })); assert.equal(W.nodes[0].a.id, 'good');
   assert.deepEqual(['#FF00ff', 'none', '#ff', 'auto', 'ff00ff', '<b>'].map(K.wmzColor), ['#ff00ff', '', '#0000ff', 'auto', '#ff00ff', '']); assert.deepEqual([K.wmzClock(65), K.wmzClock(3700)], ['01:05', '01:01:40']);
   const frame = [0x21, 0xf9, 4, 0, 9, 0, 0, 0, 0], head = Array(13).fill(0); assert.equal(K.wmzMoves(Uint8Array.from([...head, ...frame])), false); assert.equal(K.wmzMoves(Uint8Array.from([...head, ...frame, ...frame, 0])), true);
+});
+test('.wmz: its playlist is the playlist window, also when that shows Up Next', async () => {
+  const k = await open('<theme><view id="v" width="9" height="9" scriptFile="a.js" onload="go()"><text id="t"/><text id="u"/></view></theme>', 'function go(){ t.value = player.currentPlaylist.count; u.value = player.currentPlaylist.item(1) ? player.currentPlaylist.item(1).name : ""; }');
+  assert.equal(String(k.wmzGet(k.id('t'), 'value')), '1');   // (a song plays from somewhere else: not an empty player)
+  k.S.pl = [{ name: 'A', artist: 'One', dur: 65000, uri: 'x', id: '1' }, { name: 'B', artist: 'Two', dur: 1000, uri: 'y', id: '2' }]; k.S.src = 'pl'; k.wmzTell(k.V.o, 'onload');
+  assert.equal(String(k.wmzGet(k.id('t'), 'value')), '2'); assert.equal(k.wmzGet(k.id('u'), 'value'), 'B');
+  const l = k.WMZ_LIVE.list(); assert.deepEqual([l.length, l.at(0), l.at(1).on, l.at(5), l.now()], [2, { name: 'A', artist: 'One', len: 65, on: true }, false, undefined, 0]);
+  k.S.src = 'lib'; assert.equal(k.WMZ_LIVE.list().now(), -1);   // (the list isn't what plays)
+  k.S.up = true; k.S.upRows = [{ name: 'Next', artist: 'Three', dur: 3000, uri: 'z' }]; assert.equal(k.WMZ_LIVE.list().at(0).name, 'Next');
+});
+test('.wmz: a skin\'s visual is the look you picked, and only your click changes it', async () => {
+  const k = await open('<theme><view id="v" width="9" height="9" scriptFile="a.js" onload="go()"><effects id="fx" width="5" height="5" currentPreset="0"/><text id="t" value="wmpprop:fx.currentPresetTitle"/></view></theme>', 'function go(){ fx.next(); fx.currentPreset = 2; fx.currentPreset = mediacenter.effectPreset; }');
+  assert.deepEqual(k.pressed, []); assert.equal(k.wmzGet(k.id('fx'), 'currentpreset'), 1); assert.equal(k.wmzGet(k.id('t'), 'value'), 'Rings');
+  k.W.hand = Date.now(); k.wmzTell(k.V.o, 'onload'); assert.deepEqual(k.pressed, ['look 2', 'look 2']);
+});
+test('.wmz: the playlist lies over the skin\'s pictures, and a film\'s window gives way to the visual', async () => {
+  const k = await open('<theme><view id="v" width="50" height="50"><playlist id="p" width="40" height="40" zIndex="-3"/><subview id="s" width="50" height="50" zIndex="9" backgroundColor="#112233"/><effects id="e" left="20" width="30" height="30"/><video id="f" width="30" height="30"/><video id="g" left="0" top="40" width="9" height="9"/></view></theme>');
+  assert.equal(k.wmzOrder(k.V.o).at(-1).id, 'p'); assert.equal(k.wmzHit(k.V.o, 5, 5).id, 'p'); assert.deepEqual(['f', 'g'].map(n => k.wmzTwice(k.id(n))), [true, false]);
+  k.wmzPut(k.id('e'), 'visible', false); assert.equal(k.wmzTwice(k.id('f')), false);
+  const n = await open('<theme><view id="v" width="50" height="50"><subview id="cover" zIndex="10" width="50" height="50" backgroundColor="#000000"/><subview id="frame" width="40" height="40"><playlist id="p" width="40" height="40"/></subview></view></theme>');   // (in a frame of its own, under a plain panel)
+  assert.equal(n.wmzHit(n.V.o, 5, 5).id, 'p'); n.wmzPut(n.id('p'), 'visible', false); assert.equal(n.wmzHit(n.V.o, 5, 5).id, 'cover');
+});
+test('a Windows Media Player skin: the player moves alone, any other look takes its docked windows along', () => {
+  const app = at('app.js'), m = /const group = (w\.dataset\.win === 'main'[^;]*);/.exec(app), group = (wmz, win) => new Function('w', 'SKIN', 'dockedGroup', 'return ' + m[1])({ dataset: { win } }, { wal: wmz === null ? undefined : { wmz } }, () => ['all']);
+  assert.deepEqual(group(null, 'main'), ['all']); assert.deepEqual(group(false, 'main'), ['all']); assert.equal(group(true, 'main').length, 1); assert.notEqual(group(true, 'main')[0], 'all');
+});
+test('.wmz: a visual that waits for a film to end is on at once, one that is on or has a button stays as it is', async () => {
+  const film = (end, on) => open(`<theme><view id="v" width="50" height="50" scriptFile="a.js"><effects id="e" width="30" height="30" visible="${on}"/><video id="f" width="30" height="30" onVideoEnd="${end}"/><text id="t" value="-"/></view></theme>`, 'function EndVideo(){ e.visible = true; t.value = "told"; }');
+  const a = await film('EndVideo();', false); assert.equal(a.wmzGet(a.id('e'), 'visible'), true);
+  const b = await film('EndVideo();', true); assert.equal(b.wmzGet(b.id('t'), 'value'), '-');
+  const c = await film("EndVideo(); theme.closeView('v');", false); assert.equal(c.wmzGet(c.id('t'), 'value'), '-');
+});
+test('.wmz: a drawer that hangs over the edge of its part can be clicked, and a panel of the visual\'s own size is its back', async () => {
+  const k = await open('<theme><view id="v" width="90" height="50"><subview id="big" backgroundImage="a.bmp"><subview id="drawer" left="40" width="30" height="30" backgroundColor="#112233"/></subview></view></theme>');
+  assert.equal(k.wmzHit(k.V.o, 60, 10)?.id, 'drawer'); assert.equal(k.wmzHit(k.V.o, 80, 10), null);
+  const n = await open('<theme><view id="v" width="90" height="50"><effects id="e" width="30" height="30" zIndex="-2"/><subview id="back" zIndex="-1" width="30" height="30" backgroundImage="a.bmp" backgroundColor="#000000"/></view></theme>');
+  assert.equal(n.wmzHit(n.V.o, 5, 5).id, 'e');
 });

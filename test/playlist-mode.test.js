@@ -110,7 +110,7 @@ test('Up Next: the right-click menu is about PL, not about the list open in the 
     plRows: () => known.UPN.items, $: s => ({ addEventListener: (_t, f) => { on[s] = f; } }), $$: () => [], openMenu: (_p, items) => { menu = items; }, songs: String,
     webSongMenuItems: (_t, src) => { calls.push(['web', src.from]); return []; }, upPlay: i => calls.push(['upPlay', i]), playList: () => calls.push(['playList']) };
   const any = new Proxy(known, { has: (_t, k) => typeof k === 'string' && !(k in globalThis), get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : () => 0) });
-  const code = cut('async function songMenu(', 'function containerMenu(') + /^function setupContextMenus\(\) \{[\s\S]*?\n\}/m.exec(src)[0];
+  const code = cut('async function songMenu(', 'function containerMenu(') + cut('function plSongMenu(', 'function setupContextMenus(') + /^function setupContextMenus\(\) \{[\s\S]*?\n\}/m.exec(src)[0];
   new Function('env', `with (env) { ${code}\nsetupContextMenus(); }`)(any);
   on['#pllist']({ target: { closest: () => ({ dataset: { i: '1' } }) }, preventDefault() {}, stopPropagation() {} });
   assert.doesNotMatch(menu.map(m => m.label).join(), /mixed playlist|Move up|Move down/); assert.deepEqual(calls.pop(), ['web', 'up']);

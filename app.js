@@ -689,14 +689,16 @@ window.desktop?.onLayerShown?.(v => { S.layerHidden = !v; if (v) { lastTimeKey =
 /* While nothing moves (paused or stopped, the visualizer settled, no Visualizer window), and
    while nobody can see Soranix, the next look comes from a light timer instead of every screen
    refresh, so Chromium's drawing (and the graphics process) can rest. Playing is unchanged. */
-const frameCalm = () => unseen() || (!(S.track && !S.paused && !S.stopped) && visIdle && !isShown('vz') && !S.seeking);
+// (vis: a Windows Media Player skin's own visual window is moving, wmz.js)
+const vzMoves = () => isShown('vz') || !!SKIN.wal?.vis;
+const frameCalm = () => unseen() || (!(S.track && !S.paused && !S.stopped) && visIdle && !vzMoves() && !S.seeking);
 function frame(now) {
   // ~30 frames a second is plenty: after one, the screen's next refreshes are slept through (a fast
   // screen has 120 a second or more, and each one asked for costs Chromium work even if nothing's drawn)
-  const calm = frameCalm(), early = !calm && isShown('vz') && now - lastFrame < 1000 / 30 - 2;
+  const calm = frameCalm(), early = !calm && vzMoves() && now - lastFrame < 1000 / 30 - 2;
   // (the Visualizer window moves with the screen's refreshes. Without it a plain timer does, 20 times a second: asking for
   // a refresh makes Chromium put the whole screen together again, also when nothing on it changed: #84)
-  const timed = !calm && !isShown('vz');
+  const timed = !calm && !vzMoves();
   if (calm || timed) setTimeout(() => frame(performance.now()), timed ? 1000 / 20 : unseen() ? 250 : 70);
   else if (early) requestAnimationFrame(frame);
   else setTimeout(() => requestAnimationFrame(frame), 24);
@@ -2200,8 +2202,9 @@ function setupWindows() {
       const sx = e.clientX - w.offsetLeft, sy = e.clientY - w.offsetTop;
       // Dragging the main player by its title bar takes every window docked to it along
       // (touching edge to edge, directly or through another docked window), like the classic
-      // player. Any other window moves on its own, which also undocks it.
-      const group = w.dataset.win === 'main' ? dockedGroup(w) : [w];
+      // player. Any other window moves on its own, which also undocks it. (A Windows Media Player skin has a
+      // shape of its own that nothing docks to: there the player moves alone too)
+      const group = w.dataset.win === 'main' && !SKIN.wal?.wmz ? dockedGroup(w) : [w];
       const offs = group.map(g => [g, g.offsetLeft - w.offsetLeft, g.offsetTop - w.offsetTop]);
       const bx0 = Math.min(...offs.map(o => o[1])), by0 = Math.min(...offs.map(o => o[2]));
       const BW = Math.max(...offs.map(([g, dx]) => dx + g.offsetWidth)) - bx0;
@@ -2612,13 +2615,17 @@ function nowTrack() {
     albumId: idOf(t.album?.uri), album: t.album?.name || '', dur: S.dur,
   };
 }
+// the menu of the songs picked in the playlist (also in a skin's own playlist, wmz.js)
+function plSongMenu(e) {
+  const idx = [...S.plSel].sort((a, b) => a - b);
+  songMenu(e, idx.map(k => plRows()[k]).filter(Boolean), plUp() ? { from: 'up' } : { from: 'pl', indices: idx });
+}
 function setupContextMenus() {
   $('#pllist').addEventListener('contextmenu', e => {
     const r = e.target.closest('.plrow'); if (!r) return;
     const i = +r.dataset.i;
     if (!S.plSel.has(i)) { S.plSel = new Set([i]); S.plAnchor = i; renderPL(false); }
-    const idx = [...S.plSel].sort((a, b) => a - b);
-    songMenu(e, idx.map(k => plRows()[k]).filter(Boolean), plUp() ? { from: 'up' } : { from: 'pl', indices: idx });
+    plSongMenu(e);
   });
   $('#grid tbody').addEventListener('contextmenu', e => {
     const tr = e.target.closest('tr[data-i]'); if (!tr) return;
@@ -5898,7 +5905,7 @@ function localUpNext() {
   return [...QU.items.filter(mine), ...rest];
 }
 async function loadUpNext(fromSpotify = false) {
-  if ((!S.me && !YT.on) || !(isShown('eq') || isShown('qu') || (plUp() && isShown('pl'))) || UPN.loading) return;
+  if ((!S.me && !YT.on) || !(isShown('eq') || isShown('qu') || (plUp() && (isShown('pl') || SKIN.wal?.listed))) || UPN.loading) return;
   const local = !fromSpotify && localUpNext();
   if (local) {
     const seen = new Set([S.track?.uri, songKey({ name: S.track?.name, artist: S.track?.artists?.[0]?.name })]);
@@ -6363,16 +6370,35 @@ const VZ_DRAW = {
   },
 };
 Object.assign(VZ_DRAW, VZ_MORE_DRAW);
+// a new look with every song (when asked)
+function vzSong() {
+  const uri = S.track?.uri || '';
+  if (VZ.auto && VZ.lastUri != null && uri && uri !== VZ.lastUri) vzSet(vzRandom());
+  VZ.lastUri = uri;
+}
+/* The look you picked, drawn somewhere else too (a skin's own visual window, wmz.js). st is what that place remembers between
+   pictures, so the Visualizer window and every other place each move at their own size. True while it still moves. */
+function vzInto(st, c, W, H, px) {
+  const look = VZ_STYLES[VZ.style][0], key = `${look} ${W}x${H} ${SKIN.name} ${vzSkinOn()}`, fresh = st.key !== key;
+  if (fresh) Object.assign(st, { key, idle: false, mem: { bars: [], peaks: [], peakV: [], fx: {} } });
+  const keep = { bars: VZ.bars, peaks: VZ.peaks, peakV: VZ.peakV, fx: VZ.fx };
+  Object.assign(VZ, st.mem);
+  try {
+    const settled = !vzPlaying() && VZ.bars.every(b => b < 0.01) && VZ.peaks.every(p => p < 0.02);
+    if (settled && st.idle) return false;
+    st.idle = settled;
+    VZ_DRAW[look](c, W, H, px, fresh);
+    if (look !== 'classic') vzSkinTint(c, W, H);
+  } finally { st.mem = { bars: VZ.bars, peaks: VZ.peaks, peakV: VZ.peakV, fx: VZ.fx }; Object.assign(VZ, keep); }
+  return !st.idle;
+}
 function vzDraw() {
   const w = winEl('vz'); if (w.classList.contains('shaded')) return;
   const cv = $('#vz-cv'), r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
   const W = Math.max(1, Math.round(r.width * d)), H = Math.max(1, Math.round(r.height * d));
   let fresh = false;
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; fresh = true; }
-  // a new look with every song (when asked)
-  const uri = S.track?.uri || '';
-  if (VZ.auto && VZ.lastUri != null && uri && uri !== VZ.lastUri) vzSet(vzRandom());
-  VZ.lastUri = uri;
+  vzSong();
   const key = VZ_STYLES[VZ.style][0] + W + 'x' + H + (SKIN.on ? SKIN.name : '');
   if (key !== VZ.key) { VZ.key = key; fresh = true; VZ.idle = false; vzSkinBox(VZ_STYLES[VZ.style][0]); }
   // stopped and everything has fallen: drawn once, then left alone
@@ -6402,6 +6428,15 @@ function vzLookItems() {
   const items = VZ_STYLES.map(([, name], i) => ({ label: name, check: i === VZ.style, fn: () => vzSet(i) }));
   items.cols = true; return items;
 }
+function vzMenu(e, last) {
+  openMenu(e, [
+    ...vzLookItems(),
+    '-',
+    { label: 'New look with every song', check: VZ.auto, fn: vzToggleAuto },
+    SKIN.on && { label: "The skin's colours", check: vzSkinOn(), fn: vzToggleSkin },
+    last,
+  ], { cols: true });
+}
 function vzToggleSkin() { LS.set('vzSkin', !vzSkinOn()); VZ.key = ''; }
 function vzToggleAuto() { VZ.auto = !VZ.auto; LS.set('vzAuto', VZ.auto); }
 function setupVisualizer() {
@@ -6410,13 +6445,7 @@ function setupVisualizer() {
   $('#vz-next').onclick = () => vzSet(VZ.style + 1);
   $('#vz-rand').onclick = () => vzSet(vzRandom());
   $('#vz-cv').onclick = () => vzSet(VZ.style + 1);
-  $('#vz-cv').addEventListener('contextmenu', e => openMenu(e, [
-    ...vzLookItems(),
-    '-',
-    { label: 'New look with every song', check: VZ.auto, fn: vzToggleAuto },
-    SKIN.on && { label: "The skin's colours", check: vzSkinOn(), fn: vzToggleSkin },
-    { label: 'Close', fn: () => toggleVizWin(false) },
-  ], { cols: true }));
+  $('#vz-cv').addEventListener('contextmenu', e => vzMenu(e, { label: 'Close', fn: () => toggleVizWin(false) }));
   // was open last time: opened again once the monitors are known
   if (LS.get('shown', {}).vz) { winEl('vz').classList.add('hidden'); openAgain(Promise.race([S.displaysReady, sleep(1500)]).then(() => { toggleVizWin(true); })); }
 }
@@ -6837,7 +6866,7 @@ function toggleMini(on = !MINI.on, save = true) {
   if (on === MINI.on) return;
   if (on) {
     if (m.classList.contains('shaded')) toggleShade(m, false);
-    const group = dockedGroup(m).filter(w => w !== m).map(w => w.dataset.win);
+    const group = SKIN.wal?.wmz ? [] : dockedGroup(m).filter(w => w !== m).map(w => w.dataset.win);
     LS.set('mini', { on: true, group, x: m.offsetLeft, y: m.offsetTop });
   }
   MINI.on = on;

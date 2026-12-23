@@ -63,7 +63,8 @@ const wmzUsed = b => { if (b?.anim && wmzOn) { const a = b.anim; if (!wmzOn.anim
 function wmzFrame(a, p) { a.n = (a.n || 0) + 1; for (const x of a.pics) { wmzClear(x.g, p, x.clear, x.clear2); x.out.px = null; } }
 function wmzRewind(a) { if (a.i) { a.i = 0; wmzFrame(a, a.first); } a.turn = 0; a.due = 0; a.run = (a.run || 0) + 1; a.done = false; }
 async function wmzDecoder(a) { if (a.dec || a.bad) return; try { a.dec = new ImageDecoder({ data: a.data, type: 'image/gif' }); await a.dec.tracks.ready; await a.dec.completed; a.count = a.dec.tracks.selectedTrack.frameCount; a.loops = a.dec.tracks.selectedTrack.repetitionCount; } catch { a.bad = true; } }
-async function wmzStep(a, i) { const { image } = await a.dec.decode({ frameIndex: i }); try { a.last?.close?.(); a.last = await createImageBitmap(image); a.i = i; wmzFrame(a, a.last); return Math.max(20, (image.duration || 1e5) / 1000); } finally { image.close(); } }
+async function wmzStep(a, i) { const { image } = await a.dec.decode({ frameIndex: i }); try { a.last?.close?.(); a.last = await createImageBitmap(image); a.i = i; wmzFrame(a, a.last); return Math.max(20, (image.duration || (a.loops === Infinity ? 1e5 : 4e4)) / 1000);   // (an opening film that names no speed: short)
+  } finally { image.close(); } }
 function wmzMove(V, now) {
   let on = false; for (const a of V.anims || []) {
     if (a.done || a.bad) continue; on = true; if (a.busy || (a.due && now < a.due)) continue; const run = a.run; a.busy = true;
@@ -141,7 +142,7 @@ function wmzGrow(o, k, d) {
 }
 /* another value for a thing. The skin hears about it (value_onchange="...") */
 function wmzPut(o, k, v, calm) {
-  if (o.tag === 'view' && wmzViewSet(o.V, k, v)) return; if (o.tag === 'equalizersettings' && wmzEqSet(o, k, v)) return;
+  if (o.tag === 'view' && wmzViewSet(o.V, k, v)) return; if (o.tag === 'equalizersettings' && wmzEqSet(o, k, v)) return; if (o.tag === 'effects' && Object.hasOwn(WMZ_FX, k)) return void (k === 'currentpreset' && wmzVisSet(v));
   v = wmzTypeOf(o, k, v); if ((k === 'width' || k === 'height') && v < 0) v = 0;
   const size = k === 'width' || k === 'height', was = size ? wmzSize(o, k) : wmzVal(o, k); (o.set ||= new Set()).add(k); if (o.bind.length) o.bind = o.bind.filter(b => b.k !== k); if (was === v) { o.v[k] = v; return; }
   if (k === 'down' && v && o.p && wmzVal(o.p, 'radio') === true) for (const s of o.p.kids) if (s !== o && wmzVal(s, 'down')) s.v.down = false;
@@ -159,15 +160,17 @@ const WMZ_METHODS = {
   alphablendto: o => (a, ms) => wmzGlide(o, { alphablend: Math.max(0, Math.min(255, wmzN(a))) }, wmzN(ms), 'onendalphablend'), setcolumnresizemode: () => () => {}, focus: () => () => {},
 };
 const WMZ_OWN = {
-  effects: { effecttitle: () => () => 'Soranix', presettitle: () => () => 'Visualizer', effecttype: () => () => 'Bars', next: () => () => wmzVisNext(1), previous: () => () => wmzVisNext(-1), settings: () => () => wmzHand(() => walOpenWin('vz')) },
+  effects: { effecttitle: () => () => 'Soranix', presettitle: () => i => String(VZ_STYLES[wmzN(i)]?.[1] ?? ''), effecttype: () => () => 'Bars', next: () => () => wmzVisNext(1), previous: () => () => wmzVisNext(-1), nexteffect: () => () => wmzVisNext(1), previouseffect: () => () => wmzVisNext(-1), nextpreset: () => () => wmzVisNext(1), previouspreset: () => () => wmzVisNext(-1), settings: () => () => wmzHand(() => walOpenWin('vz')) },
   equalizersettings: { presettitle: () => i => String(EQ_PRESETS[wmzN(i)]?.[0] ?? ''), speakername: () => () => 'Normal', reset: () => () => wmzHand(() => { EQS.bands = EQS.bands.map(() => 0); eqChanged(); }), nextpreset: () => () => wmzPreset(1), previouspreset: () => () => wmzPreset(-1), nextspeakertype: () => () => {}, gainlevels: o => i => wmzGet(o, 'gainlevel' + wmzN(i, 1)) },
   videosettings: { reset: () => () => {} }, text: {}, listbox: { appenditem: o => t => { (o.items ||= []).length < 500 && o.items.push(String(t)); }, deleteall: o => () => { o.items = []; }, getitem: o => i => o.items?.[wmzN(i)] ?? '', insertitem: o => (i, t) => { (o.items ||= []).splice(wmzN(i), 0, String(t)); } },
 };
 WMZ_OWN.popup = { ...WMZ_OWN.listbox, show: () => () => {} };
-const WMZ_SAID = { effects: { currenteffecttitle: 'Soranix', currentpresettitle: 'Visualizer', currenteffect: 0, currentpreset: 0, currenteffecttype: 'Bars', currenteffectpresetcount: 1 }, videosettings: { brightness: 0, contrast: 0, saturation: 0, hue: 0 }, equalizersettings: { currentspeakername: 'Normal', trubasslevel: 0, wowlevel: 0, crossfade: false, normalization: false, splinetension: 0, enhancedaudio: false, enablesplinetension: false, crossfadewindow: 0 } };
+const WMZ_FX = { currenteffecttitle: () => 'Soranix', currentpresettitle: () => tr(VZ_STYLES[VZ.style][1]), currenteffect: () => 0, currentpreset: () => VZ.style, currenteffecttype: () => 'Bars', currenteffectpresetcount: () => VZ_STYLES.length };
+const WMZ_SAID = { videosettings: { brightness: 0, contrast: 0, saturation: 0, hue: 0 }, equalizersettings: { currentspeakername: 'Normal', trubasslevel: 0, wowlevel: 0, crossfade: false, normalization: false, splinetension: 0, enhancedaudio: false, enablesplinetension: false, crossfadewindow: 0 } };
 function wmzGet(o, k) {
   const m = Object.hasOwn(WMZ_METHODS, k) ? WMZ_METHODS[k] : WMZ_OWN[o.tag] && Object.hasOwn(WMZ_OWN[o.tag], k) ? WMZ_OWN[o.tag][k] : null; if (m) return wmzFn(m(o));
   if (o.tag === 'view') { const v = wmzViewGet(o.V, k); if (v !== undefined) return v; } if (o.tag === 'equalizersettings') { const v = wmzEqGet(k); if (v !== undefined) return v; }
+  if (o.tag === 'effects' && Object.hasOwn(WMZ_FX, k)) return WMZ_FX[k]();
   if (k === 'width' || k === 'height') return wmzSize(o, k); if (k === 'textwidth') return Math.ceil(wmzTextW(o)); if (k === 'id') return o.id; if (k === 'value' && o.tag === 'slider' && !(k in o.v) && !(k in o.a)) return wmzAuto(o);
   const v = wmzVal(o, k); if (v !== undefined) return v; if (WMZ_SAID[o.tag] && Object.hasOwn(WMZ_SAID[o.tag], k)) return WMZ_SAID[o.tag][k];
   if (o.tag === 'listbox' || o.tag === 'popup') { if (k === 'itemcount') return (o.items || []).length; if (k === 'selecteditem') return -1; } return WMZ_START[k];
@@ -185,9 +188,9 @@ const wmzCan = (W, what) => { const E = W.E, s = E.state(); return { play: s !==
 const wmzClock = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, p = n => String(n).padStart(2, '0'); return (h ? p(h) + ':' : '') + p(m) + ':' + p(s % 60); };
 const WMZ_LIVE = {
   song: () => (WAL_LIVE.has() ? { name: S.track.name || '', artist: (S.track.artists || []).map(a => a.name).join(', '), album: S.track.album?.name || '', len: (S.dur || 0) / 1000 } : null), at: () => (S.seeking ? S.seekFrac * S.dur : WAL_LIVE.has() ? curPos() : 0) / 1000,
-  list: () => S.pl.map(t => ({ name: t.name || '', artist: (t.artists || []).map(a => a.name).join(', '), len: (t.duration_ms || t.dur || 0) / 1000, on: !!S.track && t.uri === S.track.uri })), vol: () => S.vol, mute: () => !S.vol, pan: () => LS.get('bal', 0), mode: k => (k === 'shuffle' ? !!S.shuffle : k === 'loop' ? !!S.repeat : false), state: () => WAL_LIVE.state(),
+  list: () => { const a = plRows(), cur = S.src === 'pl' && !plUp() ? S.track : null, on = t => !!cur && (t.uri === cur.uri || t.id === cur.id); return { length: a.length, at: i => { const t = a[i]; return t && { name: t.name || '', artist: t.artist || '', len: (t.dur || 0) / 1000, on: on(t) }; }, now: () => (cur ? a.findIndex(on) : -1) }; }, vol: () => S.vol, mute: () => !S.vol, pan: () => LS.get('bal', 0), mode: k => (k === 'shuffle' ? !!S.shuffle : k === 'loop' ? !!S.repeat : false), state: () => WAL_LIVE.state(),
 };
-const WMZ_SAMPLE = { song: () => ({ name: 'First song', artist: 'Some Artist', album: 'An Album', len: 225 }), at: () => 83, list: () => [['First song', 225], ['Second song', 252], ['Third song', 178], ['Last one', 320]].map(([name, len], i) => ({ name, artist: 'Some Artist', len, on: !i })), vol: () => 75, mute: () => false, pan: () => 0, mode: () => false, state: () => 'playing' };
+const WMZ_SAMPLE = { song: () => ({ name: 'First song', artist: 'Some Artist', album: 'An Album', len: 225 }), at: () => 83, list: () => ({ length: 4, at: i => { const s = [['First song', 225], ['Second song', 252], ['Third song', 178], ['Last one', 320]][i]; return s && { name: s[0], artist: 'Some Artist', len: s[1], on: !i }; }, now: () => 0 }), vol: () => 75, mute: () => false, pan: () => 0, mode: () => false, state: () => 'playing' };
 const wmzPress = id => wmzHand(() => $(id).click());
 function wmzDo(what) {
   const st = WAL_LIVE.state();
@@ -197,7 +200,7 @@ function wmzDo(what) {
   }
 }
 const wmzSeek = s => wmzHand(() => { if (!S.track || !S.player || !S.dur) return; const ms = Math.max(0, Math.min(S.dur - 500, wmzN(s) * 1000)); S.player.seek(ms); S.pos = ms; S.ts = performance.now(); });
-const wmzVisNext = d => wmzHand(() => { S.visMode = ((S.visMode || 0) + d + 3) % 3; });
+const wmzVisNext = d => wmzHand(() => vzSet(VZ.style + d)), wmzVisSet = v => wmzHand(() => { const n = Math.round(wmzN(v)); if (n >= 0 && n < VZ_STYLES.length && n !== VZ.style) vzSet(n); });
 const wmzPreset = d => wmzHand(() => { const n = EQ_PRESETS.length, i = ((SKIN.wal.preset ?? -1) + d + n) % n, p = EQ_PRESETS[i]; SKIN.wal.preset = i; const b = Array.isArray(p) ? p.find(Array.isArray) : p.bands || p.b; if (b?.length >= 10) { EQS.bands = b.slice(0, 10).map(Number); eqChanged(); } });
 const wmzEqGet = k => { const m = /^gainlevel(\d+)$/.exec(k); if (m) return Math.round((EQS.bands[m[1] - 1] ?? 0) * 14 / 12 * 10) / 10; if (k === 'bypass') return !EQS.on; if (k === 'enable') return EQS.on; if (k === 'currentpresettitle') { const p = EQ_PRESETS[SKIN.wal?.preset ?? -1]; return p ? String(Array.isArray(p) ? p[0] : p.name || '') : 'Custom'; } if (k === 'currentpreset') return SKIN.wal?.preset ?? 0; if (k === 'presetcount') return EQ_PRESETS.length; };
 function wmzEqSet(o, k, v) { const m = /^gainlevel(\d+)$/.exec(k); if (m) { if (m[1] >= 1 && m[1] <= 10) wmzHand(() => { EQS.bands[m[1] - 1] = Math.max(-12, Math.min(12, Math.round(wmzN(v) * 12 / 14 * 10) / 10)); eqChanged(); }); return true; } if (k === 'bypass' || k === 'enable') { wmzHand(() => { if (EQS.on === (k === 'bypass' ? wmzIs(v) : !wmzIs(v))) $('#eq-on').click(); }); return true; } return false; }
@@ -205,7 +208,7 @@ function wmzWorld(W) {
   const P = () => W.E, song = () => P().song(), nothing = wmzFn(() => undefined), kit = (get, set) => new WmsHost(k => { const g = Object.hasOwn(get, k) ? get[k] : undefined; return typeof g === 'function' ? g() : g; }, (k, v) => { if (set && Object.hasOwn(set, k)) set[k](v); });
   const info = (t, k) => { k = String(k).toLowerCase().replace(/^wm\//, ''); return !t ? '' : { title: t.name, name: t.name, author: t.artist, artist: t.artist, albumartist: t.artist, displayartist: t.artist, album: t.album || '', albumtitle: t.album || '', duration: t.len, mediatype: 'audio', copyright: '', genre: '' }[k] ?? ''; };
   const media = get => kit({ name: () => get()?.name ?? '', duration: () => get()?.len ?? 0, durationstring: () => wmzClock(get()?.len ?? 0), sourceurl: '', imagesourcewidth: 0, imagesourceheight: 0, attributecount: 0, markercount: 0, getiteminfo: () => wmzFn(k => info(get(), k)), setiteminfo: nothing, getattributename: wmzFn(() => ''), isidentical: wmzFn(() => true), isreadonlyitem: wmzFn(() => true), getiteminfobyatom: wmzFn(() => ''), getmarkername: wmzFn(() => ''), getmarkertime: wmzFn(() => 0) });
-  const now = media(song), list = kit({ count: () => P().list().length, name: () => 'Soranix', attributecount: 0, item: () => wmzFn(i => { const n = wmzN(i); return media(() => P().list()[n]); }), getiteminfo: wmzFn(k => (String(k).toLowerCase() === 'title' ? 'Soranix' : '')), attributename: wmzFn(() => ''), setiteminfo: nothing, clear: nothing, isidentical: wmzFn(() => true) }), empty = kit({ count: 0, name: '', item: nothing, getattributestringcollection: wmzFn(() => empty), getiteminfo: wmzFn(() => '') });
+  const now = media(song), list = kit({ count: () => P().list().length || (song() ? 1 : 0), name: () => 'Soranix', attributecount: 0, item: () => wmzFn(i => { const n = wmzN(i); return media(() => P().list().at(n) || (n ? null : song())); }), getiteminfo: wmzFn(k => (String(k).toLowerCase() === 'title' ? 'Soranix' : '')), attributename: wmzFn(() => ''), setiteminfo: nothing, clear: nothing, isidentical: wmzFn(() => true) }), empty = kit({ count: 0, name: '', item: nothing, getattributestringcollection: wmzFn(() => empty), getiteminfo: wmzFn(() => '') });
   const act = Object.fromEntries(['play', 'pause', 'stop', 'next', 'previous', 'fastforward', 'fastreverse'].map(k => [k, wmzFn(() => wmzDo(k))])), can = wmzFn(k => wmzCan(W, String(k).toLowerCase()));
   const controls = kit({ ...act, isavailable: can, currentposition: () => P().at(), currentpositionstring: () => wmzClock(P().at()), currentitem: () => now, currentmarker: 0, playitem: nothing, step: nothing }, { currentposition: wmzSeek });
   const settings = kit({ volume: () => P().vol(), mute: () => P().mute(), balance: () => P().pan(), rate: 1, autostart: true, playcount: 1, enableerrordialogs: false, invokeurls: false, baseurl: '', defaultframe: '', isavailable: can, getmode: () => wmzFn(k => P().mode(String(k).toLowerCase())), setmode: wmzFn((k, v) => { k = String(k).toLowerCase(); if (P().mode(k) !== wmzIs(v)) wmzDo(k); }) },
@@ -215,13 +218,18 @@ function wmzWorld(W) {
   const playing = () => ({ stopped: P().song() ? 1 : 10, paused: 2, playing: 3 }[P().state()]);
   const player = kit({ controls, settings, network, currentmedia: () => (song() ? now : null), currentplaylist: () => list, playstate: playing, openstate: () => (song() ? 13 : 0), status: () => { const t = song(), s = P().state(); return s === 'playing' ? `Playing '${t.name}': 320 K bits/second` : s === 'paused' ? 'Paused' : 'Stopped'; }, url: () => (song() ? 'soranix' : ''), fullscreen: false, versioninfo: '11.0.5721.5145', enabled: true, uimode: 'custom', isonline: true, isremote: false, windowlessvideo: false, stretchtofit: false, playerapplication: null,
     cdromcollection: kit({ count: 0, item: wmzFn(() => drive), getbydrivespecifier: wmzFn(() => drive) }), mediacollection: collection, playlistcollection: collection, closedcaption: kit({ samifilename: '', samilang: '', samistyle: '', captioningid: '' }), dvd: kit({ isavailable: wmzFn(() => false), domain: '' }), launchurl: nothing, close: nothing, openplayer: nothing, newplaylist: wmzFn(() => empty), newmedia: wmzFn(() => now), error: kit({ errorcount: 0, clearerrorqueue: nothing, webhelp: nothing, item: nothing }) });
-  const kept = new Map(Object.entries({ effecttype: 'Bars', effectpreset: 0, videozoom: 100, videostretchtofit: true, videoshrinktofit: true, contrastmode: false })), mediacenter = new WmsHost(k => kept.get(k), (k, v) => { if (kept.size < 60) kept.set(k, v !== null && typeof v === 'object' ? '' : v); });
+  const kept = new Map(Object.entries({ effecttype: 'Bars', videozoom: 100, videostretchtofit: true, videoshrinktofit: true, contrastmode: false })), mediacenter = new WmsHost(k => (k === 'effectpreset' ? VZ.style : kept.get(k)), (k, v) => { if (k === 'effectpreset') return wmzVisSet(v); if (kept.size < 60) kept.set(k, v !== null && typeof v === 'object' ? '' : v); });
   const pref = (k, v) => { if (!W.live) { W.told ||= new Map(); if (v === undefined) return W.told.get(k) ?? '--'; if (W.told.size < 80) W.told.set(k, String(v).slice(0, 300)); return; } const all = LS.get('wmzPrefs', {}), mine = all[W.name] || {}; if (v === undefined) return Object.hasOwn(mine, k) ? mine[k] : '--'; if ((Object.keys(mine).length >= 80 && !Object.hasOwn(mine, k))) return; mine[k] = String(v).slice(0, 300); all[W.name] = mine; LS.set('wmzPrefs', all); };
   const theme = kit({ id: () => String(W.theme.a.id || ''), title: () => String(W.theme.a.title || ''), author: () => String(W.theme.a.author || ''), copyright: '', currentviewid: () => W.base?.id || '', loadpreference: wmzFn(k => pref(String(k).toLowerCase().slice(0, 80))), savepreference: wmzFn((k, v) => { pref(String(k).toLowerCase().slice(0, 80), wmsText(null, v ?? '')); }), openview: wmzFn(id => wmzLater(W, 'open', id)), openviewrelative: wmzFn(id => wmzLater(W, 'open', id)), closeview: wmzFn(id => wmzLater(W, 'close', id)), opendialog: wmzFn(() => { wmzPress('#b-eject'); return ''; }), playsound: nothing, loadstring: wmzFn(() => ''), logstring: nothing, showhelp: nothing, showerrordialog: nothing },
     { currentviewid: v => wmzLater(W, 'go', v) });
   return { player, theme, mediacenter };
 }
 
+// many skins leave their visual off until a film has ended. There is never a film here, so they hear that at once
+function wmzNoFilm(V) {
+  const film = []; let off = 0, on = 0; wmzEach(V.o, o => { if (o.tag === 'effects') wmzVal(o, 'visible') === false ? off++ : on++; else if (o.tag === 'video' && /endvideo|videoend|showvis|\.visible\s*=\s*true/i.test(o.a.onvideoend || '') && !/close|openview|currentview/i.test(o.a.onvideoend)) film.push(o); });
+  if (off && !on && film.length) wmzTell(film[0], 'onvideoend');
+}
 /* ---- a window: made from its <view>, its scripts read, its values worked out */
 function wmzView(W, id) {
   const want = String(id ?? '').toLowerCase(), node = W.nodes.find(n => String(n.a.id || '').toLowerCase() === want) || (id == null ? W.nodes[0] : null); if (!node) return null;
@@ -233,7 +241,7 @@ function wmzView(W, id) {
   for (const f of String(node.a.scriptfile || W.own).split(';')) { const k = !/^\s*res:/i.test(f) && walFind(W.files, f.trim(), W.dir); if (k) { const r = V.rt.start(walXmlText(W.files[k]).replace(/^\ufeff/, '')); if (r.error && W.note.length < 60) W.note.push(`${V.id}: ${k} -> ${r.error}`); } }
   V.w = Math.min(WMZ_MAX.w, Math.max(1, Math.round(wmzSize(V.o, 'width')))) || 1; V.h = Math.min(WMZ_MAX.h, Math.max(1, Math.round(wmzSize(V.o, 'height')))) || 1; V.o.v.width = V.w; V.o.v.height = V.h;
   wmzEach(V.o, o => { for (const k in o.a) wmzVal(o, k); }); V.off = false; V.was = wmzNow(W);
-  W.open.set(V.id, V); wmzTimer(V); wmzTell(V.o, 'onload'); wmzFollow(V); return V;
+  W.open.set(V.id, V); wmzTimer(V); wmzTell(V.o, 'onload'); wmzNoFilm(V); wmzFollow(V); return V;
 }
 function wmzViewGet(V, k) {
   switch (k) {
@@ -295,49 +303,96 @@ function wmzTextDraw(g, o, w, h) {
   else { o.roll = 0; g.fillText(text, tw > w ? 0 : how === 'center' ? (w - tw) / 2 : how === 'right' ? w - tw : 0, y); } if (/underline/i.test(wmzVal(o, 'fontstyle') ?? '')) g.fillRect(0, y + size * 1.02, Math.min(w, tw), 1); g.restore();
 }
 const wmzRowH = o => Math.round(wmzFont(o) * 1.4);
+// (a list that names no text colour: black or white, whichever can be read on what lies behind it)
+function wmzInk(o) {
+  const [x, y] = wmzAt(o), [, , w, h] = wmzBox(o);
+  for (let p = o; p; p = p.p) {
+    const b = wmzPicOf(p), c = wmzColor(wmzVal(p, 'backgroundcolor'));
+    if (b && !b.anim) { const [a, t] = p === o ? [x, y] : wmzAt(p), d = wmzPx(b), tiled = wmzVal(p, 'backgroundtiled') === true; let s = 0, n = 0; for (let i = 0; i < 25; i++) { let u = Math.floor(x - a + w * (i % 5 + .5) / 5), v = Math.floor(y - t + h * (Math.floor(i / 5) + .5) / 5); if (tiled) { u %= b.w; v %= b.h; } if (u < 0 || v < 0 || u >= b.w || v >= b.h) continue; const q = (v * b.w + u) * 4; if (d[q + 3] > 127) { s += (d[q] * 3 + d[q + 1] * 6 + d[q + 2]) / 10; n++; } } if (n > 8) return s / n > 110 ? '#000000' : '#ffffff'; }
+    if (c && c !== 'auto') return skinLight(c) ? '#000000' : '#ffffff';
+  }
+  return '#ffffff';
+}
 function wmzListDraw(g, o, w, h) {
-  const bg = wmzColor(wmzVal(o, 'backgroundcolor')), col = wmzColor(wmzVal(o, 'foregroundcolor')) || (bg && skinLight(bg) ? '#000000' : '#ffffff'), pic = wmzPicOf(o), now = wmzColor(wmzVal(o, 'itemplayingcolor')) || col, nowBg = wmzColor(wmzVal(o, 'itemplayingbackgroundcolor'));
-  if (bg && bg !== 'auto') { g.fillStyle = bg; g.fillRect(0, 0, w, h); } if (pic) wmzTile(g, pic, w, h, wmzVal(o, 'backgroundtiled') === true); const rows = o.V.W.E.list(), H = wmzRowH(o), room = Math.max(1, Math.floor(h / H)); o.first = Math.max(0, Math.min(rows.length - room, o.first || 0)); if (o.follow !== o.V.was?.song) { o.follow = o.V.was?.song; const i = rows.findIndex(r => r.on); if (i >= 0 && (i < o.first || i >= o.first + room)) o.first = Math.max(0, Math.min(rows.length - room, i - (room >> 1))); }
-  g.save(); g.beginPath(); g.rect(0, 0, w, h); g.clip(); g.font = wmzFace(o); g.textBaseline = 'middle';
-  for (let i = 0; i <= room && o.first + i < rows.length; i++) { const r = rows[o.first + i], y = i * H, t = r.len ? wmzClock(r.len) : '', tw = g.measureText(t).width; if (r.on && nowBg && nowBg !== 'auto') { g.fillStyle = nowBg; g.fillRect(0, y, w, H); } if (o.pick === o.first + i) { g.fillStyle = col; g.globalAlpha *= .22; g.fillRect(0, y, w, H); g.globalAlpha /= .22; } g.fillStyle = r.on ? now : col; g.fillText(t, w - tw - 6, y + H / 2); g.save(); g.beginPath(); g.rect(0, y, Math.max(0, w - tw - 12), H); g.clip(); g.fillText(`${o.first + i + 1}. ${r.artist ? r.artist + ' - ' : ''}${r.name}`, 4, y + H / 2); g.restore(); }
-  if (rows.length > room) { const n = Math.max(12, h * room / rows.length); g.fillStyle = col; g.globalAlpha *= .5; g.fillRect(w - 3, (h - n) * o.first / Math.max(1, rows.length - room), 3, n); } g.restore();
+  const bg = wmzColor(wmzVal(o, 'backgroundcolor')), col = wmzColor(wmzVal(o, 'foregroundcolor')) || wmzInk(o), pic = wmzPicOf(o), now = wmzColor(wmzVal(o, 'itemplayingcolor')) || col, nowBg = wmzColor(wmzVal(o, 'itemplayingbackgroundcolor'));
+  if (bg && bg !== 'auto') { g.fillStyle = bg; g.fillRect(0, 0, w, h); } if (pic) wmzTile(g, pic, w, h, wmzVal(o, 'backgroundtiled') === true); const W = o.V.W, rows = W.E.list(), picked = W.live ? S.plSel : new Set(), pickBg = wmzColor(wmzVal(o, 'itemselectedbackgroundcolor')), pickCol = wmzColor(wmzVal(o, 'itemselectedcolor')), H = wmzRowH(o), room = Math.max(1, Math.floor(h / H)); o.first = Math.max(0, Math.min(rows.length - room, o.first || 0)); if (o.follow !== o.V.was?.song) { o.follow = o.V.was?.song; const i = rows.now(); if (i >= 0 && (i < o.first || i >= o.first + room)) o.first = Math.max(0, Math.min(rows.length - room, i - (room >> 1))); }
+  const bar = rows.length > room ? Math.min(9, Math.round(w / 10)) : 0, W0 = w; o.bar = bar && { room, n: Math.max(14, h * room / rows.length), of: rows.length - room }; w -= bar;
+  g.save(); g.beginPath(); g.rect(0, 0, W0, h); g.clip(); g.font = wmzFace(o); g.textBaseline = 'middle';
+  if (!rows.length && W.live && h >= H) { g.fillStyle = col; g.globalAlpha *= .7; g.fillText(tr(plUp() ? 'Nothing coming up yet.' : 'Playlist is empty.'), 4, H / 2); g.globalAlpha /= .7; }
+  for (let i = 0; i <= room && o.first + i < rows.length; i++) { const r = rows.at(o.first + i), y = i * H, pick = picked.has(o.first + i), t = r.len ? wmzClock(r.len) : '', tw = g.measureText(t).width; if (r.on && nowBg && nowBg !== 'auto') { g.fillStyle = nowBg; g.fillRect(0, y, w, H); } if (pick) { const own = pickBg && pickBg !== 'auto', al = g.globalAlpha; g.fillStyle = own ? pickBg : col; if (!own) g.globalAlpha *= .22; g.fillRect(0, y, w, H); g.globalAlpha = al; } g.fillStyle = r.on ? now : (pick && pickBg && pickCol && pickCol !== 'auto' && pickCol) || col; g.fillText(t, w - tw - 6, y + H / 2); g.save(); g.beginPath(); g.rect(0, y, Math.max(0, w - tw - 12), H); g.clip(); g.fillText(`${o.first + i + 1}. ${!r.artist ? r.name : w < 260 ? `${r.name} - ${r.artist}` : `${r.artist} - ${r.name}`}`, 4, y + H / 2); g.restore(); }
+  if (bar) { const { n, of } = o.bar, al = g.globalAlpha; g.fillStyle = col; g.globalAlpha = al * .14; g.fillRect(w, 0, bar, h); g.globalAlpha = al * .6; g.fillRect(w + 1, (h - n) * o.first / Math.max(1, of), bar - 2, n); } g.restore();
 }
 // a film or the bars behind a picture with a hole in it: only the hole shows it, not what is see-through around the picture
 function wmzHole(o) {
-  if (!o.p || !(wmzVal(o, 'zindex') < 0)) return null; const b = wmzPicOf(o.p); if (!b || b.anim) return null; if (b.hole !== undefined) return b.hole;
+  if (!o.p || wmzOver(o)) return null; const own = wmzPicOf(o.p); if (own) { const c = wmzVal(o, 'zindex') < 0 ? wmzHoleOf(own) : null; return c && { c, x: 0, y: 0 }; }
+  // (the picture can also be a panel next to it, that lies over it)
+  const all = wmzOrder(o.p), [x, y, w, h] = wmzBox(o); for (let i = all.indexOf(o) + 1; i < all.length; i++) { const k = all[i]; if (k.tag !== 'subview' || !wmzShown(k) || wmzVal(k, 'backgroundtiled') === true) continue; const b = wmzPicOf(k); if (!b) continue; const [a, t] = wmzBox(k); if (a > x + 1 || t > y + 1 || a + b.w < x + w - 1 || t + b.h < y + h - 1) continue; const c = wmzHoleOf(b); if (c) return { c, x: a, y: t }; }
+  return null;
+}
+function wmzHoleOf(b) {
+  if (b.anim) return null; if (b.hole !== undefined) return b.hole;
   const d = wmzPx(b), W = b.w, H = b.h, out = new Uint8Array(W * H), todo = []; const go = (x, y) => { const i = y * W + x; if (x >= 0 && y >= 0 && x < W && y < H && !out[i] && d[i * 4 + 3] < 20) { out[i] = 1; todo.push(i); } };
   for (let x = 0; x < W; x++) { go(x, 0); go(x, H - 1); } for (let y = 0; y < H; y++) { go(0, y); go(W - 1, y); } while (todo.length) { const i = todo.pop(), x = i % W, y = (i - x) / W; go(x + 1, y); go(x - 1, y); go(x, y + 1); go(x, y - 1); }
   let n = 0, holes = 0; for (let i = 0; i < out.length; i++) if (out[i]) n++; else if (d[i * 4 + 3] < 20) holes++; if (!n || !holes) return (b.hole = null);
   const [c, g] = skinCanvas(W, H), im = g.createImageData(W, H); for (let i = 0; i < out.length; i++) if (!out[i]) im.data[i * 4 + 3] = 255; g.putImageData(im, 0, 0); return (b.hole = c);
 }
-function wmzScreen(g, o, w, h) {   // where Windows Media Player shows its film or visualization: the cover, and the bars moving over it
-  const W = o.V.W, c = W.live ? WAL_LIVE.cover() : null, bg = wmzColor(wmzVal(o, 'backgroundcolor')); g.save(); g.beginPath(); g.rect(0, 0, w, h); g.clip(); if (o.tag === 'video' || (bg && bg !== 'auto')) { g.fillStyle = bg && bg !== 'auto' ? bg : '#000000'; g.fillRect(0, 0, w, h); } else { g.fillStyle = '#000000'; g.fillRect(0, 0, w, h); }
-  if (c) { const k = Math.min(w / c.width, h / c.height); g.imageSmoothingEnabled = true; g.drawImage(c, (w - c.width * k) / 2, (h - c.height * k) / 2, c.width * k, c.height * k); g.imageSmoothingEnabled = false; }
-  if (o.tag === 'effects' && S.visMode !== 2) { const n = 19, bw = w / n, bars = W.live ? vis.bars : [...Array(n)].map((_, i) => 4 + 9 * Math.abs(Math.sin(i * 1.7 + 1))), mark = W.tone || '#5ad1ff'; g.globalAlpha *= c ? .8 : 1; g.fillStyle = mark; for (let i = 0; i < n; i++) { const v = Math.max(0, Math.min(1, (bars[i] || 0) / 16)) * h * (c ? .4 : .8); g.fillRect(i * bw + 1, h - v, Math.max(1, bw - 2), v); } } g.restore();
+// where Windows Media Player shows its film or its visualization: the look you picked for Soranix's own Visualizer window
+function wmzScreen(g, o, w, h) {
+  const W = o.V.W, bg = wmzColor(wmzVal(o, 'backgroundcolor')); g.save(); g.beginPath(); g.rect(0, 0, w, h); g.clip(); g.fillStyle = bg && bg !== 'auto' ? bg : '#000000'; g.fillRect(0, 0, w, h); if (wmzShape) return g.restore();
+  if (!W.live) { const n = 19, bw = w / n; g.fillStyle = W.tone || '#5ad1ff'; for (let i = 0; i < n; i++) { const v = (4 + 9 * Math.abs(Math.sin(i * 1.7 + 1))) / 16 * h * .8; g.fillRect(i * bw + 1, h - v, Math.max(1, bw - 2), v); } return g.restore(); }   // (a still one for the Skin browser)
+  // (as sharp as the screen it goes to, and on the same kind of canvas: moving pictures between two kinds is slow)
+  const k = Math.max(1, Math.min(3, Math.round(g.getTransform().a) || 1)), cw = Math.min(2400, Math.ceil(w * k)), ch = Math.min(1800, Math.ceil(h * k)), slow = !!g.getContextAttributes().willReadFrequently; let v = o.vz;
+  if (!v || v.slow !== slow) { const c = document.createElement('canvas'); v = o.vz = { slow, c, g: c.getContext('2d', { willReadFrequently: slow }) }; } if (v.c.width !== cw || v.c.height !== ch) { v.c.width = cw; v.c.height = ch; v.key = ''; }
+  vzInto(v, v.g, cw, ch, k); g.imageSmoothingEnabled = true; g.drawImage(v.c, 0, 0, cw / k, ch / k); g.restore();
 }
+// what the skin itself cuts it to (clippingImage), as a round window. (looked up on its own: a moving picture doesn't have to run for this)
+function wmzMask(o) {
+  const file = wmzVal(o, 'clippingimage'); if (!file) return null; const on = wmzOn; wmzOn = null;
+  try { const m = wmzPic(o.V.W, file, wmzColor(wmzVal(o, 'clippingcolor')) || wmzColor(wmzVal(o, 'transparencycolor')) || 'button'); return m && { c: m.c, w: m.w, h: m.h }; } finally { wmzOn = on; }
+}
+// the visual in the shape the skin gives it
+function wmzVisual(g, o, x, y, w, h) {
+  if (w < 1 || h < 1 || wmzTwice(o)) return; const hole = wmzHole(o), mask = wmzMask(o); if (!hole && !mask) return wmzScreen(g, o, w, h);
+  const W = Math.ceil(w), H = Math.ceil(h); if (!o.sheet || o.sheet[0].width !== W || o.sheet[0].height !== H) o.sheet = skinCanvas(W, H); const [c, q] = o.sheet; q.setTransform(1, 0, 0, 1, 0, 0); q.globalCompositeOperation = 'source-over'; q.globalAlpha = 1; q.clearRect(0, 0, W, H); wmzScreen(q, o, w, h);
+  q.globalCompositeOperation = 'destination-in'; if (hole) q.drawImage(hole.c, Math.round(hole.x) - Math.round(x), Math.round(hole.y) - Math.round(y)); if (mask) q.drawImage(mask.c, 0, 0); g.drawImage(c, 0, 0);
+}
+// a film's window over a visual: there is no film, so the visual under it is the one to see
+const wmzTwice = o => { if (o.tag !== 'video') return false; const [x, y] = wmzAt(o), [, , w, h] = wmzBox(o); let n = false; wmzEach(o.V.o, k => { if (n || k.tag !== 'effects' || !wmzShown(k)) return; const [a, b] = wmzAt(k), [, , c, d] = wmzBox(k); n = c > 1 && d > 1 && a < x + w && x < a + c && b < y + h && y < b + d; }); return n; };
 const WMZ_SIGN = { play: '\u25b6', pause: '\u275a\u275a', stop: '\u25a0', next: '\u25b6\u2759', previous: '\u2759\u25c0', fastforward: '\u25b6\u25b6', fastreverse: '\u25c0\u25c0', mute: '\u266a', return: '\u25f1', shuffle: '\u21c4', loop: '\u21bb', eject: '\u23cf' };
 // a window (or a part of it) cut to a shape: where its clipping picture, or else its background, has the clipping colour there is nothing
 function wmzCutter(o) { const c = wmzColor(wmzVal(o, 'clippingcolor')); return c ? wmzPic(o.V.W, wmzVal(o, 'clippingimage') || (wmzVal(o, 'backgroundtiled') === true ? '' : wmzVal(o, 'backgroundimage')), c) : null; }
 function wmzInside(g, o, w, h) {
   const kids = wmzOrder(o);
-  const c = wmzColor(wmzVal(o, 'backgroundcolor')), b = wmzPicOf(o); if (c && c !== 'auto' && c !== wmzColor(wmzVal(o, 'transparencycolor'))) { g.fillStyle = c; g.fillRect(0, 0, w, h); } for (const k of kids) if (wmzVal(k, 'zindex') < 0) wmzPaint(g, k); if (b) wmzTile(g, b, w, h, wmzVal(o, 'backgroundtiled') === true);
-  for (const k of kids) if (!(wmzVal(k, 'zindex') < 0)) wmzPaint(g, k);
+  const c = wmzColor(wmzVal(o, 'backgroundcolor')), b = wmzPicOf(o); if (c && c !== 'auto' && c !== wmzColor(wmzVal(o, 'transparencycolor'))) { g.fillStyle = c; g.fillRect(0, 0, w, h); } const under = k => wmzVal(k, 'zindex') < 0 && !wmzOver(k); for (const k of kids) if (under(k)) wmzPaint(g, k); if (b) wmzTile(g, b, w, h, wmzVal(o, 'backgroundtiled') === true);
+  for (const k of kids) if (!under(k)) wmzPaint(g, k);
+}
+// a part that names no size of its own is as big as its picture, but what hangs over the edge (a drawer) can still be seen
+function wmzRoom(o, w, h) {
+  const own = k => k in o.a || k in o.v; if (!o.p || o.tag !== 'subview') return [w, h]; const W = !own('width'), H = !own('height'); if (!W && !H) return [w, h];
+  for (const k of o.kids) if (k.tag === 'subview' && wmzVal(k, 'visible') !== false) { const [x, y, a, b] = wmzBox(k); if (W) w = Math.max(w, x + a); if (H) h = Math.max(h, y + b); } return [w, h];
 }
 function wmzPaint(g, o) {
   if (wmzVal(o, 'visible') === false && o.p) { if (o.V.loose && o.tag === 'subview') { const [x, y] = wmzBox(o); g.save(); g.translate(Math.round(x), Math.round(y)); for (const k of wmzLoose(o)) wmzPaint(g, k); g.restore(); } return; } const al = wmzN(wmzVal(o, 'alphablend'), 255); if (al < 3) return; const top = !o.p, [x, y, w, h] = top ? [0, 0, o.V.w, o.V.h] : wmzBox(o); g.save(); g.translate(Math.round(x), Math.round(y)); if (al < 255) g.globalAlpha *= al / 255;
   switch (o.tag) {
     case 'view': case 'subview': {
-      if (w <= 0 || h <= 0) break; g.beginPath(); g.rect(0, 0, w, h); g.clip(); const cut = wmzCutter(o); if (!cut) { wmzInside(g, o, w, h); break; }
-      const [c, q] = skinCanvas(Math.ceil(w), Math.ceil(h)); wmzInside(q, o, w, h); q.globalCompositeOperation = 'destination-in'; q.globalAlpha = 1; q.drawImage(cut.c, 0, 0); g.drawImage(c, 0, 0); break;
+      if (w <= 0 || h <= 0) break; g.beginPath(); g.rect(0, 0, ...wmzRoom(o, w, h)); g.clip(); const cut = wmzCutter(o); if (!cut) { wmzInside(g, o, w, h); break; }
+      const [c, q] = skinCanvas(Math.ceil(w), Math.ceil(h)); wmzInside(q, o, w, h); q.globalCompositeOperation = 'destination-in'; q.globalAlpha = 1;
+      const back = o.kids.some(k => WMZ_SEEN.has(k.tag) && wmzVal(k, 'zindex') < 0 && !wmzOver(k) && wmzVal(k, 'visible') !== false) && wmzHoleOf(cut); q.drawImage(back || cut.c, 0, 0); g.drawImage(c, 0, 0); break;   // (a screen behind a hole in the picture stays)
     }
     case 'button': { let b = null; for (const k of wmzFaceOf(o)) b ||= wmzPicOf(o, k); b ||= wmzPicOf(o); if (b) { if (wmzVal(o, 'tiled') === true) wmzTile(g, b, w, h, true); else g.drawImage(b.c, 0, 0); } else if (WMZ_SIGN[o.does] && !('image' in o.a)) { g.fillStyle = '#d8dce4'; g.font = `${Math.round(Math.min(w, h) * .7)}px Arial`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(WMZ_SIGN[o.does], w / 2, h / 2); } break; }
     case 'buttongroup': { const b = wmzPicOf(o); if (b && wmzVal(o, 'showbackground') === true) g.drawImage(b.c, 0, 0); const tc = wmzVal(o, 'transparencycolor'), clear = tc === undefined ? '#ff00ff' : wmzColor(tc); for (const k of o.kids) { if (k.tag !== 'buttonelement' || wmzVal(k, 'visible') === false) continue; for (const f of [...wmzFaceOf(k), 'image']) { const n = wmzVal(o, f), p = n && wmzPic(o.V.W, n, clear), r = p && wmzRegion(k); if (r) { g.drawImage(wmzCutOut(o.V.W, p, r, n + clear + wmzVal(o, 'mappingimage') + wmzVal(k, 'mappingcolor')), 0, 0); break; } } } break; }
     case 'slider': wmzSlider(g, o, w, h); break; case 'customslider': { const f = wmzFilm(o); if (f) g.drawImage(f.b.c, f.x, f.y, f.p.w, f.p.h, 0, 0, f.p.w, f.p.h); break; }
-    case 'text': case 'editbox': wmzTextDraw(g, o, w, h); break; case 'playlist': wmzListDraw(g, o, w, h); break; case 'video': case 'effects': { const m = wmzHole(o); if (!m || w < 1 || h < 1) { wmzScreen(g, o, w, h); break; } const [c, q] = skinCanvas(Math.ceil(w), Math.ceil(h)); wmzScreen(q, o, w, h); q.globalCompositeOperation = 'destination-in'; q.globalAlpha = 1; q.drawImage(m, -Math.round(x), -Math.round(y)); g.drawImage(c, 0, 0); break; }
+    case 'text': case 'editbox': wmzTextDraw(g, o, w, h); break; case 'playlist': wmzListDraw(g, o, w, h); break; case 'video': case 'effects': wmzVisual(g, o, x, y, w, h); break;
   }
   g.restore();
 }
-const wmzOrder = o => o.kids.filter(k => WMZ_SEEN.has(k.tag)).sort((a, b) => wmzN(wmzVal(a, 'zindex')) - wmzN(wmzVal(b, 'zindex')) || a.z - b.z);
+// (a playlist, and a visual that says so, were windows of their own in Media Player: always over the skin's pictures)
+// (and a frame with nothing else in it comes along: some skins have a plain panel over that frame)
+const wmzOver = o => o.tag === 'playlist' || (o.tag === 'effects' && (wmzVal(o, 'windowed') === true || wmzBacked(o))) || (o.tag === 'subview' && wmzHolds(o));
+// (or that says nothing, and has a plain panel of just its own size over it: that is its back)
+const wmzBacked = o => !('windowed' in o.a) && !!o.p && o.p.kids.some(k => k.tag === 'subview' && !k.kids.length && wmzVal(k, 'visible') !== false && 'backgroundimage' in k.a && ['left', 'top', 'width', 'height'].every(s => wmzN(wmzVal(k, s)) === wmzN(wmzVal(o, s))));
+const wmzHolds = o => { let n = 0; for (const k of o.kids) if (WMZ_SEEN.has(k.tag)) { if (!wmzOver(k) || wmzVal(k, 'visible') === false) return false; n++; } return n > 0; };
+const wmzOrder = o => o.kids.filter(k => WMZ_SEEN.has(k.tag)).sort((a, b) => wmzOver(a) - wmzOver(b) || wmzN(wmzVal(a, 'zindex')) - wmzN(wmzVal(b, 'zindex')) || a.z - b.z);
 
 function wmzDraw(g, V) { wmzOn = V; V.next = new Set(); try { wmzPaint(g, V.o); } finally { wmzOn = null; V.anims = V.next; } }
 
@@ -347,7 +402,8 @@ function wmzPlaceIn(W, V, box) {
   const win = winEl(box), zoom = $('.zoom', win); $('.wal', win)?.remove(); for (const [k, b] of W.boxes) if (b.win.box === box) { b.win.V.L = null; W.boxes.delete(k); } const cv = document.createElement('canvas'); cv.className = 'wal wmz'; const L = { box, cv, V, x: 0, y: 0, w: 1, h: 1, k: 1, sig: '', rects: null, layouts: [] }; V.L = L; zoom.append(cv); win.classList.add('wal-on'); W.boxes.set(V.id, { win: L }); if (box === 'main') W.now = V; const s = wmzSee(V); wmzFit(V, s.box, true); wmzMouse(W, V); V.dirty = true;
 }
 // what can be seen of it: its rows (reportShape) and the box around them
-function wmzSee(V) { const r = walShape(V.w, V.h, g => wmzPaint(g, V.o), true); let x0 = V.w, y0 = V.h, x1 = 0, y1 = 0; for (const [x, y, w, h] of r) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + w); y1 = Math.max(y1, y + h); } return { rows: r, full: r.length === 1 && r[0][2] === V.w && r[0][3] === V.h, box: x1 > x0 ? [x0, y0, x1 - x0, y1 - y0] : null }; }
+let wmzShape = false;   // (only its shape is asked: a visual is a plain box then)
+function wmzSee(V) { let r; wmzShape = true; try { r = walShape(V.w, V.h, g => wmzPaint(g, V.o), true); } finally { wmzShape = false; } let x0 = V.w, y0 = V.h, x1 = 0, y1 = 0; for (const [x, y, w, h] of r) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + w); y1 = Math.max(y1, y + h); } return { rows: r, full: r.length === 1 && r[0][2] === V.w && r[0][3] === V.h, box: x1 > x0 ? [x0, y0, x1 - x0, y1 - y0] : null }; }
 /* its place on the screen: only what is painted counts, not the empty room some skins keep around them for a drawer. A drawer that opens
    makes it bigger, and what was there already stays where it is */
 function wmzFit(V, box, first) {
@@ -386,9 +442,9 @@ function wmzStop(W) {
 const wmzBlank = b => { if (b.blank === undefined) { const d = wmzPx(b); let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 20) n++; b.blank = n * 50 < b.w * b.h; } return b.blank; };
 function wmzHit(o, x, y) {
   if (o.V.loose && o.p && o.tag === 'subview' && wmzVal(o, 'visible') === false) { const [bx, by] = wmzBox(o); for (const k of wmzLoose(o).reverse()) { const r = wmzHit(k, x - Math.round(bx), y - Math.round(by)); if (r) return r; } return null; }
-  if ((wmzVal(o, 'visible') === false && o.p) || wmzVal(o, 'alphablend') < 3) return null; const [bx, by, w, h] = o.p ? wmzBox(o) : [0, 0, o.V.w, o.V.h]; x -= Math.round(bx); y -= Math.round(by); if (x < 0 || y < 0 || x >= w || y >= h) return null; const X = Math.floor(x), Y = Math.floor(y), solid = b => { if (!b) return false; if (X >= b.w || Y >= b.h) return false; return wmzPx(b)[(Y * b.w + X) * 4 + 3] > 20; };
+  if ((wmzVal(o, 'visible') === false && o.p) || wmzVal(o, 'alphablend') < 3) return null; const [bx, by, w, h] = o.p ? wmzBox(o) : [0, 0, o.V.w, o.V.h]; x -= Math.round(bx); y -= Math.round(by); const [rw, rh] = wmzRoom(o, w, h); if (x < 0 || y < 0 || x >= rw || y >= rh) return null; const X = Math.floor(x), Y = Math.floor(y), solid = b => { if (!b) return false; if (X >= b.w || Y >= b.h) return false; return wmzPx(b)[(Y * b.w + X) * 4 + 3] > 20; };
   switch (o.tag) {
-    case 'view': case 'subview': { for (const k of wmzOrder(o).reverse()) { const r = wmzHit(k, x, y); if (r) return r; } if (wmzVal(o, 'passthrough') === true) return null; const c = wmzColor(wmzVal(o, 'backgroundcolor')), b = wmzPicOf(o); return (c && c !== 'auto') || (b && (wmzVal(o, 'backgroundtiled') === true || solid(b))) || (!b && o.a.onclick) ? o : null; }
+    case 'view': case 'subview': { for (const k of wmzOrder(o).reverse()) { const r = wmzHit(k, x, y); if (r) return r; } if (wmzVal(o, 'passthrough') === true) return null; const c = wmzColor(wmzVal(o, 'backgroundcolor')), b = wmzPicOf(o); if (x >= w || y >= h) return null; return (c && c !== 'auto') || (b && (wmzVal(o, 'backgroundtiled') === true || solid(b))) || (!b && o.a.onclick) ? o : null; }
     case 'button': { const b = wmzPicOf(o) || wmzPicOf(o, 'hoverimage'); return wmzVal(o, 'passthrough') !== true && (!b || solid(b) || wmzBlank(b) || wmzVal(o, 'tiled') === true) ? o : null; }
     case 'buttongroup': { for (const k of o.kids) if (k.tag === 'buttonelement') { const r = wmzVal(k, 'visible') !== false && wmzRegion(k); if (r && solid(r)) return k; } return solid(wmzPicOf(o)) ? o : null; }
     case 'slider': return wmzVal(o, 'passthrough') === true ? null : o; case 'customslider': { const v = wmzPlace(o, X, Y); return v == null ? null : o; }
@@ -398,7 +454,7 @@ function wmzHit(o, x, y) {
 const wmzPlace = (o, X, Y) => { const p = wmzPic(o.V.W, wmzVal(o, 'positionimage')); if (!p || X < 0 || Y < 0 || X >= p.w || Y >= p.h) return null; const d = wmzPx(p), i = (Y * p.w + X) * 4; return d[i + 3] && Math.abs(d[i] - d[i + 1]) < 6 && Math.abs(d[i] - d[i + 2]) < 6 ? d[i] / 255 : null; };
 const WMZ_PRESS = new Set(['button', 'buttonelement']);
 function wmzMouse(W, V) {
-  const L = V.L, cv = L.cv, pos = e => { const r = cv.getBoundingClientRect(); V.mx = Math.round(L.x + (e.clientX - r.left) * L.w / r.width); V.my = Math.round(L.y + (e.clientY - r.top) * L.h / r.height); V.ev = e; return [V.mx, V.my]; }, under = () => wmzHit(V.o, V.mx, V.my); let hot = null, held = null, menu = 0;
+  const L = V.L, cv = L.cv, pos = e => { const r = cv.getBoundingClientRect(); V.mx = Math.round(L.x + (e.clientX - r.left) * L.w / r.width); V.my = Math.round(L.y + (e.clientY - r.top) * L.h / r.height); V.ev = e; return [V.mx, V.my]; }, under = () => wmzHit(V.o, V.mx, V.my); let hot = null, held = null, menu = 0, tap = null, tapT = 0, roll = null;
   const say = (o, what) => { V.src = o; if (o) { const [x, y] = wmzAt(o); V.ox = V.mx - x; V.oy = V.my - y; } return !!o && wmzTell(o, what); }, live = o => o && (WMZ_PRESS.has(o.tag) || o.tag === 'slider' || o.tag === 'customslider' || (o.tag === 'text' && (o.a.onclick || o.a.onmousedown)) || ((o.tag === 'subview' || o.tag === 'view') && !!o.a.onclick));
   const enter = o => { if (o === hot) return; const was = hot; hot = o; if (was) { was.hover = false; say(was, 'onmouseout'); } if (o) { o.hover = true; say(o, 'onmouseover'); } V.dirty = true; tip(o); }, tip = o => { const t = o && String((wmzVal(o, 'down') === true && wmzVal(o, 'downtooltip')) || wmzVal(o, 'uptooltip') || wmzVal(o, 'tooltip') || ''); cv.title = t || ''; cv.style.cursor = live(o) && wmzOnNow(o) ? 'pointer' : ''; };
   const slide = (o, end) => {
@@ -407,40 +463,56 @@ function wmzMouse(W, V) {
     if (o.does === 'volume') wmzHand(() => setVol(Math.max(0, Math.min(100, v)))); else if (o.does === 'balance') wmzHand(() => setBal(Math.round(v))); else if (o.does === 'seek' && end) wmzSeek(v);
     else if (end && /currentposition/i.test(o.a.value || '') && !/currentposition\s*=/i.test([o.a.value_onchange, o.a.onmouseup, o.a.ondragend, o.a.onpositionchange, o.a.onclick].join(' ')) && !o.a.ondragend && !o.a.onmouseup && !o.a.value_onchange) wmzSeek(v); if (end) { o.hold = false; if (o.does) delete o.v.value; }
   };
-  cv.addEventListener('pointermove', e => { pos(e); if (held) { W.hand = Date.now(); const [ox, oy] = wmzAt(held), [, , w, h] = wmzBox(held); held.over = held.tag === 'buttonelement' ? under() === held : V.mx >= ox && V.my >= oy && V.mx < ox + w && V.my < oy + h; if (held.tag === 'slider' || held.tag === 'customslider') slide(held); V.dirty = true; } else enter(under()); if (hot) say(hot, 'onmousemove'); walSoon(); });
+  const row = o => (o.first || 0) + Math.floor((V.my - wmzAt(o)[1]) / wmzRowH(o)), pick = i => { S.plSel = new Set([i]); S.plAnchor = i; renderPL(false); V.dirty = true; };
+  const rolls = () => { const { o, y, at } = roll, b = o.bar, h = wmzBox(o)[3]; if (b) { o.first = Math.round(Math.max(0, Math.min(b.of, at + (V.my - y) * b.of / Math.max(1, h - b.n)))); V.dirty = true; } };
+  cv.addEventListener('pointermove', e => { pos(e); if (roll) { rolls(); return walSoon(); } if (held) { W.hand = Date.now(); const [ox, oy] = wmzAt(held), [, , w, h] = wmzBox(held); held.over = held.tag === 'buttonelement' ? under() === held : V.mx >= ox && V.my >= oy && V.mx < ox + w && V.my < oy + h; if (held.tag === 'slider' || held.tag === 'customslider') slide(held); V.dirty = true; } else enter(under()); if (hot) say(hot, 'onmousemove'); walSoon(); });
   cv.addEventListener('pointerleave', () => { if (!held) { enter(null); walSoon(); } });
   cv.addEventListener('pointerdown', e => {
     if (e.button) return; pos(e); const o = under(); W.hand = Date.now(); enter(o); if (o && !wmzOnNow(o)) return void e.preventDefault();
     if (live(o)) { e.preventDefault(); cv.setPointerCapture(e.pointerId); held = o; o.down = o.over = true; V.dirty = true; say(o, 'onmousedown'); if (o.tag === 'slider' || o.tag === 'customslider') { say(o, 'ondragbegin'); slide(o); } }
-    else if (o?.tag === 'playlist') { const i = (o.first || 0) + Math.floor((V.my - wmzAt(o)[1]) / wmzRowH(o)); o.pick = i; V.dirty = true; }
-    else { if (o) say(o, 'onmousedown'); $('.title', winEl(L.box)).dispatchEvent(new PointerEvent('pointerdown', { clientX: e.clientX, clientY: e.clientY, button: 0, pointerId: e.pointerId })); } walSoon();
+    else if (o?.tag === 'playlist') {
+      e.preventDefault(); const [ox, oy] = wmzAt(o), [, , w, h] = wmzBox(o), b = o.bar;
+      if (b && V.mx - ox >= w - 12) { const top = (h - b.n) * (o.first || 0) / Math.max(1, b.of), y = V.my - oy; if (y < top || y > top + b.n) o.first = Math.round(Math.max(0, Math.min(b.of, (y - b.n / 2) * b.of / Math.max(1, h - b.n)))); roll = { o, y: V.my, at: o.first || 0 }; cv.setPointerCapture(e.pointerId); V.dirty = true; }
+      else { const i = row(o); if (i < plRows().length) pick(i); }
+    }
+    else { tap = o && /^(effects|video)$/.test(o.tag) ? { o, x: e.clientX, y: e.clientY } : null; if (o) say(o, 'onmousedown'); $('.title', winEl(L.box)).dispatchEvent(new PointerEvent('pointerdown', { clientX: e.clientX, clientY: e.clientY, button: 0, pointerId: e.pointerId })); } walSoon();
   });
   const up = e => {
+    if (roll) { roll = null; return; } const t = tap; tap = null;
+    // a click on the visual: what the skin says it does, or else the next look (a drag moves the player, a double-click is something else)
+    if (t && !held && e.type === 'pointerup' && Math.abs(e.clientX - t.x) + Math.abs(e.clientY - t.y) < 5) { clearTimeout(tapT); tapT = setTimeout(() => { if (!W.live || !V.L) return; W.hand = Date.now(); if (!say(t.o, 'onclick')) wmzVisNext(1); walSoon(); }, 260); }
     const o = held; if (!o) return; held = null; pos(e); W.hand = Date.now(); o.down = false; V.dirty = true; if (o.tag === 'slider' || o.tag === 'customslider') { slide(o, true); say(o, 'ondragend'); say(o, 'onmouseup'); }
     else { say(o, 'onmouseup'); if (o.over && e.type !== 'pointercancel') { menu = Date.now(); if (wmzVal(o, 'sticky') === true) { if (!(o.p && wmzVal(o.p, 'radio') === true && wmzVal(o, 'down'))) wmzPut(o, 'down', !(wmzVal(o, 'down') === true)); } if (o.does && !(o.a.onclick && /controls\.|settings\.|returnto/i.test(o.a.onclick))) wmzDo(o.does); if (!say(o, 'onclick') && o.tag === 'buttonelement') say(o.p, 'onclick'); tip(o); } }
     enter(under()); walSoon();
   };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); cv.addEventListener('click', e => { if (Date.now() - menu < 400) e.stopPropagation(); });
-  cv.addEventListener('dblclick', e => { pos(e); W.hand = Date.now(); const o = under(); if (o?.tag === 'playlist') { const i = (o.first || 0) + Math.floor((V.my - wmzAt(o)[1]) / wmzRowH(o)); if (S.pl[i]) playFromPl(i); return; } if (o?.tag === 'effects') return void $('#viscv').dispatchEvent(new MouseEvent('dblclick')); if (o) say(o, 'ondblclick'); walSoon(); });
+  cv.addEventListener('dblclick', e => { pos(e); W.hand = Date.now(); const o = under(); if (o?.tag === 'playlist') { const i = row(o); if (!(o.bar && V.mx - wmzAt(o)[0] >= wmzBox(o)[2] - 12) && plRows()[i]) plPlay(i); return; } if (o && /^(effects|video)$/.test(o.tag)) { clearTimeout(tapT); if (!say(o, 'ondblclick')) toggleMilkdrop(); return walSoon(); } if (o) say(o, 'ondblclick'); walSoon(); });
   cv.addEventListener('wheel', e => { pos(e); const o = under(); if (o?.tag !== 'playlist') return; e.preventDefault(); e.stopPropagation(); o.first = Math.max(0, (o.first || 0) + (e.deltaY > 0 ? 3 : -3)); V.dirty = true; walSoon(); }, { passive: false });
-  cv.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); if (!MENU) mainMenu(e); });
+  cv.addEventListener('contextmenu', e => {
+    e.preventDefault(); e.stopPropagation(); if (MENU) return; pos(e); const o = under();
+    if (o?.tag === 'playlist' && plRows()[row(o)]) { if (!S.plSel.has(row(o))) pick(row(o)); return plSongMenu(e); }
+    if (o && /^(effects|video)$/.test(o.tag)) return vzMenu(e, { label: 'Visualizer window', check: isShown('vz'), fn: () => toggleVizWin() }); mainMenu(e);
+  });
 }
 
 /* each look (walTick): what moves goes on, what is followed is asked, and it is drawn again if something changed */
 function wmzTick(W, now) {
-  let busy = false;
+  let busy = false, moves = 0, listed = false;
   for (const V of W.open.values()) if (V.L && !winEl(V.L.box).classList.contains('hidden') && wmzMove(V, now)) busy = true;
   if (now - (W.asked || 0) > 300) { W.asked = now; wmzArrange(W); }
   for (const V of [...W.open.values()]) {
     wmzNews(V); if (now - (V.asked || 0) > 90) { V.asked = now; wmzFollow(V); }
     if (V.gliding) { V.gliding = false; wmzEach(V.o, o => { for (const [e, g] of Object.entries(o.glide || {})) { const f = g.ms ? Math.min(1, (now - g.t0) / g.ms) : 1; for (const k in g.to) wmzPut(o, k, g.from[k] + (g.to[k] - g.from[k]) * f); if (f >= 1) { delete o.glide[e]; wmzTell(o, e); } if (Object.keys(o.glide || {}).length) V.gliding = true; } }); busy ||= V.gliding; }
     const L = V.L, w = L && winEl(L.box); if (!L || w.classList.contains('hidden') || w.matches('.shaded,.minibar') || !L.cv.isConnected) continue;
-    const tick = []; wmzEach(V.o, o => { if (o.roll && wmzShown(o)) { const m = Math.floor(now / Math.max(30, wmzN(wmzVal(o, 'scrollingdelay'), 85))); if (o.rm !== m) { o.rm = m; o.off = (o.off || 0) + Math.max(1, Math.min(6, wmzN(wmzVal(o, 'scrollingamount'), 2))); V.dirty = true; } } if (o.tag === 'effects' && wmzShown(o) && S.visMode !== 2 && !visIdle) V.dirty = true; if ((o.tag === 'effects' || o.tag === 'video') && wmzShown(o)) tick.push(WAL_LIVE.cu, !!WAL_LIVE.cover()); if (o.does && (o.tag === 'text' || o.tag === 'slider') && wmzShown(o)) tick.push(o.tag === 'text' ? wmzWords(o) : Math.round(wmzFrac(o) * 500)); });
+    const tick = []; wmzEach(V.o, o => { if (o.roll && wmzShown(o)) { const m = Math.floor(now / Math.max(30, wmzN(wmzVal(o, 'scrollingdelay'), 85))); if (o.rm !== m) { o.rm = m; o.off = (o.off || 0) + Math.max(1, Math.min(6, wmzN(wmzVal(o, 'scrollingamount'), 2))); V.dirty = true; } } if ((o.tag === 'effects' || o.tag === 'video') && wmzShown(o) && !wmzTwice(o)) { const [, , w1, h1] = wmzBox(o); if (w1 > 1 && h1 > 1) { if (vzPlaying() || (o.vz && !o.vz.idle)) { V.dirty = true; moves = 1; } tick.push(VZ.style, vzSkinOn()); } } if (o.tag === 'playlist' && wmzShown(o)) { listed = true; const a = plRows(), n = o.first || 0; tick.push(a.length, n, S.src, plUp()); for (let i = n; i < Math.min(a.length, n + 60); i++) tick.push(a[i]?.uri, S.plSel.has(i)); } if (o.does && (o.tag === 'text' || o.tag === 'slider') && wmzShown(o)) tick.push(o.tag === 'text' ? wmzWords(o) : Math.round(wmzFrac(o) * 500)); });
     let shape = `${V.w}x${V.h}`; wmzEach(V.o, o => { if (o.tag === 'subview' && wmzShown(o)) shape += `|${wmzBox(o)}${wmzVal(o, 'backgroundimage') || ''}`; else if (o.tag === 'view') shape += wmzVal(o, 'backgroundimage') || ''; });
     if (shape !== L.shape) { if (!busy || now - (L.st || 0) > 120) { L.shape = shape; L.st = now; let got = wmzSee(V); if (!got.box && !V.loose) { wmzEach(V.o, o => { if (o.p && o.tag === 'subview' && wmzVal(o, 'visible') === false && wmzLoose(o).length) V.loose = true; }); if (V.loose) got = wmzSee(V); } wmzFit(V, got.box); L.rects = got.full ? null : got.rows.map(([x, y, a, b]) => [x - L.x, y - L.y, a, b]); w.classList.toggle('wal-cut', !!L.rects); requestAnimationFrame(reportShape); } else V.dirty = true; }
     const sig = [walZ(), devicePixelRatio, L.w, L.h, ...tick].join('|'); if (!V.dirty && sig === L.sig) continue; V.dirty = shape !== L.shape; L.sig = sig;
     const k = Math.max(1, Math.min(3, Math.ceil(L.k * walZ() * devicePixelRatio - .05))), cv = L.cv; if (cv.width !== L.w * k || cv.height !== L.h * k) { cv.width = L.w * k; cv.height = L.h * k; } const g = cv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); g.scale(k, k); g.translate(-L.x, -L.y); g.imageSmoothingEnabled = false; wmzDraw(g, V); V.dirty ||= shape !== L.shape;
-  } return busy;
+  }
+  // (the player looks more often while a visual moves, and Up Next is loaded for a skin's playlist too)
+  W.vis = moves; if (moves) vzSong(); if (listed && !W.listed && plUp() && Date.now() - UPN.at > 5000) { W.listed = true; upNextSoon(100); } W.listed = listed;
+  return busy;
 }
 
 /* ---- its picture for the Skin browser, and the look the other windows get from it */

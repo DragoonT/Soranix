@@ -130,7 +130,11 @@ A skin's crossfade button does nothing: Soranix has no crossfade.
 
 ### Windows Media Player skins (.wmz)
 
-Skins made for Windows Media Player 7 to 11 work too: their shape, buttons, sliders, opening lids and drawers, moving pictures and extra windows. They play what Soranix plays: the song's name and time, volume, equalizer, playlist, and the cover where Media Player showed a film. Right-click the player for the main menu. Their "full mode" button opens the Library.
+Skins made for Windows Media Player 7 to 11 work too: their shape, buttons, sliders, opening lids and drawers, moving pictures and extra windows. They play what Soranix plays: the song's name and time, volume, equalizer, and playlist. Right-click the player for the main menu. The "full mode" button opens the Library.
+
+- **Visual**: where Media Player showed its visualization, the skin plays the look you picked for Soranix's **Visualizer**, in the skin's own shape. Click it for the next look, right-click for all of them.
+- **Playlist**: the skin's own playlist has the songs of Soranix's playlist window (or Up Next, when you picked that). Double-click plays, right-click has the song's menu.
+- **Moving**: a Media Player skin moves on its own. Windows next to it stay where they are.
 
 What they can't do here: open websites, play their own sounds, or change video settings.
 
