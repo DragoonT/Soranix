@@ -311,6 +311,7 @@ let startLink = linkArg(process.argv);
 // music files and folders it was started with ("Open with", the command line): open-files.js. Kept
 // until the page is there to ask for them; from then on they're sent to it
 const FILES = require('./open-files.js');
+const { keepZone } = require('./ytm-zone.js');
 let startFiles = FIRST_COPY ? FILES.filesIn(process.argv, process.cwd(), __dirname) : null, filesAsked = false;
 const openFiles = FILES.gather(f => {
   if (filesAsked && win && !win.isDestroyed()) return win.webContents.send('open-files', f);
@@ -1244,7 +1245,9 @@ app.whenReady().then(async () => {
       if (ytmLoggingIn && url.startsWith(YTM_URL)) { ytmLoggingIn = false; ytm.hide(); if (win && !win.isDestroyed()) win.webContents.send('ytm-event', 'login-done'); }
     });
     eqWatch(ytm.webContents); // the equalizer goes in with every page it loads
-    ytm.loadURL(YTM_URL);
+    // YouTube's player check refuses a time zone that doesn't fit the connection's country, and songs stop after
+    // a minute (#120: a computer left on UTC): this window alone is then given a zone of that country
+    keepZone(ytm.webContents, { file: path.join(app.getPath('userData'), 'ytm-country.txt') }).ready.then(() => ytm.loadURL(YTM_URL));
     return ytm;
   }
   // Lyrics from Limusic's lyrics service (lyrics.limusic.app), filed by YouTube video id, timed
