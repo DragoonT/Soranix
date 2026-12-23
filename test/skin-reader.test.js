@@ -73,10 +73,12 @@ test('skins: a stretch of the playlist\'s bottom that was never drawn is noticed
   assert.equal(K.skinTileOdd(at([255, 255, 255])), true); assert.equal(K.skinTileOdd(at([70, 70, 90])), false);
 });
 test('skins: a file that can\'t be worn isn\'t added', async () => {
-  const check = /^async function skinCheck\([\s\S]*?\n\}/m.exec(src)[0], C = new Function(`${part}\n${check}\nreturn skinCheck;`)();
+  const check = /^async function skinCheck\([\s\S]*?\n\}/m.exec(src)[0], open = []; // (the modern kind is opened by wal.js: here only whether it has a player)
+  const C = new Function('walOpen', 'walLayout', 'walClose', `${part}\n${check}\nreturn skinCheck;`)(async f => { open.push(1); return Buffer.from(f['skin.xml']).toString(); }, (W, id) => W.includes(`id="${id}"`), () => open.pop());
   const u = f => new Uint8Array(zip(f)), good = u(skin());
   assert.equal(await C(good), good);
-  await assert.rejects(C(u([{ name: 'a.txt', data: 'a' }])), /no main\.bmp/); await assert.rejects(C(u([{ name: 'skin.xml', data: '<x/>' }, ...skin()])), /modern/);
+  await assert.rejects(C(u([{ name: 'a.txt', data: 'a' }])), /no main\.bmp/); 
+  const wal = u([{ name: 'skin.xml', data: '<container id="main"/>' }]); assert.equal(await C(wal), wal); await assert.rejects(C(u([{ name: 'skin.xml', data: '<x/>' }])), /no player/); assert.equal(open.length, 0);
   await assert.rejects(C(u(skin().map(f => ({ ...f, locked: true })))), /password/);
 });
 test('song popup: only a PNG can be its frame, and a skin can\'t slip anything into the page', () => {
@@ -86,8 +88,13 @@ test('song popup: only a PNG can be its frame, and a skin can\'t slip anything i
   for (const x of ['', 'data:image/svg+xml;base64,AAAA', 'data:image/png;base64,AA) url(http://x', 'https://x/a.png', 'data:text/html;base64,AAAA']) assert.ok(!frame.test(x), x);
   assert.ok(col.test('rgb(1,22,255)') && col.test('#00ff00')); for (const x of ['red;}', 'url(x)', 'rgb(1,2,3);x']) assert.ok(!col.test(x), x);
 });
+test('skin reader: a modern skin (.wal) keeps all its files and folders, also when it lies in a folder of its own', async () => {
+  const wal = d => [{ name: d + 'Skin.XML', data: '<WinampAbstractionLayer/>' }, { name: d + 'Player/Main.PNG', data: 'p' }, { name: d + 'scripts/a.maki', data: 'FG' }, { name: d + 'readme.txt', data: 'hi' }];
+  for (const d of ['', 'My Skin/']) { const f = await K.unzipSkin(zip(wal(d))); assert.deepEqual(Object.keys(f).sort(), ['player/main.png', 'scripts/a.maki', 'skin.xml'], d); }
+  assert.ok(!(await K.unzipSkin(zip(skin())))['skin.xml']);
+});
 test('skins: no function is written twice in a skin file (the later one would quietly win)', () => {
-  for (const f of ['skin.js', 'skin-windows.js', 'skin-parts.js', 'skin-browser.js']) {
+  for (const f of ['skin.js', 'skin-windows.js', 'skin-parts.js', 'wal.js', 'skin-browser.js']) {
     const names = [...fs.readFileSync(path.join(__dirname, '..', f), 'utf8').matchAll(/^(?:async )?function (\w+)/gm)].map(m => m[1]);
     assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), [], f);
   }

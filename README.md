@@ -55,7 +55,7 @@ Pick a service when Soranix starts, or switch with the logo on the player. Each 
 
 <p align="center"><img src="docs/screenshots/mixed-playlist.png" alt="The playlist window with eight songs, each in the color of a different service" width="600"></p>
 
-**Classic skins:** load any Winamp `.wsz` skin and every window wears it (here: Bento Classified, one of the built-in ones).
+**Skins:** load a Winamp skin, classic (`.wsz`) or modern (`.wal`), and every window wears it (here: Bento Classified, one of the built-in ones).
 
 ![Soranix wearing the Bento Classified skin](docs/screenshots/skin.png)
 
@@ -224,7 +224,7 @@ Spotify Premium mode needs **Spotify Premium** (Spotify's rule for playback in t
 - **Settings > Language**: English, Bahasa Melayu, Brazilian Portuguese, Russian or Swedish. The first start follows your system's language.
 
 **Skins and equalizer**
-- Classic Winamp skins (`.wsz`): drop one in or pick it in the Skin browser. The player, equalizer, playlist, library and every other window follow it. **Soranix (no skin)** goes back.
+- Winamp skins, classic (`.wsz`) and modern (`.wal`, made for Winamp 3 and 5): drop one in or pick it in the Skin browser. The player, equalizer, playlist, library and every other window follow it. **Soranix (no skin)** goes back.
 - **Skin browser** (main menu, or `Alt+S`): go through your skins and see each one before you put it on.
 - **Built-in skins:** new installs start with Soranix's own look, no skin. Included: Classic, Classic Amber, Classic Cherry, Classic Emerald, Bento Classified and Nucleo NLog.
 - **The logo:** a skin shows its own logo. Turn on **Settings > Soranix's logo on skins** to have Soranix's there, in its service's color (green Spotify, red YouTube Music, orange SoundCloud, light blue Local player, violet Navidrome, orange and black Plex, mint green Radio, teal TuneIn, blue Pandora). Either way, a click there switches the music service. The library's and Now Playing's buttons wear the skin's colors.
@@ -499,7 +499,8 @@ lipo -create voice-arm64 voice-x86_64 -output helpers/voice-mac && rm voice-arm6
 | `index.html`, `style.css` | Windows and theme |
 | `windows-audio.js` | Windows: left/right balance, lower music while someone talks (through [koffi](https://koffi.dev)) |
 | `skin-browser.js` | The Skin browser window: a picture of every skin, and Apply |
-| `skin.js` | Classic Winamp skins (.wsz): reads them and dresses every window |
+| `skin.js`, `skin-windows.js`, `skin-parts.js` | Classic Winamp skins (.wsz): reads them and dresses every window |
+| `wal.js` | Modern Winamp skins (.wal): their layout, and their scripts, run boxed in (no files, no network) |
 | `link-watch.js` | Notices copied music links |
 | `search-commands.js` | Search commands (`artist:"Name"`, `year:1994`...) in every service |
 | `display-layout.js` | Where the see-through layer goes and where the page thinks the monitors are, also with different sizes and scales |

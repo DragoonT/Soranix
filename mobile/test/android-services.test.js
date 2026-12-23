@@ -145,7 +145,7 @@ test('skins: listed in alphabetical order', async () => {
 test('skins: only a ZIP named .wsz or .zip, and not too big', async () => {
   const p = skinsPage();
   await assert.rejects(p.window.desktop.skins('add', 'notes.txt', zip()), /not a skin file/);
-  await assert.rejects(p.window.desktop.skins('add', 'fake.wsz', new Uint8Array(64)), /a \.wsz is a ZIP/);
+  await assert.rejects(p.window.desktop.skins('add', 'fake.wsz', new Uint8Array(64)), /a \.wsz or \.wal is a ZIP/);
   const big = new Uint8Array(20e6 + 1); big.set([0x50, 0x4b, 0x03, 0x04]);
   await assert.rejects(p.window.desktop.skins('add', 'huge.wsz', big), /not a skin file/);
 });

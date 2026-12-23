@@ -85,13 +85,13 @@ Press `F1`, or main menu > **Guide**. Type a word in the box to find a feature, 
 
 ### Add a skin: drag it onto Soranix
 
-Drag a `.wsz` skin file (or the `.zip` it came in) from a folder and drop it on any Soranix window. It's added to your skins and put on right away.
+Drag a Winamp skin file, classic (`.wsz`) or modern (`.wal`), or the `.zip` it came in, from a folder and drop it on any Soranix window. It's added to your skins and put on right away.
 
 ### Other ways to add a skin
 
 In the **Skin browser** (main menu, or `Alt+S`):
 
-- **Load a skin file (.wsz)...** picks one from your computer.
+- **Load a skin file (.wsz, .wal)...** picks one from your computer.
 - **Open the skins folder** lets you copy in many at once.
 - Or drop several files, or one ZIP full of skins, on Soranix: it adds them all.
 
@@ -118,6 +118,15 @@ Main menu > **Text font**, or Settings > Look and windows > **Text font**, chang
 ### What a skin can change by itself
 
 Everything a classic skin has pictures for: titles light up in the window you use and dim in the others, buttons show their pressed picture, and a double-click on a title bar rolls the window up into the skin's small bar (the equalizer's has volume and balance). In the playlist, **ADD**, **REM**, **SEL**, **MISC** and **LIST** open the skin's own pop-up buttons. `Alt` + click on the player's title shows the skin's second title bar, if it has one.
+
+### Modern skins (.wal)
+
+Skins made for Winamp 3 and 5 work too: their own shape, buttons, small bar and moving parts, and the other windows follow their look. Right-click the player for the main menu; **Music service** is there, because these skins have no logo to click. Some also have:
+
+- a **thinger**: a small window with a picture for each of Soranix's windows.
+- colour themes: main menu > **Colours of this skin**.
+
+A skin's crossfade button does nothing: Soranix has no crossfade.
 
 ### Use the skin's own mouse cursors
 

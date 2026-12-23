@@ -601,7 +601,7 @@ let visIdle = false;
 const visSkin = () => (SKIN.on && SKIN.vis?.length >= 24 ? SKIN.vis : null);
 const OSC_ROW = [3, 3, 2, 2, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4];
 function visBg(c, W, H) {
-  const v = visSkin(); if (!v) return;
+  const v = visSkin(); if (!v || SKIN.wal) return;   // (a modern skin has its own picture behind them)
   c.fillStyle = v[0]; c.fillRect(0, 0, W, H);
   c.fillStyle = v[1]; for (let x = 0; x < W; x += 2) for (let y = 1; y < H; y += 2) c.fillRect(x, y, 1, 1);
 }
@@ -703,6 +703,7 @@ function frame(now) {
   if (unseen() || early) return;                              // minimized / in the tray: draw nothing
   lastFrame = now;
   drawTime(); drawVis(); drawMarquee(now); lyricsTick();
+  if (SKIN.wal) walTick(now);
   if (isShown('vz')) vzDraw();
   if (MINI.on || SKIN.on && winEl('main').classList.contains('shaded')) drawMini(now);   // (rolled up in a skin: the same bar)
   skinPlShade();
@@ -1923,7 +1924,7 @@ async function libSend(replace) {
 }
 
 /* ------------------------------------------------------------------ windows */
-const WINS = ['main', 'eq', 'pl', 'lib', 'lyr', 'art', 'md', 'qu', 'mx', 'eqz', 'vz', 'chat', 'set', 'gd', 'sk'];
+const WINS = ['main', 'eq', 'pl', 'lib', 'lyr', 'art', 'md', 'qu', 'mx', 'eqz', 'vz', 'chat', 'set', 'gd', 'sk', 'wx'];
 let zTop = 10;
 const winEl = k => $(`.win[data-win="${k}"]`);
 const isShown = k => !winEl(k).classList.contains('hidden');
@@ -2648,6 +2649,9 @@ function mainMenu(e) {
     { label: 'Size', sub: sizeItems },
     { label: 'Mini mode   (Ctrl+M)', check: MINI.on, fn: () => toggleMini() },
     ...(window.desktop?.skins ? [['Skin browser...   (Alt+S)', () => toggleSkinBrowser(true)]] : []),
+    // (a modern skin's player has no corner for the service; and some come in several colours)
+    ...(SKIN.wal ? [{ label: 'Music service: ' + (YT.on ? W().name : 'Spotify'), sub: serviceMenu }] : []),
+    ...(SKIN.wal && walThemes() ? [{ label: 'Colours of this skin', sub: walThemes }] : []),
     { label: 'Text font', sub: textFontItems },
     ['Settings   (Ctrl+P)', () => toggleSettingsWin(true)],
     '-',
@@ -4732,7 +4736,7 @@ const ABOUT_TEXT = [
   '- Right-click songs and playlists for more options',
   '- Click the time display to switch elapsed / remaining; click the visualizer to change its style',
   '- Library, Now Playing, Artist and Playlist windows can be resized; columns too',
-  '- Main menu > Skin browser: classic Winamp skins (.wsz)',
+  '- Main menu > Skin browser: Winamp skins, classic (.wsz) and modern (.wal)',
   '- More MilkDrop presets: right-click MilkDrop > MilkDrop presets > Get more presets (or drop a .milk or Butterchurn .json preset on Soranix)',
   '- Menu > Settings resets window positions, sizes and column widths',
   '',
@@ -4759,7 +4763,7 @@ const ABOUT_CREDITS = [
   'Similar music: Deezer (related artists)',
   'Visualizer: Butterchurn and its preset collection (MilkDrop presets by their many authors)',
   'Classic .milk presets: milkdrop-preset-converter by Jordan Berg (MIT)',
-  'Skins: the classic Winamp 2 skin format (.wsz); many at the Winamp Skin Museum (skins.webamp.org)',
+  'Skins: the classic Winamp 2 format (.wsz) and the modern Winamp 3 and 5 format (.wal); many classic ones at the Winamp Skin Museum (skins.webamp.org)',
   'Text fonts: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous and Varela Round (SIL Open Font License)',
   'Desktop app: Electron (castLabs build with Widevine)',
   '',
@@ -6922,6 +6926,7 @@ function sortByListening(pls) {
 function toggleShade(w, on = !w.classList.contains('shaded'), save = true) {
   if (w.dataset.win === 'main' && MINI.on) return toggleMini(false); // double-click on the mini bar: full player
   if (w.classList.contains('shaded') === on) return;
+  if (on && save && SKIN.wal && walShade(w)) return;   // (a modern skin's own small bar)
   const before = w.offsetHeight, top = w.offsetTop, bottom = top + before;
   // windows stacked underneath it: touching its bottom edge (and overlapping it sideways),
   // then whatever is stacked under those, and so on

@@ -614,7 +614,7 @@ function setupLocalMusic() {
     const files = [...(e.dataTransfer?.files || [])];
     if (!files.length || !window.desktop?.lf || !window.desktop?.filePath) return;
     // Ignore .wsz skins and .json/.milk presets (handled by their own drop listeners)
-    if (files.every(f => /\.(wsz|zip|json|milk|csv|tsv|txt|lrc)$/i.test(f.name))) return;
+    if (files.every(f => /\.(wsz|wal|zip|json|milk|csv|tsv|txt|lrc)$/i.test(f.name))) return;
     const paths = files.map(f => window.desktop.filePath(f)).filter(Boolean);
     if (!paths.length) return;
     e.preventDefault(); e.stopPropagation();

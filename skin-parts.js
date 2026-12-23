@@ -101,6 +101,7 @@ function skinRegionRects(polys, W, H) {
 const SKIN_REGION_OF = [['normal', '#w-main:not(.shaded,.minibar)', 116], ['windowshade', '#w-main:is(.shaded,.minibar)', 14], ['equalizer', '#w-eqz:not(.shaded)', 116], ['equalizerws', '#w-eqz.shaded', 14]];
 // the pieces of the screen a cut window covers (reportShape), or null for a plain one
 function skinCutRects(el) {
+  if (SKIN.wal && el.classList.contains('wal-on')) return walCutRects(el);
   if (!SKIN.on || !SKIN.regions) return null;
   const k = SKIN_REGION_OF.find(([name, sel]) => SKIN.regions[name] && el.matches(sel)); if (!k) return null;
   const r = el.getBoundingClientRect(), z = r.width / 275;

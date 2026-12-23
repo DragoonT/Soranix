@@ -71,13 +71,13 @@ function skinShotDraw(files, img) {
 }
 async function skinShot(name) {
   if (!name) { const i = new Image(); i.src = 'icons/skin-none.png'; await i.decode(); return i; }
-  const { files, img, url } = await skinRead(name);
-  try { return skinShotDraw(files, img); }
-  finally { for (const u of new Set(Object.values(url))) URL.revokeObjectURL(u); for (const b of new Set(Object.values(img))) b.close?.(); }
+  const { files, img, url, wal } = await skinRead(name);
+  try { const c = skinShotDraw(files, img); return wal ? walShot(wal, c) : c; }
+  finally { if (wal) walClose(wal); for (const u of new Set(Object.values(url))) URL.revokeObjectURL(u); for (const b of new Set(Object.values(img))) b.close?.(); }
 }
 
 /* ---- the window */
-const skbTitle = n => (n ? n.replace(/\.(wsz|zip)$/i, '').replace(/_/g, ' ') : tr('Soranix (no skin)'));
+const skbTitle = n => (n ? n.replace(/\.(wsz|wal|zip)$/i, '').replace(/_/g, ' ') : tr('Soranix (no skin)'));
 const skbFind = (names, q, title) => { const w = q.toLowerCase().split(/\s+/).filter(Boolean); return names.filter(n => { const t = title(n).toLowerCase(); return w.every(x => t.includes(x)); }); };
 // where a key goes in a list of n: the new place, or -1 for a key that doesn't move
 const skbStep = (i, n, key) => { const to = { ArrowDown: i + 1, ArrowUp: i - 1, PageDown: i + 10, PageUp: i - 10, Home: 0, End: n - 1 }[key]; return to === undefined || !n ? -1 : Math.max(0, Math.min(n - 1, to)); };

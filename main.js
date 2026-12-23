@@ -75,7 +75,7 @@ const TYPES = {
   '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp', '.ttf': 'font/ttf',
 };
 // only the app's own files are served (never node_modules or anything else in the folder)
-const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'viz-more.js', 'list-sort.js', 'skin-windows.js', 'skin-parts.js', 'text-fonts.js', 'settings-win.js', 'skin-browser.js', 'guide.js', 'search-commands.js', 'display-layout.js', 'ytm.js', 'spf.js', 'local.js', 'chat.js', 'navidrome.js', 'plex.js', 'jellyfin.js', 'yandex.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'services.js', 'remote.js', 'api.js']);
+const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'viz-more.js', 'list-sort.js', 'skin-windows.js', 'skin-parts.js', 'wal.js', 'text-fonts.js', 'settings-win.js', 'skin-browser.js', 'guide.js', 'search-commands.js', 'display-layout.js', 'ytm.js', 'spf.js', 'local.js', 'chat.js', 'navidrome.js', 'plex.js', 'jellyfin.js', 'yandex.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'services.js', 'remote.js', 'api.js']);
 const isPublic = rel => PUBLIC.has(rel) || /^icons\/[\w.-]+\.(png|ico|webp)$/.test(rel) || /^vendor\/[\w.-]+\.(js|ttf)$/.test(rel) || /^locales\/[a-z]{2,3}(?:-[a-z0-9]{2,8})*\.json$/i.test(rel);
 // where updates come from (GitHub releases of this repository, nothing else)
 const REPO = 'mixooo/Soranix';
@@ -2049,16 +2049,16 @@ app.whenReady().then(async () => {
     throw new Error('unknown local music call');
   });
 
-  // ---- Skins: classic Winamp 2 skins (.wsz files) in the Skins folder (%APPDATA%/Soranix/Skins).
+  // ---- Skins: Winamp skins, classic (.wsz) and modern (.wal), in the Skins folder (%APPDATA%/Soranix/Skins).
   // list / builtin / read(name) -> bytes / add(name, bytes) / remove(name) / folder (opens it)
   // The skins that come with Soranix sit in the app's own skins folder (skins/CREDITS.txt):
   // read-only, and a skin of yours with the same name wins.
   const SKIN_DIR = path.join(app.getPath('userData'), 'Skins');
   const SKIN_BUILTIN = path.join(__dirname, 'skins');
-  const skinName = n => { const b = path.basename(String(n || '')); if (!/\.(wsz|zip)$/i.test(b)) throw new Error('not a skin file'); return b; };
+  const skinName = n => { const b = path.basename(String(n || '')); if (!/\.(wsz|wal|zip)$/i.test(b)) throw new Error('not a skin file'); return b; };
   ipcMain.handle('skins', async (_e, fn, name, bytes) => {
     fs.mkdirSync(SKIN_DIR, { recursive: true });
-    if (fn === 'list') return fs.readdirSync(SKIN_DIR).filter(f => /\.(wsz|zip)$/i.test(f)).sort((a, b) => a.localeCompare(b));
+    if (fn === 'list') return fs.readdirSync(SKIN_DIR).filter(f => /\.(wsz|wal|zip)$/i.test(f)).sort((a, b) => a.localeCompare(b));
     if (fn === 'builtin') { try { return fs.readdirSync(SKIN_BUILTIN).filter(f => /\.wsz$/i.test(f)).sort((a, b) => a.localeCompare(b)); } catch { return []; } }
     if (fn === 'read') {
       const mine = path.join(SKIN_DIR, skinName(name));
@@ -2066,7 +2066,7 @@ app.whenReady().then(async () => {
     }
     if (fn === 'add') {
       const b = Buffer.from(bytes);
-      if (b.length > 20e6 || b.readUInt32LE(0) !== 0x04034b50) throw new Error('not a skin file (a .wsz is a ZIP)');
+      if (b.length > 20e6 || b.readUInt32LE(0) !== 0x04034b50) throw new Error('not a skin file (a .wsz or .wal is a ZIP)');
       fs.writeFileSync(path.join(SKIN_DIR, skinName(name)), b); return skinName(name);
     }
     if (fn === 'remove') { fs.rmSync(path.join(SKIN_DIR, skinName(name)), { force: true }); return true; }
