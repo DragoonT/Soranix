@@ -90,13 +90,16 @@ const wmzTypeOf = (o, k, v) => { if (k === 'value' && WMZ_TEXT.has(o.tag)) retur
 const wmzEach = (o, f) => { f(o); for (const k of o.kids) wmzEach(k, f); };
 
 function wmzMake(V, node, p) {
-  if (++V.n > WMZ_MAX.objs) return null; const kind = WMZ_KIND[node.t], o = { tag: kind ? kind[0] : node.t, does: kind ? kind[1] : '', id: String(node.a.id || ''), a: node.a, v: Object.create(null), p, kids: [], V, z: V.n, bind: [], busy: null };
+  if (++V.n > WMZ_MAX.objs) return null; const kind = WMZ_KIND[node.t], o = { tag: kind ? kind[0] : node.t, does: kind ? kind[1] : '', id: String(node.a.id || ''), a: node.t === 'text' && wmzSpare(node.a) ? Object.assign(Object.create(null), node.a, { visible: 'false' }) : node.a, v: Object.create(null), p, kids: [], V, z: V.n, bind: [], busy: null };
   o.host = new WmsHost(k => wmzGet(o, k), (k, v) => wmzPut(o, k, v), o.id || o.tag); if (o.id && !V.ids.has(o.id.toLowerCase())) V.ids.set(o.id.toLowerCase(), o);
   for (const k of node.k) { const c = wmzMake(V, k, o); if (c) o.kids.push(c); } return o;
 }
 /* a value: set already, or worked out now from the .wms ("jscript:..." once; "wmpprop:..." is followed all the time) */
 // (an on/off value nobody can read, as visible="wmppprop:..." with a letter too many: Media Player leaves such a one as it was)
 const wmzOdd = (o, k) => WMZ_BOOL.has(k) && k in WMZ_START && !/^\s*(true|false|yes|no|-?[\d.]*|(jscript|javascript|wmpprop|wmpenabled|wmpdisabled)\s*:[\s\S]*)\s*$/i.test(String(o.a[k]));
+/* a text with words but no place, size, colour or anything else is no label: skins keep sentences for their scripts like that ("Insert an
+   audio CD..."). Media Player never showed them; drawn, they lay on top of each other in the corner. (What the skin says about it counts) */
+const wmzSpare = a => typeof a.value === 'string' && !/^(wmpprop|wmpenabled|wmpdisabled|jscript):/i.test(a.value) && Object.keys(a).every(k => /^(id|value|(up|down)?tooltip|enabled|tabstop)$/.test(k));
 function wmzVal(o, k) {
   if (k in o.v) return o.v[k];
   if (k in o.a && !/^on|_onchange$/.test(k)) {
@@ -172,7 +175,7 @@ const WMZ_SAID = { videosettings: { brightness: 0, contrast: 0, saturation: 0, h
 function wmzGet(o, k) {
   const m = Object.hasOwn(WMZ_METHODS, k) ? WMZ_METHODS[k] : WMZ_OWN[o.tag] && Object.hasOwn(WMZ_OWN[o.tag], k) ? WMZ_OWN[o.tag][k] : null; if (m) return wmzFn(m(o));
   if (o.tag === 'view') { const v = wmzViewGet(o.V, k); if (v !== undefined) return v; } if (o.tag === 'equalizersettings') { const v = wmzEqGet(k); if (v !== undefined) return v; }
-  if (o.tag === 'effects' && Object.hasOwn(WMZ_FX, k)) return WMZ_FX[k]();
+  if (o.tag === 'effects' && Object.hasOwn(WMZ_FX, k)) return WMZ_FX[k](); if (o.tag === 'playlist' && k === 'itemcount') return o.V.W.E.list().length;
   if (k === 'width' || k === 'height') return wmzSize(o, k); if (k === 'textwidth') return Math.ceil(wmzTextW(o)); if (k === 'id') return o.id; if (k === 'value' && o.tag === 'slider' && !(k in o.v) && !(k in o.a)) return wmzAuto(o);
   const v = wmzVal(o, k); if (v !== undefined) return v; if (WMZ_SAID[o.tag] && Object.hasOwn(WMZ_SAID[o.tag], k)) return WMZ_SAID[o.tag][k];
   if (o.tag === 'listbox' || o.tag === 'popup') { if (k === 'itemcount') return (o.items || []).length; if (k === 'selecteditem') return -1; } return WMZ_START[k];

@@ -107,6 +107,16 @@ test('.wmz: the visual keeps its speed, however often the skin is drawn (it ran 
   const alone = run(1000 / 30); assert.ok(Math.abs(alone - 30) <= 1, `alone ${alone}`); for (const [what, n] of [['a second timer', run(1000 / 30, [15])], ['the mouse', run(7)], ['a 60 Hz screen', run(1000 / 60)]]) assert.ok(Math.abs(n - 30) <= 1.5, `${what}: ${n}`);
   const st = {}; steps = 0; into(st, {}, 90, 40, 1, 5000); VZ.style = 1; into(st, {}, 90, 40, 1, 5002); assert.equal(steps, 2, 'another look shows at once');
 });
+test('.wmz: sentences a skin only keeps for its script are not drawn, its labels are', async () => {
+  const k = await open(`<theme><view id="v" width="90" height="40" scriptFile="a.js" onload="t.value=spare.value"><subview><text id="spare" value="Insert an audio CD"/><text id="tip" value="Rate" toolTip="x"/></subview>
+    <text id="t" left="4" top="5" value="A"/><text id="big" value="Big" fontSize="20"/><text id="now" value="wmpprop:player.currentMedia.name"/><text id="said" value="Yes" visible="true"/></view></theme>`);
+  assert.deepEqual(k.W.note, []); assert.deepEqual(['spare', 'tip', 't', 'big', 'now', 'said'].map(n => k.wmzGet(k.id(n), 'visible')), [false, false, true, true, true, true]);
+  assert.equal(k.wmzGet(k.id('t'), 'value'), 'Insert an audio CD', 'a script can still read it'); assert.equal(Object.getPrototypeOf(k.id('spare').a), null, 'nothing of the page comes with it'); k.wmzPut(k.id('spare'), 'visible', true); assert.equal(k.wmzGet(k.id('spare'), 'visible'), true);
+});
+test('.wmz: a skin that shows how many songs are in its playlist gets the number, also after it changed', async () => {
+  const k = await open('<theme><view id="v" width="90" height="40" scriptFile="a.js"><player currentPlaylist_onChange="say()"/><playlist id="p" width="80" height="20"/><text id="n" top="20"/></view></theme>', 'function say(){ n.value = "Items: " + p.itemCount; }');
+  const say = () => { k.wmzNews(k.V); return k.wmzGet(k.id('n'), 'value'); }; k.S.pl = [{ name: 'a', uri: 'a' }, { name: 'b', uri: 'b' }]; say(); assert.equal(say(), 'Items: 2'); k.S.pl = [...k.S.pl, { name: 'c', uri: 'c' }]; assert.equal(say(), 'Items: 3');
+});
 test('the minimize button, also a skin\'s own, opens the mini bar; there is no other button for it and nothing is minimized', async () => {
   const app = at('app.js'), html = at('index.html'); assert.match(app, /act === 'minimize'\) toggleMini\(\)/); assert.doesNotMatch(app, /desktop\.minimize\(/); assert.doesNotMatch(html, /data-act="mini"/); assert.equal(html.match(/data-act="minimize"/g).length, 1);
   const k = await open('<theme><view id="v" width="9" height="9" scriptFile="a.js" onTimer="view.minimize()"/></theme>'), X = '#w-main .tbtn[data-act=minimize]', n = () => k.pressed.filter(p => p === X).length;
