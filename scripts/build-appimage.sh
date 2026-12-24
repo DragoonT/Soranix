@@ -57,7 +57,11 @@ loaders="$(var gdk_pixbuf_moduledir gdk-pixbuf-2.0)"
 cp "$loaders"/*.so "$APP/usr/lib/gdk-pixbuf-2.0/loaders/"
 sed "s#\"$loaders/#\"@PACKAGE@/lib/gdk-pixbuf-2.0/loaders/#" \
     "$(var gdk_pixbuf_cache_file gdk-pixbuf-2.0)" >"$APP/usr/lib/gdk-pixbuf-2.0/loaders.cache"
+grep -q svg "$APP/usr/lib/gdk-pixbuf-2.0/loaders.cache" || { echo "Error: no SVG pictures (librsvg2-common)." >&2; exit 1; }
 share="$(var prefix gtk+-3.0)/share"
+# GTK tells the kinds of pictures apart by this list. Desktops have it, bare systems may not.
+mkdir -p "$APP/usr/share/mime"
+cp "$share/mime/mime.cache" "$APP/usr/share/mime/"
 cp "$share"/glib-2.0/schemas/org.gtk.Settings.*.xml "$APP/usr/share/glib-2.0/schemas/"
 glib-compile-schemas "$APP/usr/share/glib-2.0/schemas"
 cp -r "$share/icons/Adwaita" "$share/icons/hicolor" "$APP/usr/share/icons/"
