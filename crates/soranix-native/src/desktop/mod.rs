@@ -1450,6 +1450,9 @@ fn copy_id() -> String {
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(unix)]
     package::prepare();
+    // An AppImage starts it as "AppRun". By this name the desktop knows whose icon to show.
+    #[cfg(target_os = "linux")]
+    glib::set_prgname(Some("soranix-native"));
     #[cfg(target_os = "linux")]
     if std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
         std::env::set_var("GDK_BACKEND", "x11,wayland");

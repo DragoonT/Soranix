@@ -194,7 +194,7 @@ jobs:
           dnf -y -q install xorg-x11-server-Xvfb xdotool xwd dbus-daemon ca-certificates \
               mesa-libGL mesa-libEGL mesa-libgbm mesa-dri-drivers libglvnd-glx libglvnd-egl libglvnd-opengl \
               libX11-xcb libSM libICE libwayland-client fontconfig freetype harfbuzz fribidi alsa-lib gmp \
-              libuuid libusb1 dejavu-sans-fonts procps-ng >/dev/null
+              libuuid libusb1 dejavu-sans-fonts >/dev/null
           if ldconfig -p | grep -E 'libgtk-3|libgstreamer'; then echo "This system has its own"; exit 1; fi
           export APPIMAGE_EXTRACT_AND_RUN=1 GDK_BACKEND=x11 XDG_RUNTIME_DIR=/tmp/run LIBGL_ALWAYS_SOFTWARE=1
           mkdir -p -m 700 "$XDG_RUNTIME_DIR"
@@ -203,11 +203,12 @@ jobs:
           sleep 2
           timeout 120 dbus-run-session -- ./Soranix.AppImage --check-package | tee check.txt
           grep -q 'The package is complete' check.txt
-          dbus-run-session -- ./Soranix.AppImage &
+          dbus-run-session -- ./Soranix.AppImage & P=$!
           sleep 25
           xwd -root -silent -out screen.xwd
-          pgrep -f soranix-native >/dev/null || { echo '::error::Soranix ended by itself'; exit 1; }
+          kill -0 $P || { echo '::error::Soranix ended by itself'; exit 1; }
           xdotool search --onlyvisible --name Soranix getwindowname %@ || { echo '::error::no window'; exit 1; }
+          xdotool search --classname '^soranix-native$' >/dev/null || { echo '::error::its windows have another name than its icon'; exit 1; }
           SH
           docker run --rm -v "$PWD/check:/check" -w /check fedora:latest bash run.sh
 
