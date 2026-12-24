@@ -25,7 +25,7 @@ pub(super) enum Change {
 }
 
 /// The `spotify:` address of a row.
-fn address(t: &Track) -> String {
+pub(super) fn address(t: &Track) -> String {
     let kind = match t.kind.as_str() {
         "track" if t.uri.path().starts_with("/episode/") => "episode",
         kind => kind,
@@ -38,16 +38,71 @@ async fn page(
     item: &Track,
     next: Option<&str>,
 ) -> Result<(Vec<Track>, Option<String>, Fresh), &'static str> {
+    page_with(
+        tok,
+        item,
+        next,
+        limit::answers(),
+        spotify_auth::RefreshGate::global(),
+        spotify_auth::InFlightGets::global(),
+        &spotify_auth::SpotifyEndpoints::production(),
+        &catalog::keep_token,
+    )
+    .await
+}
+
+/// What is asked for the first page of a list.
+fn first_page(api: &str, tok: &Token, item: &Track) -> String {
     let id = &item.id;
-    let url = match (next, item.kind.as_str()) {
-        (Some(next), _) => next.to_owned(),
-        (_, "album") => format!("{API}/albums/{id}/tracks?limit=50"),
-        (_, "artist") => format!("{API}/artists/{id}/albums?limit=50"),
-        (_, "show") => format!("{API}/shows/{id}/episodes?limit=50"),
-        (_, "liked") => format!("{API}/me/tracks?limit=50"),
-        _ => format!("{API}/playlists/{id}/items?limit=50"),
-    };
-    let (v, fresh) = catalog::spotify_get(tok, &url, &[]).await?;
+    match item.kind.as_str() {
+        "album" => format!("{api}/albums/{id}/tracks?limit=50"),
+        "artist" => {
+            // (Spotify gives an app of one's own ten at a time)
+            let own = !tok.is_web() && tok.app_id() != spotify_auth::LIBRESPOT_CLIENT_ID;
+            let lim = if own { 10 } else { 50 };
+            format!("{api}/artists/{id}/albums?limit={lim}")
+        }
+        "show" => format!("{api}/shows/{id}/episodes?limit=50"),
+        "liked" => format!("{api}/me/tracks?limit=50"),
+        _ => format!("{api}/playlists/{id}/items?limit=50"),
+    }
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn page_with(
+    tok: &Token,
+    item: &Track,
+    next: Option<&str>,
+    kept: &limit::Answers,
+    gate: &spotify_auth::RefreshGate,
+    in_flight: &spotify_auth::InFlightGets,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<(Vec<Track>, Option<String>, Fresh), &'static str> {
+    let api = endpoints.api_base.trim_end_matches('/');
+    let id = &item.id;
+    let url = next.map_or_else(|| first_page(api, tok, item), String::from);
+    // Asked for the albums of many artists lately: a search finds them, too.
+    if next.is_none()
+        && item.kind == "artist"
+        && !item.title.trim().is_empty()
+        && kept.needs_another_way(tok.app_id(), &url)
+    {
+        let q = format!("artist:\"{}\"", item.title.replace('"', " "));
+        let (v, fresh) = search_with(
+            tok, &q, "album", None, 10, kept, gate, in_flight, endpoints, persist,
+        )
+        .await?;
+        let theirs = |a: &&Value| {
+            let mut by = a["artists"].as_array().into_iter().flatten();
+            by.any(|x| x["id"] == id.as_str())
+        };
+        let found = v["items"].as_array().into_iter().flatten();
+        let rows = found.filter(theirs).filter_map(decode_sp_album).collect();
+        return Ok((rows, None, fresh));
+    }
+    let (v, fresh) =
+        catalog::spotify_get_with(tok, &url, &[], kept, gate, in_flight, endpoints, persist)
+            .await?;
     let Some(items) = v["items"].as_array() else {
         return Err("Spotify doesn't share this list");
     };
@@ -63,7 +118,20 @@ async fn page(
                 decode_sp_track(song.or_else(|| row.get("track")).unwrap_or(row), "", "")
             }
         };
-        items.iter().filter_map(row).collect()
+        // Where each song is, so it can be moved: a free account's entries have names.
+        let list = !matches!(item.kind.as_str(), "album" | "artist" | "show");
+        let from = v["offset"].as_u64().unwrap_or(0) as usize;
+        let spot = |i: usize, row: &Value| match row["uid"].as_str() {
+            Some(uid) => reorder::Spot::Name(uid.into()),
+            None => reorder::Spot::At(from + i),
+        };
+        let all = items.iter().enumerate();
+        all.filter_map(|(i, x)| {
+            let mut t = row(x)?;
+            t.spot = list.then(|| spot(i, x));
+            Some(t)
+        })
+        .collect()
     };
     Ok((rows, v["next"].as_str().map(String::from), fresh))
 }
@@ -73,10 +141,45 @@ pub(super) async fn all(
     url: &str,
     section: Option<&str>,
 ) -> Result<(Vec<Value>, Fresh), &'static str> {
+    all_with(
+        tok,
+        url,
+        section,
+        limit::answers(),
+        spotify_auth::RefreshGate::global(),
+        spotify_auth::InFlightGets::global(),
+        &spotify_auth::SpotifyEndpoints::production(),
+        &catalog::keep_token,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn all_with(
+    tok: &Token,
+    url: &str,
+    section: Option<&str>,
+    kept: &limit::Answers,
+    gate: &spotify_auth::RefreshGate,
+    in_flight: &spotify_auth::InFlightGets,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<(Vec<Value>, Fresh), &'static str> {
     let (mut tok, mut fresh) = (tok.clone(), None);
     let (mut out, mut url) = (vec![], url.to_owned());
-    for _ in 0..40 {
-        let (v, t) = match catalog::spotify_get(&tok, &url, &[]).await {
+    for n in 0..40 {
+        let ask = catalog::spotify_get_with(
+            &tok,
+            &url,
+            &[],
+            kept,
+            gate,
+            in_flight,
+            endpoints,
+            persist,
+        );
+        let (v, t) = match limit::bulk(n > 0, ask).await
+        {
             Ok(r) => r,
             Err(e) if out.is_empty() => return Err(e),
             Err(_) => break, // what came so far is better than nothing
@@ -101,13 +204,65 @@ pub(super) async fn search(
     kind: &str,
     next: Option<&str>,
 ) -> Result<(Value, Fresh), &'static str> {
+    search_with(
+        tok,
+        q,
+        kind,
+        next,
+        SEARCH_PAGE,
+        limit::answers(),
+        spotify_auth::RefreshGate::global(),
+        spotify_auth::InFlightGets::global(),
+        &spotify_auth::SpotifyEndpoints::production(),
+        &catalog::keep_token,
+    )
+    .await
+}
+
+/// The next results for the Library, in one request. More follow when the list is scrolled.
+pub(super) async fn search_page(
+    tok: &Token,
+    q: &str,
+    kind: &str,
+    next: Option<&str>,
+) -> Result<(Value, Fresh), &'static str> {
+    search_with(
+        tok,
+        q,
+        kind,
+        next,
+        if tok.is_web() { SEARCH_PAGE } else { 10 },
+        limit::answers(),
+        spotify_auth::RefreshGate::global(),
+        spotify_auth::InFlightGets::global(),
+        &spotify_auth::SpotifyEndpoints::production(),
+        &catalog::keep_token,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn search_with(
+    tok: &Token,
+    q: &str,
+    kind: &str,
+    next: Option<&str>,
+    want: usize,
+    kept: &limit::Answers,
+    gate: &spotify_auth::RefreshGate,
+    in_flight: &spotify_auth::InFlightGets,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<(Value, Fresh), &'static str> {
+    let api = endpoints.api_base.trim_end_matches('/');
     let section = format!("{kind}s");
     let from: usize = next.and_then(|n| n.parse().ok()).unwrap_or(0);
+    // (signed in with an app, Spotify gives ten at a time)
     let step = if tok.is_web() { SEARCH_PAGE } else { 10 };
     let (mut tok, mut fresh) = (tok.clone(), None);
     let (mut out, mut at, mut more) = (vec![], from, true);
-    while more && at < from + SEARCH_PAGE {
-        let n = step.min(from + SEARCH_PAGE - at);
+    while more && at < from + want {
+        let n = step.min(from + want - at);
         let (limit, offset) = (n.to_string(), at.to_string());
         let mut ask = vec![
             ("q", q),
@@ -118,7 +273,18 @@ pub(super) async fn search(
         if kind == "show" {
             ask.push(("market", "from_token"))
         }
-        match catalog::spotify_get(&tok, &format!("{API}/search"), &ask).await {
+        match catalog::spotify_get_with(
+            &tok,
+            &format!("{api}/search"),
+            &ask,
+            kept,
+            gate,
+            in_flight,
+            endpoints,
+            persist,
+        )
+        .await
+        {
             Ok((v, t)) => {
                 if let Some(t) = t {
                     tok = t.clone();
@@ -138,10 +304,15 @@ pub(super) async fn search(
 }
 /// What Spotify shows everyone on its public page: a song, an album, an artist's top songs or
 /// up to 100 songs of a playlist. Works without signing in.
-async fn public(kind: &str, id: &str) -> Result<(Track, Vec<Track>), &'static str> {
+async fn public_at(
+    embed_base: &str,
+    kind: &str,
+    id: &str,
+) -> Result<(Track, Vec<Track>), &'static str> {
     const FAILED: &str = "Spotify didn't share this";
+    let base = embed_base.trim_end_matches('/');
     let resp = catalog::client()?
-        .get(format!("https://open.spotify.com/embed/{kind}/{id}"))
+        .get(format!("{base}/embed/{kind}/{id}"))
         .header("User-Agent", catalog::SP_WEB_UA)
         .header("Accept-Language", "en")
         .send()
@@ -152,12 +323,15 @@ async fn public(kind: &str, id: &str) -> Result<(Track, Vec<Track>), &'static st
         .ok_or(FAILED)?;
     read_public(&String::from_utf8_lossy(&bytes)).ok_or(FAILED)
 }
-fn read_public(html: &str) -> Option<(Track, Vec<Track>)> {
+fn entity(html: &str) -> Option<Value> {
     let start = html.find("id=\"__NEXT_DATA__\"")?;
     let start = start + html[start..].find('>')? + 1;
     let end = start + html[start..].find("</script>")?;
-    let v: Value = serde_json::from_str(&html[start..end]).ok()?;
-    let e = v.pointer("/props/pageProps/state/data/entity")?;
+    let mut v: Value = serde_json::from_str(&html[start..end]).ok()?;
+    v.pointer_mut("/props/pageProps/state/data/entity").map(Value::take)
+}
+fn read_public(html: &str) -> Option<(Track, Vec<Track>)> {
+    let e = &entity(html)?;
     let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").replace('\u{a0}', " ");
     let pictures = e
         .pointer("/visualIdentity/image")
@@ -218,10 +392,47 @@ pub(super) async fn open(
     kind: &str,
     id: &str,
 ) -> Result<(Track, Vec<Track>, Option<String>), &'static str> {
+    open_with(
+        tok,
+        kind,
+        id,
+        "https://open.spotify.com",
+        limit::answers(),
+        spotify_auth::RefreshGate::global(),
+        spotify_auth::InFlightGets::global(),
+        &spotify_auth::SpotifyEndpoints::production(),
+        &catalog::keep_token,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn open_with(
+    tok: Option<Token>,
+    kind: &str,
+    id: &str,
+    embed_base: &str,
+    kept: &limit::Answers,
+    gate: &spotify_auth::RefreshGate,
+    in_flight: &spotify_auth::InFlightGets,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<(Track, Vec<Track>, Option<String>), &'static str> {
+    let api = endpoints.api_base.trim_end_matches('/');
     let signed = tok.as_ref();
     if kind == "track" {
         if let Some(tok) = signed.filter(|t| !t.is_web()) {
-            if let Ok((v, _)) = catalog::spotify_get(tok, &format!("{API}/tracks/{id}"), &[]).await
+            if let Ok((v, _)) = catalog::spotify_get_with(
+                tok,
+                &format!("{api}/tracks/{id}"),
+                &[],
+                kept,
+                gate,
+                in_flight,
+                endpoints,
+                persist,
+            )
+            .await
             {
                 if let Some(t) = decode_sp_track(&v, "", "") {
                     return Ok((t.clone(), vec![t], None));
@@ -229,7 +440,7 @@ pub(super) async fn open(
             }
         }
     }
-    let shown = public(kind, id).await;
+    let shown = public_at(embed_base, kind, id).await;
     if matches!(kind, "track" | "episode") {
         let (t, _) = shown?;
         return Ok((t.clone(), vec![t], None));
@@ -253,15 +464,92 @@ pub(super) async fn open(
             rows = r.clone();
         }
     }
+    // The public page has all songs of a short album: that saves a request.
+    let album_complete = kind == "album" && !rows.is_empty() && rows.len() < 50;
+    // (many playlists were opened lately: what everyone sees has to do)
+    let spare = kind == "playlist"
+        && !rows.is_empty()
+        && signed.is_some_and(|t| kept.needs_another_way(t.app_id(), &first_page(api, t, &item)));
     // Signed in, the whole list can be had. (An artist's link plays their top songs.)
-    if let Some(tok) = signed.filter(|_| kind != "artist") {
-        if let Ok((all, next, _)) = page(tok, &item, None).await {
-            if !all.is_empty() {
-                return Ok((item, all, next));
+    if !album_complete && !spare {
+        if let Some(tok) = signed.filter(|_| kind != "artist") {
+            if let Ok((all, next, _)) =
+                page_with(tok, &item, None, kept, gate, in_flight, endpoints, persist).await
+            {
+                if !all.is_empty() {
+                    return Ok((item, all, next));
+                }
             }
         }
     }
     shown.map(|_| (item, rows, None))
+}
+
+fn public_fallback_key(embed_base: &str, kind: &str, id: &str) -> Option<String> {
+    let base = embed_base.trim_end_matches('/');
+    limit::key(&format!("{base}/embed/{kind}/{id}"), &[])
+}
+
+/// Opens a library item page, caching successful public embed fallbacks (e.g. non-owned
+/// playlists that return 403 on Personal Tier) in `limit::Answers` for `FRESH`.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn open_item_page_with(
+    tok: Option<&Token>,
+    ask: &Track,
+    next: Option<&str>,
+    embed_base: &str,
+    kept: &limit::Answers,
+    gate: &spotify_auth::RefreshGate,
+    in_flight: &spotify_auth::InFlightGets,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<(Vec<Track>, Option<String>, Fresh, bool), &'static str> {
+    let append = next.is_some();
+    let pub_key = (!append).then(|| public_fallback_key(embed_base, &ask.kind, &ask.id)).flatten();
+    if let Some(cached) = pub_key.as_deref().and_then(|k| kept.fresh(k)) {
+        if let Ok(saved) = serde_json::from_value::<Vec<SavedTrack>>(cached) {
+            let rows: Vec<Track> = saved.iter().filter_map(SavedTrack::to_track).collect();
+            if !rows.is_empty() {
+                return Ok((rows, None, None, true));
+            }
+        }
+    }
+    let keep_public = |rows: &[Track]| {
+        let saved: Vec<SavedTrack> = rows.iter().map(SavedTrack::from_track).collect();
+        if let (Some(k), Ok(v)) = (pub_key.as_deref(), serde_json::to_value(&saved)) {
+            kept.put(k, &v);
+        }
+    };
+    // Many playlists were opened lately: this one comes from its public page, if it has one.
+    let api = endpoints.api_base.trim_end_matches('/');
+    let spare = !append
+        && ask.kind == "playlist"
+        && tok.is_some_and(|t| kept.needs_another_way(t.app_id(), &first_page(api, t, ask)));
+    if spare {
+        if let Ok((_, rows)) = public_at(embed_base, &ask.kind, &ask.id).await {
+            if !rows.is_empty() {
+                keep_public(&rows);
+                return Ok((rows, None, None, true));
+            }
+        }
+    }
+    let first = match tok {
+        Some(tok) => page_with(tok, ask, next, kept, gate, in_flight, endpoints, persist).await,
+        None => Err("Connect to Spotify first"),
+    };
+    match first {
+        Ok((rows, next, fresh)) if append || !rows.is_empty() => Ok((rows, next, fresh, false)),
+        // Someone else's list: Spotify shows part of it to everyone.
+        other if !append => match public_at(embed_base, &ask.kind, &ask.id).await {
+            Ok((_, rows)) if !rows.is_empty() => {
+                keep_public(&rows);
+                Ok((rows, None, None, true))
+            }
+            _ => other.map(|(rows, next, fresh)| (rows, next, fresh, false)),
+        },
+        Err(e) => Err(e),
+        Ok((rows, next, fresh)) => Ok((rows, next, fresh, false)),
+    }
 }
 /// All songs of an album, a playlist, a podcast or an artist, to add them unopened.
 pub(super) async fn songs(tok: Option<Token>, item: &Track) -> Result<Vec<Track>, &'static str> {
@@ -272,7 +560,7 @@ pub(super) async fn songs(tok: Option<Token>, item: &Track) -> Result<Vec<Track>
     };
     let (mut out, mut next) = (vec![], None::<String>);
     loop {
-        match page(&tok, item, next.as_deref()).await {
+        match limit::bulk(next.is_some(), page(&tok, item, next.as_deref())).await {
             Ok((rows, n, t)) => {
                 out.extend(rows);
                 tok = t.unwrap_or(tok);
@@ -290,15 +578,25 @@ pub(super) async fn songs(tok: Option<Token>, item: &Track) -> Result<Vec<Track>
         }
     }
 }
+/// The artist with this name; else one whose name has it in it, else the first.
+fn which<'a>(all: &'a [Track], name: &str) -> Option<&'a Track> {
+    let name = name.to_lowercase();
+    let same = all.iter().find(|a| a.title.to_lowercase() == name);
+    let part = || all.iter().find(|a| !name.is_empty() && a.title.to_lowercase().contains(&name));
+    same.or_else(part).or(all.first())
+}
 /// Where a song's album and artist are.
 async fn places(
     tok: Option<Token>,
     t: &Track,
 ) -> Result<(Option<Track>, Option<Track>), &'static str> {
+    // (of several, the one that was asked for)
+    let one = |all: Vec<Track>| which(&all, &t.artist).cloned();
     if let Some(tok) = &tok {
         if let Ok((v, _)) = catalog::spotify_get(tok, &format!("{API}/tracks/{}", t.id), &[]).await
         {
-            let artist = v.pointer("/artists/0").and_then(catalog::decode_sp_artist);
+            let all = v["artists"].as_array().into_iter().flatten();
+            let artist = one(all.filter_map(catalog::decode_sp_artist).collect());
             return Ok((decode_sp_album(&v["album"]), artist));
         }
     }
@@ -312,6 +610,13 @@ async fn places(
         .await
         .unwrap_or_default();
     let html = String::from_utf8_lossy(&bytes);
+    let all = entity(&html).map(|e| e["artists"].as_array().cloned().unwrap_or_default());
+    let page = |a: &Value| {
+        catalog::sp_artist(a["uri"].as_str()?.strip_prefix("spotify:artist:")?, a["name"].as_str()?)
+    };
+    if let Some(artist) = one(all.unwrap_or_default().iter().filter_map(page).collect()) {
+        return Ok((None, Some(artist)));
+    }
     let artist = html.find("spotify:artist:").and_then(|i| {
         let id = html.get(i + 15..i + 37)?;
         catalog::decode_sp_artist(&json!({
@@ -346,6 +651,7 @@ async fn mutate(tok: &Token, op: &str, vars: Value) -> Result<Fresh, &'static st
     if refused {
         return Err("Spotify refused the change");
     }
+    limit::answers().edited();
     Ok(fresh)
 }
 /// Put a playlist in the account's list, or take it off.
@@ -545,6 +851,94 @@ async fn change(tok: Token, user: &str, what: Change) -> Result<(String, Fresh),
     Ok((made, fresh))
 }
 
+/// Puts songs of a playlist in another place.
+pub(super) async fn rearrange(tok: &Token, id: &str, way: reorder::Way, sure: bool) -> Result<Fresh, &'static str> {
+    rearrange_with(
+        tok,
+        id,
+        way,
+        sure,
+        limit::answers(),
+        spotify_auth::RefreshGate::global(),
+        &spotify_auth::SpotifyEndpoints::production(),
+        &catalog::keep_token,
+    )
+    .await
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn rearrange_with(
+    tok: &Token,
+    id: &str,
+    way: reorder::Way,
+    sure: bool,
+    kept: &limit::Answers,
+    gate: &spotify_auth::RefreshGate,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<Fresh, &'static str> {
+    use reorder::Way;
+    let (mut tok, mut fresh) = (tok.clone(), None);
+    let to = |kind: &str, uid: Option<&String>| json!({"moveType": kind, "fromUid": uid});
+    let (steps, (first, song)) = match way {
+        Way::Places(steps, check) => (steps, check),
+        Way::Songs(_) => return Err("Spotify could not save the change"),
+        Way::Names(..) | Way::Behind(..) => {
+            let list = format!("spotify:playlist:{id}");
+            let asks = match &way {
+                Way::Names(uids, Some(next)) => vec![(uids.clone(), to("BEFORE_UID", Some(next)))],
+                // (in front of the last one that is known, then that one in front of them)
+                Way::Behind(uids, last) => vec![
+                    (uids.clone(), to("BEFORE_UID", Some(last))),
+                    (vec![last.clone()], to("BEFORE_UID", uids.first())),
+                ],
+                Way::Names(uids, None) => vec![(uids.clone(), to("BOTTOM_OF_PLAYLIST", None))],
+                _ => vec![],
+            };
+            for (uids, place) in asks {
+                let vars = json!({"playlistUri": list, "uids": uids, "newPosition": place});
+                if let Some(t) = mutate(&tok, "moveItemsInPlaylist", vars).await? {
+                    tok = t.clone();
+                    fresh = Some(t)
+                }
+            }
+            return Ok(fresh);
+        }
+    };
+    let url = format!("{}/playlists/{id}/items", endpoints.api_base.trim_end_matches('/'));
+    if !sure {
+        // Changed on the phone meanwhile? Then these places are other songs.
+        let q = [("limit", "1"), ("offset", &first.to_string())];
+        let (code, v, t) =
+            catalog::spotify_api_send_with(&tok, Method::GET, &url, &q, None, kept, gate, endpoints, persist).await?;
+        accepted(code)?;
+        if let Some(t) = t {
+            tok = t.clone();
+            fresh = Some(t)
+        }
+        if let Err(e) = reorder::still_there(&v.unwrap_or_default(), &song) {
+            kept.edited();
+            return Err(e);
+        }
+    }
+    let mut version = Value::Null;
+    for (from, before, n) in steps {
+        let mut body = json!({"range_start": from, "insert_before": before, "range_length": n});
+        if version.is_string() {
+            body["snapshot_id"] = version
+        }
+        let (code, v, t) =
+            catalog::spotify_api_send_with(&tok, Method::PUT, &url, &[], Some(body), kept, gate, endpoints, persist)
+                .await?;
+        accepted(code)?;
+        version = v.unwrap_or_default()["snapshot_id"].take();
+        if let Some(t) = t {
+            tok = t.clone();
+            fresh = Some(t)
+        }
+    }
+    Ok(fresh)
+}
+
 impl App {
     /// Open an album, a playlist, a podcast or an artist in the library, or its next page.
     pub(super) fn spotify_open(self: &Rc<Self>, item: Track, next: Option<String>) {
@@ -566,22 +960,18 @@ impl App {
         let ask = item.clone();
         self.services.task(
             async move {
-                let first = match &tok {
-                    Some(tok) => page(tok, &ask, next.as_deref()).await,
-                    None => Err("Connect to Spotify first"),
-                };
-                match first {
-                    Ok((rows, next, fresh)) if append || !rows.is_empty() => {
-                        Ok((rows, next, fresh, false))
-                    }
-                    // Someone else's list: Spotify shows part of it to everyone.
-                    other if !append => match public(&ask.kind, &ask.id).await {
-                        Ok((_, rows)) if !rows.is_empty() => Ok((rows, None, None, true)),
-                        _ => other.map(|(rows, next, fresh)| (rows, next, fresh, false)),
-                    },
-                    Err(e) => Err(e),
-                    Ok((rows, next, fresh)) => Ok((rows, next, fresh, false)),
-                }
+                open_item_page_with(
+                    tok.as_ref(),
+                    &ask,
+                    next.as_deref(),
+                    "https://open.spotify.com",
+                    limit::answers(),
+                    spotify_auth::RefreshGate::global(),
+                    spotify_auth::InFlightGets::global(),
+                    &spotify_auth::SpotifyEndpoints::production(),
+                    &catalog::keep_token,
+                )
+                .await
             },
             move |res| {
                 if !app.lib.is_current(serial)
@@ -594,12 +984,16 @@ impl App {
                     Ok((new, next, fresh, part)) => {
                         app.fresh_token(fresh);
                         let mut rows = if append { app.lib.rows.take() } else { vec![] };
+                        let grew = !new.is_empty();
                         rows.extend(new);
                         let n = rows.len();
                         if item.kind == "artist" && !part {
                             app.show_cards(rows, &item.title, "Spotify");
                         } else {
-                            app.lib.show(rows, &item.title);
+                            match append {
+                                true => app.lib.show_longer(rows, &item.title),
+                                false => app.lib.show(rows, &item.title),
+                            }
                         }
                         app.lib.count.set_text("Spotify");
                         app.lib.came_from(&item, next);
@@ -607,6 +1001,9 @@ impl App {
                             app.status("Spotify shows only the first 100 songs of this playlist")
                         } else {
                             app.status(&format!("{n} items"))
+                        }
+                        if grew {
+                            app.fill_window(serial)
                         }
                     }
                     Err(e) => {
@@ -627,9 +1024,38 @@ impl App {
     pub(super) fn play_rest(self: &Rc<Self>) {
         let from = self.lib.opened();
         let next = self.lib.next.borrow().clone();
-        if let (Some(item), Some(next)) = (from, next) {
-            self.load_rest(item, next, self.p.borrow().queue.stamp())
+        let stamp = self.p.borrow().queue.stamp();
+        match (from, next) {
+            (Some(item), Some(next)) => self.load_rest(item, next, stamp),
+            (None, Some(next)) if self.lib.shows_all_songs() => {
+                self.load_all_songs(self.svc(), next, stamp)
+            }
+            _ => {}
         }
+    }
+    /// "All songs" of the user's own server come in pages as well.
+    fn load_all_songs(self: &Rc<Self>, svc: usize, next: String, stamp: u64) {
+        let (a, s) = (self.clone(), self.services.clone());
+        self.services.task(
+            async move { s.dispatch(svc, "allSongs", vec![json!(next)]).await },
+            move |res| {
+                // (another list plays by now)
+                if a.p.borrow().queue.stamp() != stamp {
+                    return;
+                }
+                match res {
+                    Ok(v) => {
+                        a.p.borrow_mut().queue.append(services::items(svc, &v));
+                        a.refresh_queue();
+                        let full = a.p.borrow().queue.tracks.len() >= 10_000;
+                        if let Some(next) = v["next"].as_str().filter(|_| !full) {
+                            a.load_all_songs(svc, next.into(), stamp)
+                        }
+                    }
+                    Err(e) => a.status(&services::explain(&e)),
+                }
+            },
+        );
     }
     fn load_rest(self: &Rc<Self>, item: Track, next: String, stamp: u64) {
         let (a, tok, ask) = (self.clone(), self.sp_creds(), item.clone());
@@ -640,8 +1066,8 @@ impl App {
                     return Ok((p.rows, p.next, None));
                 }
                 // (one page after the other, so Spotify doesn't ask to slow down)
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                page(&tok.ok_or("Connect to Spotify first")?, &ask, Some(&next)).await
+                let tok = tok.ok_or("Connect to Spotify first")?;
+                limit::bulk(true, page(&tok, &ask, Some(&next))).await
             },
             move |res: Result<_, &'static str>| {
                 // (another list plays by now)
@@ -965,6 +1391,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_artist_of_a_song_can_be_picked() {
+        let ids = ["4uLU6hMCjMI75M1A2tKUQC", "0TnOYISbd1XYRBk9myaseg"];
+        let song = |artists: Value| {
+            let v = json!({"id": ids[0], "name": "Song", "artists": artists, "album": {"name": "A"}});
+            catalog::decode_sp_track(&v, "", "").unwrap()
+        };
+        let both = json!([{"id": ids[0], "name": "Tyler, The Creator"}, {"id": ids[1], "name": "Pitbull"}]);
+        let t = song(both.clone());
+        assert_eq!(t.artist, "Tyler, The Creator, Pitbull");
+        let want = vec![(ids[0].to_string(), "Tyler, The Creator".to_string()), (ids[1].into(), "Pitbull".into())];
+        assert_eq!(t.singers(), want);
+        // It is still so after the next start.
+        let kept = serde_json::to_string(&SavedTrack::from_track(&t)).unwrap();
+        let back: SavedTrack = serde_json::from_str(&kept).unwrap();
+        assert_eq!(back.to_track().unwrap().singers(), want);
+        // One artist: no choice, and nothing new on the disk.
+        let one = song(json!([{"id": ids[0], "name": "Tyler, The Creator"}]));
+        assert!(one.artists.is_empty());
+        assert!(!serde_json::to_string(&SavedTrack::from_track(&one)).unwrap().contains("artists"));
+        // A song that an older Soranix kept has names only: the right page is found by name.
+        let old = Track { artist: "A, B".into(), artists: vec![], ..t.clone() };
+        assert_eq!(old.singers(), [(String::new(), "A".into()), (String::new(), "B".into())]);
+        assert!(Track { service: YT, ..old }.singers().is_empty());
+        let all: Vec<Track> = both.as_array().unwrap().iter().filter_map(catalog::decode_sp_artist).collect();
+        for (name, right) in [("pitbull", 1), ("The Creator", 0), ("Somebody", 0), ("", 0)] {
+            assert_eq!(which(&all, name).unwrap().id, ids[right], "{name}")
+        }
+        // The page for everybody tells them too.
+        let page = json!({"props": {"pageProps": {"state": {"data": {"entity": {"artists": [
+            {"name": "B", "uri": format!("spotify:artist:{}", ids[1])}]}}}}}});
+        let e = entity(&format!("<script id=\"__NEXT_DATA__\" type=\"x\">{page}</script>")).unwrap();
+        assert_eq!(e["artists"][0]["name"], "B")
+    }
     #[test]
     fn public_pages() {
         let page = |e: Value| {

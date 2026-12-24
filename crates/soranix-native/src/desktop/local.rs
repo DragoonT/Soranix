@@ -793,7 +793,7 @@ impl App {
                 ),
                 Take::Play => a.play_apart(songs, None),
                 Take::Append => {
-                    a.p.borrow_mut().list_mut().append(songs);
+                    a.p.borrow_mut().queue.append(songs);
                     a.refresh_queue();
                     let s = if n == 1 { "" } else { "S" };
                     a.flash(&format!("ADDED {n} LOCAL SONG{s} TO PLAYLIST"), 2200)

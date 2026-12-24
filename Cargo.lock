@@ -1038,6 +1038,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "glow"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "263218b0ba2b0715c3370fb04674f5f8aa331594b521c94ff0a8e4a8472d1386"
+dependencies = [
+ "js-sys",
+ "slotmap",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "gobject-sys"
 version = "0.22.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1958,6 +1970,12 @@ name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"
@@ -3221,6 +3239,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "slotmap"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
+dependencies = [
+ "version_check",
+]
+
+[[package]]
 name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3238,7 +3265,7 @@ dependencies = [
 
 [[package]]
 name = "soranix-core"
-version = "1.0.349"
+version = "1.0.350"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3268,30 +3295,45 @@ dependencies = [
 
 [[package]]
 name = "soranix-native"
-version = "1.0.349"
+version = "1.0.350"
 dependencies = [
+ "aes",
  "base64 0.22.1",
+ "ctr",
+ "flate2",
+ "futures-util",
  "global-hotkey",
+ "glow",
  "gstreamer",
  "gtk",
+ "hmac",
  "image",
+ "indexmap",
  "libappindicator",
  "librespot-core",
  "librespot-playback",
+ "minisign-verify",
  "notify",
+ "pbkdf2",
+ "png",
  "rand 0.8.8",
+ "rand 0.9.5",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "soranix-core",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "unicode-normalization",
  "url",
  "urlencoding",
  "walkdir",
  "windows",
+ "windows-core 0.61.2",
  "zip",
 ]
 

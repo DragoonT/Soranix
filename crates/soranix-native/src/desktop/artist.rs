@@ -338,21 +338,60 @@ impl App {
         area.set_visible_window(false);
         area.add(&self.artist);
         area.set_tooltip_text(Some("About the artist"));
+        area.add_events(
+            gtk::gdk::EventMask::POINTER_MOTION_MASK | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK,
+        );
         let a = self.clone();
         area.connect_button_press_event(move |_, e| {
-            // (the area is as wide as the window, the name is not)
-            let text = a.artist.layout().map_or(0, |t| t.pixel_size().0);
-            if e.button() != 1 || e.position().0 > text as f64 + 8. {
+            if e.button() != 1 || !a.on_name(e.position().0) {
                 return glib::Propagation::Proceed;
             }
-            let now = a.p.borrow().queue.current().cloned();
-            // (a station or a podcast has no artist)
-            if let Some(t) = now.filter(|t| !t.episode() && !matches!(t.service, 3 | 4)) {
+            if let Some(t) = a.has_artist() {
                 a.about_artist(&t)
             }
             glib::Propagation::Stop
         });
+        // The name lights up under the pointer.
+        let a = Rc::downgrade(self);
+        area.connect_motion_notify_event(move |area, e| {
+            if let Some(a) = a.upgrade() {
+                a.light_name(area, a.on_name(e.position().0) && a.has_artist().is_some())
+            }
+            glib::Propagation::Proceed
+        });
+        let a = Rc::downgrade(self);
+        area.connect_leave_notify_event(move |area, _| {
+            if let Some(a) = a.upgrade() {
+                a.light_name(area, false)
+            }
+            glib::Propagation::Proceed
+        });
         area
+    }
+    /// Is this place on the name? (the area is as wide as the window, the name is not)
+    fn on_name(&self, x: f64) -> bool {
+        let text = self.artist.layout().map_or(0, |t| t.pixel_size().0);
+        text > 0 && x <= text as f64 + 8.
+    }
+    /// The song that plays, unless it is a station or a podcast: they have no artist.
+    fn has_artist(&self) -> Option<Track> {
+        let now = self.p.borrow().queue.current().cloned();
+        now.filter(|t| !t.episode() && !matches!(t.service, 3 | 4))
+    }
+    fn light_name(&self, area: &gtk::EventBox, on: bool) {
+        let look = self.artist.style_context();
+        if look.has_class("over") == on {
+            return;
+        }
+        if on {
+            look.add_class("over")
+        } else {
+            look.remove_class("over")
+        }
+        if let Some(w) = area.window() {
+            let hand = on.then(|| gtk::gdk::Cursor::from_name(&w.display(), "pointer")).flatten();
+            w.set_cursor(hand.as_ref())
+        }
     }
     /// "About the artist": of a song, or an artist from the library.
     pub(super) fn about_artist(self: &Rc<Self>, t: &Track) {
@@ -372,7 +411,9 @@ impl App {
         let d = old.unwrap_or_else(|| lists::Rows::new(self, NAME, 460, 560).d);
         let area = d.content_area();
         for w in area.children() {
-            area.remove(&w)
+            if w.widget_name() != bars::ROOM {
+                area.remove(&w)
+            }
         }
         let all = gtk::Box::new(gtk::Orientation::Vertical, 4);
         all.set_margin(10);
@@ -411,7 +452,7 @@ impl App {
         from.set_margin_top(14);
         from.set_opacity(0.6);
         all.pack_start(&from, false, false, 0);
-        let view = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        let view = ui::scroller();
         view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         view.add(&all);
         area.pack_start(&view, true, true, 0);

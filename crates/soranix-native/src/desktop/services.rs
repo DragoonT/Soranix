@@ -1,5 +1,6 @@
 use super::{
     cache::{Covers, Lists},
+    songs::Songs,
     queue::Track,
     skin, vault,
 };
@@ -86,6 +87,8 @@ pub struct Services {
     pub client: reqwest::Client,
     session: Mutex<Option<tempfile::TempDir>>,
     pub covers: Arc<Covers>,
+    /// Songs that were played.
+    pub songs: Arc<Songs>,
     pub lists: Lists,
 }
 impl Services {
@@ -113,7 +116,15 @@ impl Services {
         let locker = vault::locker();
         let covers = Arc::new(Covers::new(covers));
         let old = covers.clone();
-        rt.spawn_blocking(move || old.prune());
+        let songs = Arc::new(Songs::new(super::cache_place("songs")));
+        let kept = songs.clone();
+        rt.spawn_blocking(move || {
+            old.prune();
+            kept.start();
+            // (SoundCloud's rules: what earlier versions saved of it goes)
+            super::cache::store().forget(5);
+            super::cache::store().tidy()
+        });
         Ok(Arc::new(Self {
             nd: NavidromeClient::new(session.clone(), locker.clone(), c.clone(), reg.clone()),
             px: PlexClient::new(
@@ -134,6 +145,7 @@ impl Services {
             server: Default::default(),
             session: Mutex::new(temp),
             covers,
+            songs,
             lists: Lists::default(),
         }))
     }
@@ -156,7 +168,7 @@ impl Services {
         if !Lists::cacheable(svc, op) {
             let res = self.call(svc, op, args).await;
             if res.is_ok() && !Lists::harmless(op) {
-                self.lists.forget(svc)
+                self.forget_lists(svc)
             }
             return res;
         }
@@ -166,6 +178,23 @@ impl Services {
         let v = self.call(svc, op, args.clone()).await?;
         self.lists.put(svc, op, &args, &v);
         Ok(v)
+    }
+    /// Something was changed there, or the user wants to see it anew.
+    pub fn forget_lists(&self, svc: usize) {
+        self.lists.forget(svc);
+        if svc == super::YT {
+            super::cache::store().forget(svc)
+        }
+        if let Some(sc) = self.sc_official().filter(|_| svc == 5) {
+            sc.forget()
+        }
+    }
+    /// SoundCloud's official API.
+    pub fn sc_official(&self) -> Option<&soranix_core::soundcloud_official::OfficialSoundCloud> {
+        self.sc.official.as_ref()
+    }
+    pub fn sc_signed_in(&self) -> bool {
+        self.sc.signed_in()
     }
     /// The address of the user's own server.
     pub fn base(&self, svc: usize) -> String {
@@ -183,6 +212,10 @@ impl Services {
             3 => self.rb.dispatch(op, args).await,
             4 => self.ti.dispatch(op, args).await,
             5 if op == "logout" => {
+                if let Some(sc) = self.sc_official() {
+                    sc.log_out().await
+                }
+                // (and what earlier versions kept of the website's login)
                 self.sc.clear_session();
                 Ok(json!(true))
             }
@@ -196,7 +229,7 @@ impl Services {
     pub async fn resolve(&self, track: &mut Track) -> Result<url::Url, String> {
         const GONE: &str = "Stream unavailable. Check your connection or sign in again.";
         if track.service == super::YT {
-            if let Some(url) = super::ytm::stream(&track.id).await {
+            if let Some(url) = super::ytm::play(track).await {
                 return Ok(url);
             }
             if super::ytm::told_to_wait() {
@@ -206,8 +239,16 @@ impl Services {
             if track.title.is_empty() || super::ytm::missing_artist(track) {
                 return Err(GONE.into());
             }
-            return match super::catalog::sound_for(track, None).await {
-                Ok((_, url)) => Ok(url),
+            let name = super::ytm::named(track);
+            return match super::catalog::sound_for(&name, None).await {
+                Ok((id, url)) => {
+                    // (what plays now, for when it breaks off)
+                    track.id = id;
+                    Ok(url)
+                }
+                Err(why) if why != super::ytm::ROBOT && super::ytm::for_adults(&track.id) => {
+                    Err("YouTube plays this one only after an age check.".into())
+                }
                 Err(why) => Err(why.into()),
             };
         }
@@ -273,9 +314,23 @@ impl Services {
     pub async fn cover(&self, t: &Track) -> Option<Arc<Vec<u8>>> {
         self.picture(t.service, &t.cover).await
     }
+    /// The picture of somebody who wrote a comment. It is not kept.
+    pub async fn face(&self, address: &str) -> Option<Vec<u8>> {
+        self.fetch(super::YT, address).await
+    }
     async fn picture(&self, service: usize, address: &str) -> Option<Arc<Vec<u8>>> {
         if address.is_empty() {
             return None;
+        }
+        if service == 5 {
+            // (SoundCloud's rules: only kept while Soranix runs)
+            let key = format!("{service} {address}");
+            if let Some(b) = self.covers.remembered(&key) {
+                return Some(b);
+            }
+            let bytes = Arc::new(self.fetch(service, address).await?);
+            self.covers.remember(key, bytes.clone());
+            return Some(bytes);
         }
         self.covers
             .get(service, address, self.fetch(service, address))
@@ -352,7 +407,12 @@ impl Services {
     }
     /// The original file of a server song. `Ok(None)`: it was there already.
     /// Saves a song; true when it was not there yet.
-    pub async fn download(&self, t: &Track, folder: PathBuf) -> Result<(PathBuf, bool), String> {
+    pub async fn download(
+        &self,
+        t: &Track,
+        folder: PathBuf,
+        percent: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<(PathBuf, bool), String> {
         const FAILED: &str = "The download did not finish.";
         let file = match t.service {
             1 => self.nd.file_for(&t.id).await,
@@ -379,9 +439,14 @@ impl Services {
             .map_err(|e| explain(&CoreError::Http(e)))?;
         let write = |e: std::io::Error| format!("Could not write the file: {}", e.kind());
         let mut tmp = tempfile::NamedTempFile::new_in(folder).map_err(write)?;
-        let mut len = 0u64;
+        let (mut len, mut last) = (0u64, 0);
         while let Some(bytes) = resp.chunk().await.map_err(|_| FAILED)? {
             len += bytes.len() as u64;
+            let now = (len * 100).checked_div(file.size).unwrap_or(0).min(99) as u8;
+            if now != last {
+                last = now;
+                percent(now)
+            }
             if len > 2_147_483_648 {
                 return Err("The file is larger than 2 GB.".into());
             }
@@ -561,13 +626,13 @@ mod tests {
             assert!(resp.status().is_success());
             assert!(resp.bytes().await.unwrap().starts_with(b"RIFF"));
             let (file, new) = services
-                .download(&tracks[0], dir.path().to_owned())
+                .download(&tracks[0], dir.path().to_owned(), &|_| ())
                 .await
                 .unwrap();
             assert!(new);
             assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"));
             std::fs::write(&file, b"existing recording").unwrap();
-            let again = services.download(&tracks[0], dir.path().to_owned());
+            let again = services.download(&tracks[0], dir.path().to_owned(), &|_| ());
             assert_eq!(again.await.unwrap(), (file.clone(), false));
             assert_eq!(std::fs::read(file).unwrap(), b"existing recording");
             services.dispatch(1, "logout", vec![]).await.unwrap();

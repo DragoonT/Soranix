@@ -45,6 +45,11 @@ pub fn public_cover(service: usize, cover: &str) -> String {
     url.query_pairs_mut().clear().extend_pairs(keep);
     url.into()
 }
+/// A name for the file of something.
+pub fn name(id: &str) -> String {
+    let all = Sha256::digest(id.as_bytes());
+    all.iter().take(20).map(|b| format!("{b:02x}")).collect()
+}
 #[derive(Default)]
 struct Memory {
     map: HashMap<String, (Arc<Vec<u8>>, u64)>,
@@ -93,12 +98,7 @@ impl Covers {
         }
     }
     fn key(service: usize, address: &str) -> String {
-        let id = format!("{service} {}", public_cover(service, address));
-        Sha256::digest(id.as_bytes())
-            .iter()
-            .take(20)
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        name(&format!("{service} {}", public_cover(service, address)))
     }
     pub fn remembered(&self, key: &str) -> Option<Arc<Vec<u8>>> {
         self.memory.lock().unwrap().get(key)
@@ -211,6 +211,7 @@ impl Lists {
                     | "starredMore"
                     | "browse"
             )
+            || service == 5 && matches!(op, "find" | "findPage")
     }
     /// Calls that leave every list as it was.
     pub fn harmless(op: &str) -> bool {
@@ -258,6 +259,91 @@ impl Lists {
     }
     pub fn forget(&self, service: usize) {
         self.0.lock().unwrap().retain(|(s, _), _| *s != service)
+    }
+}
+
+const MINUTE: u64 = 60;
+pub const HOUR: u64 = 60 * MINUTE;
+pub const SHORT: u64 = 10 * MINUTE;
+const STORE: u64 = 60 * 1024 * 1024;
+const STORE_AGE: u64 = 14 * 24 * HOUR;
+/// Answers of YouTube Music and SoundCloud that are still good after a restart.
+pub struct Store {
+    dir: PathBuf,
+    /// Goes up when a service's answers are thrown away: what was asked before that is not kept.
+    era: std::sync::atomic::AtomicU64,
+}
+/// The one for this program's folder.
+pub fn store() -> &'static Store {
+    static ALL: std::sync::OnceLock<Store> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| Store::new(super::cache_place("answers")))
+}
+impl Store {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            era: Default::default(),
+        }
+    }
+    fn path(&self, service: usize, key: &str) -> PathBuf {
+        self.dir.join(format!("{service}-{}.json", name(key)))
+    }
+    /// The files of it: how old, how big, whose.
+    fn files(&self) -> Vec<(u64, u64, PathBuf)> {
+        let all = std::fs::read_dir(&self.dir).into_iter().flatten().flatten();
+        all.filter_map(|f| {
+            let (m, path) = (f.metadata().ok()?, f.path());
+            let ours = path.extension()? == "json" && path.file_stem()?.len() == 42;
+            ours.then(|| (Self::age(&m), m.len(), path))
+        })
+        .collect()
+    }
+    fn age(m: &std::fs::Metadata) -> u64 {
+        // (from "later" than now: the clock was set back)
+        let at = m.modified().ok().and_then(|at| at.elapsed().ok());
+        at.map_or(0, |d| d.as_secs())
+    }
+    pub fn era(&self) -> u64 {
+        self.era.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub fn get(&self, service: usize, key: &str, good: u64) -> Option<Value> {
+        let path = self.path(service, key);
+        if Self::age(&path.metadata().ok()?) >= good {
+            return None;
+        }
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+    /// `era` is the one from before it was asked.
+    pub fn put(&self, service: usize, key: &str, v: &Value, era: u64) {
+        if let (true, Ok(text)) = (self.era() == era, serde_json::to_vec(v)) {
+            let _ = soranix_core::storage::write_private_file(&self.path(service, key), &text);
+        }
+    }
+    pub fn forget(&self, service: usize) {
+        self.era.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let whose = format!("{service}-");
+        for (_, _, path) in self.files() {
+            let name = path.file_name().and_then(|n| n.to_str());
+            if name.is_some_and(|n| n.starts_with(&whose)) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    /// One answer isn't right any more.
+    pub fn forget_one(&self, service: usize, key: &str) {
+        let _ = std::fs::remove_file(self.path(service, key));
+    }
+    /// The old ones go, and more of them while there are too many.
+    pub fn tidy(&self) {
+        let mut files = self.files();
+        files.sort();
+        let mut total = 0;
+        for (age, len, path) in files {
+            total += len;
+            if age > STORE_AGE || total > STORE {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 }
 
@@ -324,6 +410,23 @@ mod tests {
         let next = Covers::new(dir.path().join("covers"));
         let hit = rt.block_on(next.get(7, "https://i.example/a.jpg", async { None }));
         assert_eq!(*hit.unwrap(), vec![1, 2, 3]);
+    }
+    #[test]
+    fn answers_outlive_the_program_but_not_the_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::new(dir.path().join("answers"));
+        let v = json!({"a": 1});
+        s.put(7, "home", &v, s.era());
+        s.put(5, "home", &v, s.era());
+        let s = Store::new(dir.path().join("answers"));
+        assert_eq!(s.get(7, "home", HOUR), Some(v.clone()));
+        assert_eq!((s.get(7, "home", 0), s.get(7, "x", HOUR)), (None, None));
+        let asked = s.era();
+        s.forget(7);
+        s.put(7, "home", &v, asked);
+        assert_eq!(s.get(7, "home", HOUR), None);
+        s.tidy();
+        assert_eq!(s.get(5, "home", HOUR), Some(v));
     }
     #[test]
     fn memory_drops_the_oldest_pictures() {

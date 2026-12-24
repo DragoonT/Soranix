@@ -1,9 +1,8 @@
 //! What others are told about the song that plays, when the user wants it: Discord shows it on
-//! the profile, Last.fm keeps it. And the question whether there is a newer Soranix.
-use super::{about::Asked, *};
+//! the profile, Last.fm keeps it.
+use super::*;
 use std::time::Instant;
 
-pub(super) const RELEASES: &str = "https://github.com/Alanquintana0/SonarixRust/releases";
 /// Last.fm takes this many songs at a time, and this many wait at most.
 const BATCH: usize = 50;
 const WAITING: usize = 500;
@@ -534,136 +533,6 @@ impl App {
         );
     }
 }
-
-type Version = [u64; 3];
-fn version(text: &str) -> Option<Version> {
-    let mut parts = text.trim_start_matches('v').split('.').map(str::parse);
-    let v = [
-        parts.next()?.ok()?,
-        parts.next()?.ok()?,
-        parts.next()?.ok()?,
-    ];
-    parts.next().is_none().then_some(v)
-}
-/// The newest version among the releases, and its page. The names of the files say which version
-/// it is; a release can be called anything.
-fn newest(releases: &Value) -> Option<(Version, String)> {
-    let one = |r: &Value| {
-        if r["draft"] == true || r["prerelease"] == true {
-            return None;
-        }
-        let files = r["assets"].as_array().into_iter().flatten();
-        let in_files = files
-            .filter_map(|f| f["name"].as_str())
-            .flat_map(|n| n.split(['-', '_']))
-            .filter_map(version)
-            .max();
-        let v = in_files.or_else(|| version(r["tag_name"].as_str()?))?;
-        let page = r["html_url"].as_str()?;
-        page.starts_with("https://github.com/")
-            .then(|| (v, page.to_owned()))
-    };
-    releases
-        .as_array()?
-        .iter()
-        .filter_map(one)
-        .max_by_key(|(v, _)| *v)
-}
-/// The first lines of what a release says about itself, without the Markdown.
-fn notes(releases: &Value, page: &str) -> String {
-    let mut all = releases.as_array().into_iter().flatten();
-    let release = all.find(|r| r["html_url"] == page);
-    let text = release.and_then(|r| r["body"].as_str()).unwrap_or_default();
-    let plain = text.replace("**", "").replace("__", "").replace('`', "");
-    plain
-        .lines()
-        .map(|l| l.trim().trim_start_matches('#').trim())
-        .filter(|l| !l.is_empty() && !l.starts_with(['|', '<', '!', '>']))
-        .take(10)
-        .map(|l| match l.char_indices().nth(160) {
-            Some((end, _)) => format!("{}…", &l[..end]),
-            None => l.to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-impl App {
-    pub(super) fn updates(self: &Rc<Self>, asked: Asked) {
-        let by_hand = asked == Asked::ByHand;
-        if by_hand {
-            self.flash("CHECKING FOR UPDATES...", 1500)
-        }
-        let client = self.services.client.clone();
-        let a = self.clone();
-        self.services.task(
-            async move {
-                client
-                    .get("https://api.github.com/repos/Alanquintana0/SonarixRust/releases?per_page=20")
-                    .header("User-Agent", "Soranix")
-                    .header("Accept", "application/vnd.github+json")
-                    .timeout(Duration::from_secs(10))
-                    .send()
-                    .await
-                    .and_then(|r| r.error_for_status())
-                    .ok()?
-                    .json::<Value>()
-                    .await
-                    .ok()
-            },
-            move |list| {
-                const HAVE: &str = env!("CARGO_PKG_VERSION");
-                let open = |text: &str, page: &str| {
-                    if a.confirm(text) {
-                        catalog::open(page);
-                    }
-                };
-                let Some((new, page)) = list.as_ref().and_then(newest) else {
-                    if !by_hand {
-                        return;
-                    }
-                    return open(
-                        "GitHub could not be asked for the newest version.\n\n\
-                         Open the page with the releases?",
-                        RELEASES,
-                    );
-                };
-                if version(HAVE).is_some_and(|have| new > have) {
-                    let [x, y, z] = new;
-                    let name = format!("{x}.{y}.{z}");
-                    let now = now_ms() as u64 / 1000;
-                    // ("No" quiets the check during the day; at every start it's asked again)
-                    let later = a.cfg.borrow().update_later.clone();
-                    let quiet = later.is_some_and(|(v, at)| v == name && now < at + 86_400);
-                    let seen = a.windows[0].is_visible();
-                    if !by_hand && (!seen || asked == Asked::ByClock && quiet) {
-                        return;
-                    }
-                    let mut news = list.as_ref().map_or(String::new(), |l| notes(l, &page));
-                    if !news.is_empty() {
-                        news.push_str("\n\n")
-                    }
-                    let text = format!(
-                        "Soranix {name} is available. You have {HAVE}.\n\n{news}\
-                         Open its page to download it?"
-                    );
-                    if a.confirm(&text) {
-                        catalog::open(&page);
-                    } else {
-                        a.cfg.borrow_mut().update_later = Some((name, now))
-                    }
-                    return;
-                }
-                if !by_hand {
-                    return;
-                }
-                a.info(
-                    "No updates",
-                    &format!("You have the newest version of Soranix ({HAVE})."),
-                )
-            },
-        );
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -717,23 +586,5 @@ mod tests {
         );
         assert_eq!(pause_after(&json!("net")).as_secs(), 120);
         assert_eq!(pause_after(&json!(9)).as_secs(), 900);
-    }
-    #[test]
-    fn newest_release() {
-        let file = |name: &str| json!([{ "name": name }]);
-        let page = |n: u8| format!("https://github.com/a/b/releases/tag/{n}");
-        let list = json!([
-            {"tag_name": "v1.0.400", "html_url": page(1), "assets": file("Soranix-1.0.349-windows.zip")},
-            {"tag_name": "best", "html_url": page(2), "assets": file("Soranix-Native_1.0.351_x86_64.AppImage")},
-            {"tag_name": "v9.0.0", "html_url": page(3), "assets": [], "prerelease": true},
-            {"tag_name": "v1.0.350", "html_url": page(4), "assets": []},
-        ]);
-        assert_eq!(newest(&list), Some(([1, 0, 351], page(2))));
-        assert_eq!(newest(&json!({"message": "rate limit"})), None);
-        assert_eq!(version("x86"), None);
-        let text = "## News\n\n- **One** `thing`\n| a | b |\n<img src=x>\n";
-        let list = json!([{"html_url": page(1)}, {"html_url": page(2), "body": text}]);
-        assert_eq!(notes(&list, &page(2)), "News\n- One thing");
-        assert_eq!(notes(&list, &page(1)), "");
     }
 }

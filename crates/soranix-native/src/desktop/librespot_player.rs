@@ -29,6 +29,12 @@ pub(super) struct LibrespotClock {
     pub updated_at: Instant,
 }
 
+/// The folder of the songs that were played.
+const SONGS: &str = "songs";
+pub fn clear_songs(cache_dir: &Path) {
+    let _ = std::fs::remove_dir_all(cache_dir.join(SONGS));
+}
+
 impl Default for LibrespotClock {
     fn default() -> Self {
         Self {
@@ -173,6 +179,30 @@ impl LibrespotEngine {
         *self.ui_cb.lock().unwrap() = Some(Box::new(cb));
     }
 
+    /// The lasting sign-in that belongs to this access: what Spotify's apps hand to a player.
+    /// Without `fresh` the one from last time will do.
+    #[cfg(windows)]
+    pub async fn lasting(
+        access: &str,
+        dir: &Path,
+        fresh: bool,
+    ) -> std::result::Result<Credentials, String> {
+        let cache = Cache::new(Some(dir), None::<&Path>, None::<&Path>, None)
+            .map_err(|e| e.to_string())?;
+        if let Some(known) = cache.credentials().filter(|_| !fresh) {
+            return Ok(known);
+        }
+        let session = Session::new(SessionConfig::default(), Some(cache.clone()));
+        let login = session.connect(Credentials::with_access_token(access), true);
+        let done = tokio::time::timeout(Duration::from_secs(20), login).await;
+        session.shutdown();
+        match done {
+            Ok(Ok(())) => cache.credentials().ok_or("Spotify gave no lasting sign-in".into()),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("Spotify didn't answer".into()),
+        }
+    }
+
     pub async fn ensure_connected(
         &self,
         access_token: &str,
@@ -181,10 +211,19 @@ impl LibrespotEngine {
         let _guard = self.connect_lock.lock().await;
         if let Some(existing) = self.session.lock().unwrap().clone() {
             if !existing.is_invalid() && self.player.lock().unwrap().is_some() {
-                return Ok(existing.get_user_attribute("type").as_deref() == Some("premium"));
+                return Ok(existing
+                    .get_user_attribute("type")
+                    .is_none_or(|kind| kind == "premium"));
             }
         }
-        let cache = Cache::new(Some(cache_dir), None::<&Path>, None::<&Path>, None).ok();
+        // (songs stay locked the way Spotify sends them; the oldest go first)
+        let cache = Cache::new(
+            Some(cache_dir),
+            None::<&Path>,
+            Some(&cache_dir.join(SONGS)),
+            Some(1024 * 1024 * 1024),
+        )
+        .ok();
         let mut connected_session: Option<Session> = None;
 
         if !access_token.is_empty() {
@@ -220,8 +259,17 @@ impl LibrespotEngine {
         let Some(session) = connected_session else {
             return Err("No Spotify credentials available for librespot".into());
         };
-        let is_premium = session.get_user_attribute("type").as_deref() == Some("premium");
-        if !is_premium {
+        // Spotify tells the kind of account a moment after the login: asking too early made every
+        // account look like a free one.
+        let mut kind = None;
+        for _ in 0..50 {
+            kind = session.get_user_attribute("type");
+            if kind.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if kind.is_some_and(|k| k != "premium") {
             session.shutdown();
             return Ok(false);
         }

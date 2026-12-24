@@ -1,17 +1,9 @@
 // Public catalog and OAuth requests stay separate from the media proxy.
 // Provider links are never sent to GStreamer as audio URLs.
 use super::*;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 pub const YT: usize = 7;
 pub const SP: usize = 8;
-const REDIRECT: &str = "http://127.0.0.1:8888/";
-const LIBRESPOT_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
-const LIBRESPOT_REDIRECT: &str = "http://127.0.0.1:8888/login";
-const SP_SCOPES: &str = "streaming user-library-read user-read-recently-played user-top-read playlist-read-private playlist-read-collaborative user-follow-read user-read-private playlist-modify-private user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-modify-public user-library-modify user-follow-modify";
-const SP_LIBRESPOT_SCOPES: &str = "streaming user-library-read user-read-recently-played user-top-read playlist-read-private playlist-read-collaborative user-follow-read user-read-private playlist-modify-private user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-modify-public user-library-modify user-follow-modify";
 #[cfg(target_os = "windows")]
 pub(super) const SP_WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 #[cfg(not(target_os = "windows"))]
@@ -21,15 +13,39 @@ const SP_SECRETS_URL: &str =
     "https://raw.githubusercontent.com/Thereallo1026/spotify-secrets/main/secrets/secretBytes.json";
 type Result<T> = std::result::Result<T, &'static str>;
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Flow {
+    #[default]
+    None,
+    /// The sound output: the next song uses the same.
+    Output,
+    /// The song too: the next one plays already.
+    Song,
+}
 #[derive(Default)]
 pub struct Catalog {
     key: RefCell<String>,
     pub(super) spotify: RefCell<Option<Token>>,
     sp_product: RefCell<Option<String>>,
     sp_connect_device: RefCell<Option<String>>,
+    /// The start (`play_id`) for which the Spotify app is being opened.
+    sp_opening: Cell<Option<u64>>,
+    /// The start for which the song was already sent there a second time.
+    sp_again: Cell<Option<u64>>,
+    /// The Spotify app songs were sent to last: id and name.
+    sp_app: RefCell<Option<(String, String)>>,
+    /// Did Spotify let this account stream directly? Nobody knows before the first song.
+    sp_direct: Cell<Option<bool>>,
     sp_ytm_cache: RefCell<std::collections::HashMap<String, String>>,
+    /// The sign-in whose playlists are being fetched.
+    sp_loading: Cell<Option<u64>>,
     sp_login_cancel: RefCell<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    sp_oauth_cancel: RefCell<Option<Arc<spotify_auth::CancelSignal>>>,
     librespot: RefCell<Option<Arc<librespot_player::LibrespotEngine>>>,
+    #[cfg(windows)]
+    pub(super) soloist: RefCell<Option<Rc<soloist::Soloist>>>,
+    /// What the next `stop` leaves running, for a song that comes right after.
+    pub(super) sp_flow: Cell<Flow>,
     pub(super) login: Cell<u64>,
 }
 impl Catalog {
@@ -48,6 +64,14 @@ impl Catalog {
     pub(super) fn clear_connect_device(&self) {
         self.sp_connect_device.take();
     }
+    /// Is this start still waiting for the Spotify app?
+    pub(super) fn opening(&self, play_id: u64) -> bool {
+        self.sp_opening.get() == Some(play_id)
+    }
+    /// True once for each start.
+    pub(super) fn send_again(&self, play_id: u64) -> bool {
+        self.sp_again.replace(Some(play_id)) != Some(play_id)
+    }
     pub(super) fn has_connect_device(&self) -> bool {
         self.sp_connect_device.borrow().is_some()
     }
@@ -65,11 +89,24 @@ pub(super) enum SpotifyAuth {
 }
 #[derive(Clone)]
 pub(super) struct Token {
-    access: String,
-    auth: SpotifyAuth,
-    until: std::time::Instant,
+    pub(super) access: String,
+    pub(super) auth: SpotifyAuth,
+    pub(super) until: std::time::Instant,
 }
 impl Token {
+    pub(super) fn new_oauth(
+        access: String,
+        client_id: String,
+        refresh: String,
+        expires_in: u64,
+    ) -> Self {
+        Self {
+            access,
+            auth: SpotifyAuth::OAuth { client_id, refresh },
+            until: std::time::Instant::now()
+                + Duration::from_secs(expires_in.min(86400).saturating_sub(60)),
+        }
+    }
     /// Signed in the way the web player is, without a Client ID.
     pub(super) fn is_web(&self) -> bool {
         matches!(self.auth, SpotifyAuth::WebSession { .. })
@@ -367,33 +404,42 @@ fn load_spotify_session() -> Option<SavedSpotifySession> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct SavedSpotifyPremiumSession {
-    client_id: String,
-    refresh_token: String,
+pub(super) struct SavedSpotifyPremiumSession {
+    pub(super) client_id: String,
+    pub(super) refresh_token: String,
     #[serde(default)]
-    account_name: Option<String>,
+    pub(super) account_name: Option<String>,
+    #[serde(default)]
+    pub(super) account_id: Option<String>,
 }
 
 fn spotify_premium_session_path() -> PathBuf {
     root().join("spotify_premium_session.json")
 }
 
-fn librespot_cache_dir() -> PathBuf {
+pub(super) fn librespot_cache_dir() -> PathBuf {
     root().join("librespot-cache")
 }
 
-fn save_spotify_premium_session(tok: &Token, account_name: Option<&str>) {
+fn save_spotify_premium_session(
+    tok: &Token,
+    account_name: Option<&str>,
+    account_id: Option<&str>,
+) {
     let SpotifyAuth::OAuth { client_id, refresh } = &tok.auth else {
         return;
     };
     if refresh.is_empty() {
         return;
     }
-    let existing_name = load_spotify_premium_session().and_then(|s| s.account_name);
+    let existing = load_spotify_premium_session();
+    let existing_name = existing.as_ref().and_then(|s| s.account_name.clone());
+    let existing_id = existing.and_then(|s| s.account_id);
     let saved = SavedSpotifyPremiumSession {
         client_id: client_id.clone(),
         refresh_token: refresh.clone(),
         account_name: account_name.map(String::from).or(existing_name),
+        account_id: account_id.map(String::from).or(existing_id),
     };
     vault::save(&spotify_premium_session_path(), &saved);
 }
@@ -717,6 +763,20 @@ fn spotify_cover(images: &Value) -> String {
         .to_owned()
 }
 
+/// An artist of whom only the id and the name are known.
+pub(super) fn sp_artist(id: &str, name: &str) -> Option<Track> {
+    decode_sp_artist(&json!({"id": id, "name": name}))
+}
+/// Several artists, each with its id.
+fn singers(all: &Value) -> Vec<(String, String)> {
+    let one = |a: &Value| {
+        let (id, name) = (a["id"].as_str()?, a["name"].as_str()?);
+        (valid_id(SP, id) && !name.is_empty()).then(|| (id.to_owned(), name.to_owned()))
+    };
+    let all: Vec<_> = all.as_array().into_iter().flatten().map(one).collect();
+    // (when one is missing here, the names have to do)
+    all.into_iter().collect::<Option<Vec<_>>>().filter(|a| a.len() > 1).unwrap_or_default()
+}
 pub(super) fn decode_sp_track(
     item: &Value,
     fallback_album: &str,
@@ -730,6 +790,7 @@ pub(super) fn decode_sp_track(
         .filter_map(|a| a["name"].as_str())
         .collect::<Vec<_>>()
         .join(", ");
+    t.artists = singers(&item["artists"]);
     t.dur = item["duration_ms"].as_u64().unwrap_or_default();
     t.album = item["album"]["name"]
         .as_str()
@@ -901,39 +962,62 @@ pub(super) fn decode(svc: usize, data: &Value) -> Vec<Track> {
 
 /// Keep a renewed sign-in for the next start. Spotify replaces the refresh token now and then,
 /// and the old one stops working.
-fn keep_token(t: &Token) {
+impl Token {
+    /// The developer ID that Spotify counts the requests for.
+    pub(super) fn app_id(&self) -> &str {
+        match &self.auth {
+            SpotifyAuth::OAuth { client_id, .. } => client_id,
+            SpotifyAuth::WebSession { .. } => "web",
+        }
+    }
+}
+pub(super) fn keep_token(t: &Token) {
     match t.auth {
         SpotifyAuth::WebSession { .. } => save_spotify_session(t, None),
-        SpotifyAuth::OAuth { .. } => save_spotify_premium_session(t, None),
+        SpotifyAuth::OAuth { .. } => save_spotify_premium_session(t, None, None),
     }
 }
 
-async fn ensure_active_token(tok: &Token) -> Result<(Token, Option<Token>)> {
+pub(super) async fn ensure_active_token(tok: &Token) -> Result<(Token, Option<Token>)> {
+    ensure_active_token_with(
+        tok,
+        spotify_auth::RefreshGate::global(),
+        &spotify_auth::SpotifyEndpoints::production(),
+        &keep_token,
+    )
+    .await
+}
+
+pub(super) async fn ensure_active_token_with(
+    tok: &Token,
+    gate: &spotify_auth::RefreshGate,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<(Token, Option<Token>)> {
     if std::time::Instant::now() < tok.until {
         return Ok((tok.clone(), None));
     }
-    let next = renew_token(tok).await?;
+    let next = renew_token_with(tok, gate, endpoints, persist).await?;
     Ok((next.clone(), Some(next)))
 }
 
-async fn renew_token(tok: &Token) -> Result<Token> {
-    let next = match &tok.auth {
+pub(super) async fn renew_token_with(
+    tok: &Token,
+    gate: &spotify_auth::RefreshGate,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<Token> {
+    match &tok.auth {
         SpotifyAuth::OAuth { client_id, refresh } => {
-            token(
-                client_id.clone(),
-                &[
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", refresh),
-                    ("client_id", client_id),
-                ],
-                refresh,
-            )
-            .await?
+            gate.refresh_oauth(client_id, refresh, &endpoints.token, persist)
+                .await
         }
-        SpotifyAuth::WebSession { sp_dc, .. } => spotify_web_token(sp_dc).await?,
-    };
-    keep_token(&next);
-    Ok(next)
+        SpotifyAuth::WebSession { sp_dc, .. } => {
+            let next = spotify_web_token(sp_dc).await?;
+            persist(&next);
+            Ok(next)
+        }
+    }
 }
 
 fn apply_sp_headers(mut req: reqwest::RequestBuilder, tok: &Token) -> reqwest::RequestBuilder {
@@ -949,28 +1033,135 @@ fn apply_sp_headers(mut req: reqwest::RequestBuilder, tok: &Token) -> reqwest::R
     req
 }
 
+const LIKED: &str = "https://api.spotify.com/v1/me/tracks?limit=50";
+/// Asks Spotify, unless the answer is known already or Spotify wants us to wait.
 pub(super) async fn spotify_get(
     tok: &Token,
     url: &str,
     query: &[(&str, &str)],
 ) -> Result<(Value, Option<Token>)> {
-    let (active, mut refreshed) = ensure_active_token(tok).await?;
+    spotify_get_with(
+        tok,
+        url,
+        query,
+        limit::answers(),
+        spotify_auth::RefreshGate::global(),
+        spotify_auth::InFlightGets::global(),
+        &spotify_auth::SpotifyEndpoints::production(),
+        &keep_token,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn spotify_get_with(
+    tok: &Token,
+    url: &str,
+    query: &[(&str, &str)],
+    kept: &limit::Answers,
+    gate: &spotify_auth::RefreshGate,
+    in_flight: &spotify_auth::InFlightGets,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<(Value, Option<Token>)> {
+    let (key, kind) = (limit::key(url, query), limit::kind(url));
+    if let Some(v) = key.as_deref().and_then(|k| kept.fresh(k)) {
+        return Ok((v, None));
+    }
+    let fetch = async {
+        if let Some(v) = key.as_deref().and_then(|k| kept.fresh(k)) {
+            return Ok((v, None));
+        }
+        let saved = || {
+            kept.saved(key.as_deref(), &kind)
+                .map(|v| (v, None))
+                .ok_or(limit::LIMITED)
+        };
+        if let Some(v) = key.as_deref().and_then(|k| kept.instead(tok.app_id(), &kind, k)) {
+            return Ok((v, None));
+        }
+        if !kept.sit_out(tok.app_id(), &kind).await {
+            return saved();
+        }
+        let mut res =
+            spotify_get_now_with(tok, url, query, kept, gate, endpoints, persist).await;
+        // (only a moment, then it is asked once more)
+        let left = kept.left_for(tok.app_id(), &kind);
+        if matches!(res, Err(limit::LIMITED)) && left > 0 && kept.sit_out(tok.app_id(), &kind).await
+        {
+            res = spotify_get_now_with(tok, url, query, kept, gate, endpoints, persist).await
+        }
+        match res {
+            Ok((v, fresh)) => {
+                if url.ends_with("/v1/me") {
+                    if let Some(id) = v["id"].as_str() {
+                        kept.owner(id)
+                    }
+                }
+                if let Some(k) = &key {
+                    kept.put(k, &v)
+                }
+                Ok((v, fresh))
+            }
+            Err(limit::LIMITED) => {
+                if kept.left_for(tok.app_id(), &kind) == 0 {
+                    kept.wait(tok.app_id(), None)
+                }
+                saved()
+            }
+            Err(e) => Err(e),
+        }
+    };
+    match key.as_deref() {
+        Some(k) => in_flight.run(tok.app_id(), k, fetch).await,
+        None => fetch.await,
+    }
+}
+
+async fn spotify_get_now_with(
+    tok: &Token,
+    url: &str,
+    query: &[(&str, &str)],
+    kept: &limit::Answers,
+    gate: &spotify_auth::RefreshGate,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<(Value, Option<Token>)> {
+    let (active, mut refreshed) =
+        ensure_active_token_with(tok, gate, endpoints, persist).await?;
     if matches!(active.auth, SpotifyAuth::WebSession { .. }) {
         if let Some(pf_res) = spotify_pathfinder_get(&active, url, query).await {
             let (val, r2) = pf_res?;
             let final_ref = r2.or(refreshed);
             if let Some(t) = &final_ref {
-                keep_token(t);
+                persist(t);
             }
             return Ok((val, final_ref));
         }
     }
     let c = client()?;
-    let ask = |t: &Token| request(apply_sp_headers(c.get(url).query(query), t));
+    let ask = |t: &Token| {
+        let r = apply_sp_headers(c.get(url).query(query), t);
+        let id = t.app_id().to_owned();
+        let kind = limit::kind(url);
+        async move {
+            let _turn = kept.turn(&id, &kind).await;
+            // (one that left before this one may have been told to wait)
+            if kept.left_for(&id, &kind) > 0 {
+                return Err(limit::LIMITED);
+            }
+            let mut no = None;
+            let res = request_timed(r, &mut no).await;
+            if let Some(Refusal { after, quota }) = no {
+                kept.refused(&id, &kind, after, quota)
+            }
+            res
+        }
+    };
     let val = match ask(&active).await {
         // Refused before its time (signed out elsewhere, or the clock was changed).
         Err(EXPIRED) if refreshed.is_none() => {
-            let next = renew_token(&active).await?;
+            let next = renew_token_with(&active, gate, endpoints, persist).await?;
             let val = ask(&next).await?;
             refreshed = Some(next);
             val
@@ -1372,7 +1563,7 @@ pub(super) async fn pathfinder_query(
             return Err("Spotify session expired — please sign in again.");
         }
         if code == 429 {
-            return Err("Rate limit reached. Please try again later.");
+            return Err(limit::LIMITED);
         }
         let persisted_not_found = body["errors"].as_array().is_some_and(|errs| {
             errs.iter().any(|e| {
@@ -1395,7 +1586,7 @@ pub(super) async fn pathfinder_query(
         if data.is_null() {
             if let Some(err_msg) = body.pointer("/errors/0/message").and_then(Value::as_str) {
                 if err_msg.to_ascii_lowercase().contains("rate limit") {
-                    return Err("Rate limit reached. Please try again later.");
+                    return Err(limit::LIMITED);
                 }
             }
             return Err("Spotify returned an empty response.");
@@ -1958,7 +2149,7 @@ async fn spotify_pathfinder_get(
                             .flatten()
                             .filter_map(|x| {
                                 let t = pf_map_track(x.pointer("/itemV2/data")?, None)?;
-                                Some(json!({ "track": t }))
+                                Some(json!({ "track": t, "uid": x["uid"] }))
                             })
                             .collect();
                         let total = content["totalCount"]
@@ -2216,34 +2407,51 @@ pub(super) fn client() -> Result<reqwest::Client> {
 }
 /// The service no longer takes this sign-in.
 const EXPIRED: &str = "Your sign-in has expired. Please sign in again.";
+fn retry_after(resp: &reqwest::Response) -> Option<u64> {
+    let v = resp.headers().get("retry-after")?;
+    v.to_str().ok()?.trim().parse().ok()
+}
+/// The service wants to be left alone, maybe for so many seconds, or because its quota is used up.
+pub(super) struct Refusal {
+    pub after: Option<u64>,
+    pub quota: bool,
+}
+impl Refusal {
+    pub async fn read(resp: reqwest::Response) -> Self {
+        let after = retry_after(&resp);
+        let why = read_bounded(resp, 64 * 1024).await.unwrap_or_default();
+        let quota = String::from_utf8_lossy(&why).contains("QUOTA_EXCEEDED");
+        Self { after, quota }
+    }
+}
+/// For everything but Spotify, whose waits are kept in limit.rs: a wait of a few seconds is
+/// sat out here.
 pub(super) async fn request(r: reqwest::RequestBuilder) -> Result<Value> {
-    let retry_req = r.try_clone();
+    let again = r.try_clone();
+    let mut wait = None;
+    let res = request_timed(r, &mut wait).await;
+    match (again, wait) {
+        (Some(again), Some(Refusal { after: Some(n), .. })) if (1..=5).contains(&n) => {
+            tokio::time::sleep(Duration::from_secs(n)).await;
+            request_timed(again, &mut None).await
+        }
+        _ => res,
+    }
+}
+/// `no` is what the service said when it was asked too often.
+async fn request_timed(r: reqwest::RequestBuilder, no: &mut Option<Refusal>) -> Result<Value> {
     let mut resp = r
         .send()
         .await
         .map_err(|_| "Unable to contact the music service")?;
-    if resp.status().as_u16() == 429 {
-        let retry_after = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(0);
-        if (1..=5).contains(&retry_after) {
-            if let Some(cloned) = retry_req {
-                tokio::time::sleep(Duration::from_secs(retry_after)).await;
-                resp = cloned
-                    .send()
-                    .await
-                    .map_err(|_| "Unable to contact the music service")?;
-            }
-        }
-    }
     match resp.status().as_u16() {
         200 => {}
         401 => return Err(EXPIRED),
         400 | 403 => return Err("Access denied. Check your developer app, sign-in and API quota."),
-        429 => return Err("Rate limit reached. Please try again later."),
+        429 => {
+            *no = Some(Refusal::read(resp).await);
+            return Err(limit::LIMITED);
+        }
         _ => return Err("The music service could not complete the request"),
     }
     let mut data = Vec::new();
@@ -2255,114 +2463,24 @@ pub(super) async fn request(r: reqwest::RequestBuilder) -> Result<Value> {
     }
     serde_json::from_slice(&data).map_err(|_| "Unexpected response from the service")
 }
-async fn token(client_id: String, form: &[(&str, &str)], previous: &str) -> Result<Token> {
-    let v = request(
-        client()?
-            .post("https://accounts.spotify.com/api/token")
-            .form(form),
-    )
-    .await?;
-    Ok(Token {
-        access: v["access_token"].as_str().ok_or("Sign-in failed")?.into(),
-        auth: SpotifyAuth::OAuth {
-            client_id,
-            refresh: v["refresh_token"].as_str().unwrap_or(previous).into(),
-        },
-        until: std::time::Instant::now()
-            + Duration::from_secs(
-                v["expires_in"]
-                    .as_u64()
-                    .unwrap_or(3600)
-                    .min(86400)
-                    .saturating_sub(60),
-            ),
-    })
-}
+#[cfg(test)]
 fn callback(line: &str, state: &str, expected_path: &str) -> Option<Result<String>> {
-    let path = line.strip_prefix("GET ")?.split_whitespace().next()?;
-    let prefix = format!("{expected_path}?");
-    if !path.starts_with(&prefix) {
-        return None;
-    }
-    let u = Url::parse(&format!("http://127.0.0.1:8888{path}")).ok()?;
-    if !u.query_pairs().any(|(k, v)| k == "state" && v == state) {
-        return None;
-    }
-    if let Some((_, err)) = u.query_pairs().find(|(k, _)| k == "error") {
-        return Some(Err(if err == "access_denied" {
-            "Spotify sign-in was cancelled."
-        } else {
-            "Spotify sign-in failed."
-        }));
-    }
-    Some(
-        u.query_pairs()
-            .find(|(k, v)| k == "code" && !v.is_empty())
-            .map(|(_, v)| v.into_owned())
-            .ok_or("Spotify sign-in cancelled"),
-    )
-}
-async fn authorize(
-    listener: std::net::TcpListener,
-    client_id: String,
-    redirect_uri: &'static str,
-    verifier: String,
-    state: String,
-) -> Result<Token> {
-    let expected_path = Url::parse(redirect_uri)
-        .ok()
-        .map(|u| u.path().to_owned())
-        .unwrap_or_else(|| "/".into());
-    let server = tokio::net::TcpListener::from_std(listener)
-        .map_err(|_| "Unable to start Spotify sign-in")?;
-    loop {
-        let (mut socket, _) = server
-            .accept()
-            .await
-            .map_err(|_| "Unable to receive Spotify reply")?;
-        let mut buf = [0; 8192];
-        let mut n = 0;
-        let read = async {
-            while n < buf.len() {
-                let count = socket.read(&mut buf[n..]).await.ok()?;
-                if count == 0 {
-                    return None;
-                }
-                n += count;
-                if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            let text = std::str::from_utf8(&buf[..n]).ok()?;
-            if !text
-                .lines()
-                .any(|l| l.eq_ignore_ascii_case("Host: 127.0.0.1:8888"))
-            {
-                return None;
-            }
-            callback(text.lines().next()?, &state, &expected_path)
-        };
-        let Ok(Some(code)) = tokio::time::timeout(Duration::from_secs(2), read).await else {
-            continue;
-        };
-        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nSigned in to Spotify! You can close this tab and return to Soranix.").await;
-        drop(socket);
-        drop(server);
-        return token(
-            client_id.clone(),
-            &[
-                ("client_id", &client_id),
-                ("grant_type", "authorization_code"),
-                ("code", &code?),
-                ("redirect_uri", redirect_uri),
-                ("code_verifier", &verifier),
-            ],
-            "",
-        )
-        .await;
+    match spotify_auth::parse_callback(line, state, expected_path, 8888) {
+        spotify_auth::CallbackAction::Code(code) => Some(Ok(code)),
+        spotify_auth::CallbackAction::OAuthError(err) => Some(Err(err.message())),
+        spotify_auth::CallbackAction::NotFound | spotify_auth::CallbackAction::BadState => None,
     }
 }
 pub fn open(url: &str) -> bool {
+    // GIO can pick a browser that isn't the default any more: Windows 11 keeps the choice in
+    // a newer place than the one it reads.
+    #[cfg(windows)]
+    return win::open_link(url);
+    #[cfg(not(windows))]
+    open_with_gio(url)
+}
+#[cfg(not(windows))]
+fn open_with_gio(url: &str) -> bool {
     if gtk::gio::AppInfo::launch_default_for_uri(url, None::<&gtk::gio::AppLaunchContext>).is_ok() {
         return true;
     }
@@ -2375,7 +2493,151 @@ pub fn open(url: &str) -> bool {
         false
     }
 }
-fn normalize_match_text(s: &str) -> String {
+/// The Spotify app a song goes to: the one on this computer, or another desktop app. With
+/// `any` also what plays right now, such as a phone.
+fn pick_app(devices: &Value, computer: &str, any: bool) -> Option<(String, String)> {
+    let all = devices["devices"].as_array()?;
+    let usable = |d: &&Value| d["id"].is_string() && d["is_restricted"].as_bool() != Some(true);
+    let desk = |d: &&Value| d["type"].as_str() == Some("Computer");
+    let here = |d: &&Value| {
+        !computer.is_empty()
+            && d["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(computer))
+    };
+    let on = |d: &&Value| d["is_active"].as_bool() == Some(true);
+    let list = || all.iter().filter(usable);
+    let found = list()
+        .find(|d| desk(d) && here(d))
+        .or_else(|| list().find(|d| desk(d) && on(d)))
+        .or_else(|| list().find(desk))
+        .or_else(|| list().find(on).filter(|_| any))?;
+    Some((
+        found["id"].as_str()?.into(),
+        found["name"].as_str().unwrap_or("Spotify").into(),
+    ))
+}
+/// Starts Spotify's own app in the background. False: it isn't installed, or not known where.
+fn start_spotify_app() -> bool {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(|d| PathBuf::from(d).join(r"Spotify\Spotify.exe"))
+            .filter(|p| p.is_file())
+            .is_some_and(|p| {
+                std::process::Command::new(p)
+                    .arg("--minimized")
+                    .spawn()
+                    .is_ok()
+            })
+    }
+    #[cfg(not(windows))]
+    false
+}
+/// Brings Spotify's own app to the front.
+#[cfg(windows)]
+pub(super) fn show_spotify_app() -> bool {
+    std::env::var_os("APPDATA")
+        .map(|d| PathBuf::from(d).join(r"Spotify\Spotify.exe"))
+        .is_some_and(|p| p.is_file() && std::process::Command::new(p).spawn().is_ok())
+}
+/// Sends a song to the Spotify app. The app used before is tried first: that is one request
+/// to Spotify for a song instead of two. Also gives back a renewed login.
+async fn start_in_spotify_app(
+    mut tok: Token,
+    uri: String,
+    known: Option<(String, String)>,
+) -> (Option<Token>, Result<(String, String)>) {
+    const DEVICES: &str = "https://api.spotify.com/v1/me/player/devices";
+    const PLAY: &str = "https://api.spotify.com/v1/me/player/play";
+    let mut renewed = None;
+    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let mut target = known;
+    let mut asked = false;
+    // Spotify goes on listing an app that was closed, and even takes songs for it: only an
+    // app that runs can play.
+    #[cfg(windows)]
+    let cold = {
+        let runs = tokio::task::spawn_blocking(|| super::tap::runs("spotify.exe")).await;
+        !runs.unwrap_or(true)
+    };
+    #[cfg(not(windows))]
+    let cold = false;
+    if cold {
+        target = None;
+        if !start_spotify_app() {
+            return (
+                renewed,
+                Err("Open the Spotify app on this computer and sign in there, then press play."),
+            );
+        }
+    }
+    loop {
+        let again = target.is_some();
+        if target.is_none() {
+            asked = true;
+            let mut started = cold;
+            // (the app needs some seconds until Spotify lists it)
+            for wait in [if cold { 5 } else { 0 }, 4, 3, 4, 5] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                let (devices, new) = match spotify_get(&tok, DEVICES, &[]).await {
+                    Ok(v) => v,
+                    Err(e) => return (renewed, Err(e)),
+                };
+                if let Some(t) = new {
+                    tok = t.clone();
+                    renewed = Some(t);
+                }
+                target = pick_app(&devices, &computer, false);
+                if target.is_none() && !started {
+                    started = start_spotify_app();
+                    if !started {
+                        target = pick_app(&devices, &computer, true);
+                        break;
+                    }
+                }
+                if target.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some((id, name)) = target.take() else {
+            return (
+                renewed,
+                Err("Open the Spotify app on this computer and sign in there, then press play."),
+            );
+        };
+        let sent = spotify_api_send(
+            &tok,
+            reqwest::Method::PUT,
+            PLAY,
+            &[("device_id", id.as_str())],
+            Some(json!({ "uris": [uri] })),
+        )
+        .await;
+        let code = match sent {
+            Ok((code, _, new)) => {
+                if let Some(t) = new {
+                    tok = t.clone();
+                    renewed = Some(t);
+                }
+                code
+            }
+            Err(e) => return (renewed, Err(e)),
+        };
+        let done = match code {
+            200..=299 => Ok((id, name)),
+            // The app was closed since: look for it once more.
+            404 if again && !asked => continue,
+            401 => Err("Spotify wants you to sign in again."),
+            403 => Err("Spotify didn't allow it. Playing needs Spotify Premium."),
+            429 => Err("Spotify asks to wait. Try again in a few minutes."),
+            _ => Err("The Spotify app didn't take the song. Press play to try again."),
+        };
+        return (renewed, done);
+    }
+}
+pub(super) fn normalize_match_text(s: &str) -> String {
     s.to_lowercase()
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
@@ -2415,7 +2677,7 @@ pub(super) async fn sound_for(target: &Track, known: Option<String>) -> Result<(
     let ids: Vec<String> = ytm_matches(target, &rows)
         .into_iter()
         .map(|t| t.id.clone())
-        .filter(|id| known.as_ref() != Some(id))
+        .filter(|id| known.as_ref() != Some(id) && *id != target.id)
         .take(3)
         .collect();
     if ids.is_empty() && known.is_none() {
@@ -2516,14 +2778,95 @@ pub(super) async fn spotify_api_send(
     query: &[(&str, &str)],
     body: Option<Value>,
 ) -> Result<(u16, Option<Value>, Option<Token>)> {
-    let c = client()?;
-    let (active, refreshed) = ensure_active_token(tok).await?;
-    let mut req = apply_sp_headers(c.request(method, url).query(query), &active);
-    if let Some(b) = body {
-        req = req.json(&b);
+    spotify_api_send_with(
+        tok,
+        method,
+        url,
+        query,
+        body,
+        limit::answers(),
+        spotify_auth::RefreshGate::global(),
+        &spotify_auth::SpotifyEndpoints::production(),
+        &keep_token,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn spotify_api_send_with(
+    tok: &Token,
+    method: reqwest::Method,
+    url: &str,
+    query: &[(&str, &str)],
+    body: Option<Value>,
+    kept: &limit::Answers,
+    gate: &spotify_auth::RefreshGate,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<(u16, Option<Value>, Option<Token>)> {
+    // (its other addresses count for themselves)
+    let counts = !url.contains("spclient");
+    // Play, pause and the like are for now: seconds later they would come as a surprise.
+    let waits = !url.contains("/me/player");
+    let kind = limit::kind(url);
+    let free = match waits {
+        true => kept.sit_out(tok.app_id(), &kind).await,
+        false => kept.left_for(tok.app_id(), &kind) == 0,
+    };
+    if counts && !free {
+        kept.saved(None, &kind);
+        return Ok((429, None, None));
     }
-    let resp = req.send().await.map_err(|_| "Unable to contact Spotify")?;
+    let changes = method != reqwest::Method::GET && !url.contains("/me/player");
+    let c = client()?;
+    let (mut active, mut refreshed) =
+        ensure_active_token_with(tok, gate, endpoints, persist).await?;
+    let mut retried_limit = false;
+    let resp = loop {
+        let mut req = apply_sp_headers(c.request(method.clone(), url).query(query), &active);
+        if let Some(b) = body.as_ref() {
+            req = req.json(b);
+        }
+        // (the buttons of the player don't stand in line)
+        let turn = match counts && waits {
+            true => Some(kept.turn(active.app_id(), &kind).await),
+            false => None,
+        };
+        if turn.is_some() && kept.left_for(active.app_id(), &kind) > 0 {
+            // (one that left before this one was told to wait)
+            drop(turn);
+            if !retried_limit && kept.sit_out(active.app_id(), &kind).await {
+                retried_limit = true;
+                continue;
+            }
+            kept.saved(None, &kind);
+            return Ok((429, None, refreshed));
+        }
+        let resp = req.send().await.map_err(|_| "Unable to contact Spotify")?;
+        drop(turn);
+        let code = resp.status().as_u16();
+        if code == 401 && refreshed.is_none() {
+            let next = renew_token_with(&active, gate, endpoints, persist).await?;
+            active = next.clone();
+            refreshed = Some(next);
+            continue;
+        }
+        if code == 429 && counts {
+            let Refusal { after, quota } = Refusal::read(resp).await;
+            kept.refused(active.app_id(), &kind, after, quota);
+            if waits && !retried_limit && kept.sit_out(active.app_id(), &kind).await {
+                retried_limit = true;
+                continue;
+            }
+            kept.saved(None, &kind);
+            return Ok((429, None, refreshed));
+        }
+        break resp;
+    };
     let code = resp.status().as_u16();
+    if changes && (200..300).contains(&code) {
+        kept.edited()
+    }
     if code == 204 {
         return Ok((code, None, refreshed));
     }
@@ -2543,9 +2886,12 @@ impl App {
         if let Some(flag) = self.catalog.sp_login_cancel.take() {
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if let Some(sig) = self.catalog.sp_oauth_cancel.take() {
+            sig.cancel();
+        }
         self.catalog.login.set(self.catalog.login.get() + 1);
     }
-    pub(super) fn cancel_spotify_login(&self) {
+    pub(super) fn cancel_spotify_login(self: &Rc<Self>) {
         self.cancel_sp_login();
         self.set_sp_login_busy(false);
         self.set_sp_login_error("Spotify sign-in was cancelled.");
@@ -2556,11 +2902,16 @@ impl App {
             self.catalog.key.take();
         } else {
             self.cancel_sp_login();
+            spotify_auth::RefreshGate::global().clear();
             if let Some(engine) = self.catalog.librespot.borrow().clone() {
                 engine.disconnect(&librespot_cache_dir());
             }
+            #[cfg(windows)]
+            self.leave_soloist();
             self.catalog.spotify.take();
             self.catalog.sp_product.take();
+            self.catalog.sp_direct.set(None);
+            self.catalog.sp_app.take();
             self.catalog.clear_connect_device();
             self.lib.sp_account.take();
             self.lib.sp_playlists.borrow_mut().clear();
@@ -2572,8 +2923,16 @@ impl App {
             self.lib.sp_filter.take();
             clear_spotify_session();
             clear_spotify_premium_session();
+            limit::answers().clear();
+            self.name_service();
         }
         self.status("Disconnected from catalog");
+    }
+    /// A renewed access of the same sign-in.
+    #[cfg(windows)]
+    pub(super) fn keep_premium_token(&self, t: Token) {
+        save_spotify_premium_session(&t, None, None);
+        self.catalog.spotify.replace(Some(t));
     }
     pub(super) fn spotify_connected(&self) -> bool {
         self.catalog.spotify.borrow().is_some()
@@ -2651,6 +3010,7 @@ impl App {
             async move {
                 let captured = sp_browser::capture_spotify_login(cancel).await?;
                 let tok = token_from_captured(captured).await?;
+                limit::answers().new_sign_in();
                 let (me, refreshed) =
                     spotify_get(&tok, "https://api.spotify.com/v1/me", &[]).await?;
                 let final_tok = refreshed.unwrap_or(tok);
@@ -2713,14 +3073,23 @@ impl App {
                     }
                     librespot_player::LibrespotUiEvent::Unavailable(pid) => {
                         if app.play_id.get() == pid {
-                            if let Some(t) = app.p.borrow().queue.current().cloned() {
-                                app.status("Track unavailable on Spotify — trying YouTube Music…");
-                                app.play_spotify_via_ytm(t);
+                            // (an account that never got a song won't get the next one either)
+                            if app.catalog.sp_direct.get().is_none() {
+                                app.catalog.sp_direct.set(Some(false));
+                                #[cfg(windows)]
+                                app.offer_soloist();
+                            }
+                            let track = app.p.borrow().queue.current().cloned();
+                            if let Some(t) = track {
+                                app.play_in_spotify_app(t, None);
                             }
                         }
                     }
                     librespot_player::LibrespotUiEvent::Playing(pid)
                     | librespot_player::LibrespotUiEvent::Paused(pid) => {
+                        if matches!(ev, librespot_player::LibrespotUiEvent::Playing(_)) {
+                            app.catalog.sp_direct.set(Some(true))
+                        }
                         if app.play_id.get() == pid {
                             app.update_timer();
                         }
@@ -2733,6 +3102,10 @@ impl App {
         eng
     }
     pub(super) fn stop_librespot(&self) {
+        #[cfg(windows)]
+        if let Some(s) = self.soloist() {
+            s.stop()
+        }
         if let Some(eng) = self.catalog.librespot.borrow().clone() {
             eng.stop();
         }
@@ -2742,6 +3115,10 @@ impl App {
         action: &'static str,
         value: Option<f64>,
     ) -> bool {
+        #[cfg(windows)]
+        if let Some(s) = self.soloist_playing() {
+            return self.soloist_command(&s, action, value);
+        }
         let Some(eng) = self.catalog.librespot.borrow().clone() else {
             return false;
         };
@@ -2797,6 +3174,49 @@ impl App {
             _ => false,
         }
     }
+    #[cfg(windows)]
+    fn soloist_command(
+        self: &Rc<Self>,
+        s: &soloist::Soloist,
+        action: &'static str,
+        value: Option<f64>,
+    ) -> bool {
+        let state = self.p.borrow().a.state;
+        let next = match action {
+            "PlayPause" if state == State::Playing => State::Paused,
+            "PlayPause" | "Play" => State::Playing,
+            "Stop" => {
+                s.stop();
+                return true;
+            }
+            "Seek" => {
+                let len = s.clock.lock().unwrap().duration_ms;
+                s.seek((len as f64 * value.unwrap_or(0.).clamp(0., 1.)).round() as u32);
+                return true;
+            }
+            _ => return false,
+        };
+        if next == State::Paused {
+            s.pause()
+        } else {
+            s.resume()
+        }
+        let _ = self.p.borrow_mut().a.set(next);
+        self.update_timer();
+        true
+    }
+    /// From one Spotify song to another the sound output stays open.
+    #[cfg(windows)]
+    pub(super) fn keep_flowing(&self) {
+        let p = self.p.borrow();
+        let spotify = p.queue.current().is_some_and(|t| t.service == SP);
+        if !spotify || self.spotify_is_free_mode() || !p.a.is_live() {
+            drop(p);
+            self.catalog.sp_flow.take();
+        } else if self.catalog.sp_flow.get() == Flow::None {
+            self.catalog.sp_flow.set(Flow::Output)
+        }
+    }
     pub(super) fn try_restore_spotify_session(self: &Rc<Self>) -> bool {
         let prefer_free = self.cfg.borrow().spotify_free;
         if !prefer_free {
@@ -2823,17 +3243,16 @@ impl App {
         let app = self.clone();
         self.services.task(
             async move {
-                let tok = token(
-                    saved.client_id.clone(),
-                    &[
-                        ("grant_type", "refresh_token"),
-                        ("refresh_token", saved.refresh_token.as_str()),
-                        ("client_id", saved.client_id.as_str()),
-                    ],
-                    &saved.refresh_token,
-                )
-                .await?;
-                Ok::<_, &'static str>((tok, saved.account_name))
+                let endpoints = spotify_auth::SpotifyEndpoints::production();
+                let tok = spotify_auth::RefreshGate::global()
+                    .refresh_oauth(
+                        &saved.client_id,
+                        &saved.refresh_token,
+                        &endpoints.token,
+                        &keep_token,
+                    )
+                    .await?;
+                Ok::<_, &'static str>((tok, saved.account_name, saved.account_id))
             },
             move |res| {
                 if app.catalog.login.get() != n {
@@ -2841,11 +3260,18 @@ impl App {
                 }
                 app.set_sp_login_busy(false);
                 match res {
-                    Ok((tok, name)) => {
-                        save_spotify_premium_session(&tok, name.as_deref());
+                    Ok((tok, name, account_id)) => {
+                        save_spotify_premium_session(
+                            &tok,
+                            name.as_deref(),
+                            account_id.as_deref(),
+                        );
                         app.catalog.spotify.replace(Some(tok));
                         app.lib.sp_account.replace(name);
+                        app.lib.sp_user.replace(account_id);
                         app.cfg.borrow_mut().spotify_free = false;
+                        #[cfg(windows)]
+                        app.spotify_signed_in(false, false);
                         app.set_sp_login_visible(false);
                         if app.svc() == SP {
                             app.status("Spotify Premium restored. Loading your library…");
@@ -2854,7 +3280,11 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        if e.to_ascii_lowercase().contains("denied") {
+                        let lower = e.to_ascii_lowercase();
+                        if lower.contains("denied")
+                            || lower.contains("expired")
+                            || lower.contains("refused")
+                        {
                             clear_spotify_premium_session();
                         }
                         app.show_sp_login(Some(e));
@@ -2963,6 +3393,7 @@ impl App {
         self.services.task(
             async move {
                 let tok = spotify_web_token(&sp_dc).await?;
+                limit::answers().new_sign_in();
                 let (me, refreshed) =
                     spotify_get(&tok, "https://api.spotify.com/v1/me", &[]).await?;
                 let final_tok = refreshed.unwrap_or(tok);
@@ -3002,10 +3433,10 @@ impl App {
     }
     fn start_spotify_oauth(
         self: &Rc<Self>,
-        id: String,
-        redirect_uri: &'static str,
-        scopes: &'static str,
+        sp_app: spotify_auth::SpotifyApp,
+        allow_fallback: bool,
     ) {
+        self.cancel_sp_login();
         let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", 8888)) else {
             let msg = "Port 8888 is in use. Close the other player and retry.";
             self.set_sp_login_error(msg);
@@ -3018,61 +3449,114 @@ impl App {
             self.status(msg);
             return;
         }
-        let verifier = B64.encode(rand::random::<[u8; 32]>());
-        let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
-        let state = B64.encode(rand::random::<[u8; 32]>());
-        let mut url = Url::parse("https://accounts.spotify.com/authorize").unwrap();
-        url.query_pairs_mut().extend_pairs([
-            ("client_id", id.as_str()),
-            ("response_type", "code"),
-            ("redirect_uri", redirect_uri),
-            ("state", &state),
-            ("scope", scopes),
-            ("code_challenge_method", "S256"),
-            ("code_challenge", &challenge),
-        ]);
+        let pkce = spotify_auth::new_pkce();
+        let endpoints = spotify_auth::SpotifyEndpoints::production();
+        // The browser goes on to the page for the key by itself, if there is none yet.
+        #[cfg(windows)]
+        let (show_dialog, next) = {
+            let other = self.lib.sp_login.soloist.other.take();
+            (other, soloist::key_page())
+        };
+        #[cfg(not(windows))]
+        let (show_dialog, next) = (false, None);
+        let url = spotify_auth::build_authorize_url(
+            &endpoints,
+            &sp_app.client_id,
+            sp_app.redirect_uri,
+            sp_app.scopes,
+            &pkce,
+            show_dialog,
+        );
         if !open(url.as_str()) {
             let msg = "Could not open sign-in in your browser";
             self.set_sp_login_error(msg);
             self.status(msg);
             return;
         }
-        self.cancel_sp_login();
+        let cancel = spotify_auth::CancelSignal::new();
+        self.catalog.sp_oauth_cancel.replace(Some(cancel.clone()));
         let n = self.catalog.login.get();
         self.set_sp_login_busy(true);
+        #[cfg(windows)]
+        self.soloist_asks();
+        #[cfg(not(windows))]
         self.set_sp_login_error("Finish Spotify sign-in in your browser…");
         self.status("Finish Spotify sign-in in your browser");
         let app = self.clone();
+        let sp_app_bg = sp_app.clone();
         self.services.task(
             async move {
-                tokio::time::timeout(
+                spotify_auth::complete_oauth_sign_in(
+                    listener,
+                    &sp_app_bg,
+                    sp_app_bg.redirect_uri,
+                    pkce,
+                    next,
+                    &endpoints,
+                    cancel,
                     Duration::from_secs(180),
-                    authorize(listener, id, redirect_uri, verifier, state),
+                    limit::answers(),
                 )
                 .await
-                .unwrap_or(Err("Spotify sign-in timed out"))
             },
             move |result| {
                 if app.catalog.login.get() != n {
                     return;
                 }
-                app.set_sp_login_busy(false);
+                app.catalog.sp_oauth_cancel.take();
                 match result {
-                    Ok(token) => {
-                        save_spotify_premium_session(&token, None);
+                    Ok(done) => {
+                        app.set_sp_login_busy(false);
+                        spotify_auth::RefreshGate::global().clear();
+                        let prev_user = app
+                            .lib
+                            .sp_user
+                            .borrow()
+                            .clone()
+                            .or_else(|| load_spotify_premium_session().and_then(|s| s.account_id));
+                        let account_changed =
+                            spotify_auth::another_account(&prev_user, &done.account_id);
+                        save_spotify_premium_session(
+                            &done.token,
+                            done.account_name.as_deref(),
+                            done.account_id.as_deref(),
+                        );
                         app.cfg.borrow_mut().spotify_free = false;
-                        app.catalog.spotify.replace(Some(token));
-                        app.set_sp_login_visible(false);
-                        if app.svc() == SP {
-                            app.status("Spotify Premium connected. Loading your library…");
+                        app.catalog.spotify.replace(Some(done.token));
+                        app.catalog.sp_product.replace(done.product);
+                        app.lib.sp_account.replace(done.account_name);
+                        app.lib.sp_user.replace(done.account_id);
+                        // The library loads already; it opens once songs can play.
+                        #[cfg(windows)]
+                        {
+                            app.set_sp_login_error("");
                             app.spotify_bootstrap();
-                            app.spotify_liked(None);
+                            app.spotify_signed_in(true, account_changed)
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let _ = account_changed;
+                            app.set_sp_login_visible(false);
+                            if app.svc() == SP {
+                                app.status("Spotify Premium connected. Loading your library…");
+                                app.spotify_bootstrap();
+                                app.spotify_liked(None);
+                            }
                         }
                     }
+                    Err(spotify_auth::AuthFailure::RefusedByApp(_))
+                        if allow_fallback && sp_app.kind == spotify_auth::ClientIdKind::BuiltIn =>
+                    {
+                        app.cfg.borrow_mut().spotify_refused_builtin = sp_app.client_id.clone();
+                        app.status("Continuing Spotify sign-in…");
+                        app.start_spotify_oauth(spotify_auth::shared_spotify_app(), false);
+                    }
                     Err(e) => {
-                        app.set_sp_login_error(e);
+                        app.set_sp_login_busy(false);
+                        let msg = e.message();
+                        app.set_sp_login_error(msg);
                         if app.svc() == SP {
-                            app.status(e);
+                            app.status(msg);
                         }
                     }
                 }
@@ -3080,16 +3564,22 @@ impl App {
         );
     }
     pub(super) fn connect_spotify_premium_direct(self: &Rc<Self>) {
-        self.cfg.borrow_mut().spotify_free = false;
-        self.start_spotify_oauth(
-            LIBRESPOT_CLIENT_ID.to_owned(),
-            LIBRESPOT_REDIRECT,
-            SP_LIBRESPOT_SCOPES,
-        );
+        let sp_app = {
+            let mut cfg = self.cfg.borrow_mut();
+            cfg.spotify_free = false;
+            // (an own Client ID is for its own button: this one never needs setting up)
+            spotify_auth::resolve_spotify_app(
+                "",
+                spotify_auth::BUILTIN_SPOTIFY_CLIENT_ID,
+                &cfg.spotify_refused_builtin,
+            )
+        };
+        let allow_fallback = sp_app.kind == spotify_auth::ClientIdKind::BuiltIn;
+        self.start_spotify_oauth(sp_app, allow_fallback);
     }
     pub(super) fn connect_spotify_premium(self: &Rc<Self>, raw_id: String) {
         let id = raw_id.trim().to_owned();
-        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !spotify_auth::is_valid_client_id(&id) {
             self.set_sp_login_error("That does not look like a Client ID (32 letters/numbers).");
             return;
         }
@@ -3098,7 +3588,15 @@ impl App {
             cfg.spotify_client_id = id.clone();
             cfg.spotify_free = false;
         }
-        self.start_spotify_oauth(id, REDIRECT, SP_SCOPES);
+        self.start_spotify_oauth(
+            spotify_auth::SpotifyApp {
+                client_id: id,
+                redirect_uri: spotify_auth::REDIRECT,
+                scopes: spotify_auth::SP_SCOPES,
+                kind: spotify_auth::ClientIdKind::User,
+            },
+            false,
+        );
     }
     pub(super) fn play_spotify_via_ytm(self: &Rc<Self>, track: Track) {
         if track.uri.as_str().contains("/episode/") {
@@ -3221,10 +3719,17 @@ impl App {
             self.play_spotify_via_ytm(track);
             return;
         }
+        #[cfg(windows)]
+        if self.play_in_soloist(&track) {
+            return;
+        }
         let tok = self
             .sp_creds()
             .filter(|t| matches!(t.auth, SpotifyAuth::OAuth { .. }));
-        let signed_in = tok.is_some();
+        if tok.is_some() && self.catalog.sp_direct.get() == Some(false) {
+            self.play_in_spotify_app(track, None);
+            return;
+        }
         let id = self.play_id.get();
         let eng = self.ensure_librespot_engine();
         let app = self.clone();
@@ -3236,7 +3741,10 @@ impl App {
             };
             let mut direct_err: Option<String> = None;
             if let Some(tok) = tok.clone() {
-                app.status(&format!("Connecting to Spotify stream: {}…", track.title));
+                app.say(
+                    &format!("Connecting to Spotify stream: {}…", track.title),
+                    8000,
+                );
                 let eng_bg = eng.clone();
                 let cache_dir = librespot_cache_dir();
                 let connect_job = app.services.rt.spawn(async move {
@@ -3249,7 +3757,7 @@ impl App {
                         return;
                     }
                     if let Some(t) = refreshed {
-                        save_spotify_premium_session(&t, None);
+                        save_spotify_premium_session(&t, None, None);
                         app.catalog.spotify.replace(Some(t));
                     }
                     match res {
@@ -3267,7 +3775,7 @@ impl App {
                                     drop(p);
                                     app.notify_song(&track);
                                     app.song_cover(&track);
-                                    app.views[0].set_tooltip_text(Some(&track.label()));
+                                    app.controls.message.take();
                                     app.status(&format!("{} (Spotify 320 kbps)", track.label()));
                                     app.update_timer();
                                     return;
@@ -3275,14 +3783,16 @@ impl App {
                             }
                         }
                         Ok(false) => {
-                            app.catalog.sp_product.replace(Some("free".into()));
-                            app.status("Spotify Free account — playing via YouTube Music…");
-                            app.play_spotify_via_ytm(track);
+                            app.say(
+                                "This Spotify account has no Premium. Choose Spotify Free in Connect.",
+                                12000,
+                            );
                             return;
                         }
                         Err(e) => {
-                            eprintln!("librespot error: {e}");
-                            direct_err = Some(e);
+                            let safe = spotify_auth::sanitize_error(&e);
+                            eprintln!("librespot error: {safe}");
+                            direct_err = Some(safe);
                         }
                     }
                 }
@@ -3290,67 +3800,93 @@ impl App {
             if app.play_id.get() != id {
                 return;
             }
-            if let Some(tok) = tok {
-                let uri_for_connect = track_uri.clone();
-                let job = app.services.rt.spawn(async move {
-                    let (devs, refreshed) =
-                        spotify_get(&tok, "https://api.spotify.com/v1/me/player/devices", &[])
-                            .await
-                            .ok()?;
-                    let active_tok = refreshed.clone().unwrap_or(tok);
-                    let list = devs["devices"].as_array()?;
-                    let chosen = list
-                        .iter()
-                        .find(|d| d["is_active"].as_bool() == Some(true))
-                        .or_else(|| list.first())?;
-                    let dev_id = chosen["id"].as_str()?.to_owned();
-                    let dev_name = chosen["name"].as_str().unwrap_or("Spotify").to_owned();
-                    let (code, _, r2) = spotify_api_send(
-                        &active_tok,
-                        reqwest::Method::PUT,
-                        "https://api.spotify.com/v1/me/player/play",
-                        &[("device_id", dev_id.as_str())],
-                        Some(json!({ "uris": [uri_for_connect] })),
-                    )
-                    .await
-                    .ok()?;
-                    let final_ref = r2.or(refreshed);
-                    matches!(code, 200 | 204).then_some((dev_id, dev_name, final_ref))
-                });
-                if let Ok(Some((dev_id, dev_name, refreshed))) = job.await {
-                    if app.play_id.get() != id {
-                        return;
-                    }
-                    if let Some(t) = refreshed {
-                        app.catalog.spotify.replace(Some(t));
-                    }
-                    app.catalog.sp_connect_device.replace(Some(dev_id));
-                    app.status(&format!("Playing on Spotify ({dev_name})"));
-                    app.attach_external_mpris(track);
-                    return;
-                }
-            }
-            if app.play_id.get() != id {
+            if tok.is_some() {
+                app.play_in_spotify_app(track, direct_err);
                 return;
             }
             if media::has_mpris_spotify().await {
                 app.open_external(track);
                 return;
             }
-            if app.play_id.get() != id {
-                return;
-            }
-            if !signed_in {
+            if app.play_id.get() == id {
                 // Nobody signed in and no Spotify app: the way it plays without Premium.
                 app.play_spotify_via_ytm(track);
-                return;
-            }
-            if let Some(err) = direct_err {
-                app.status(&format!("Spotify Premium playback failed: {err}"));
-            } else {
-                app.status("Spotify Premium playback unavailable — reconnect with your token.");
             }
         });
+    }
+    /// Premium, when Spotify doesn't let Soranix stream the song itself: its own app on this
+    /// computer plays it, and Soranix controls it. Never YouTube Music: that is Spotify Free.
+    pub(super) fn play_in_spotify_app(self: &Rc<Self>, track: Track, direct_err: Option<String>) {
+        let Some(tok) = self
+            .sp_creds()
+            .filter(|t| matches!(t.auth, SpotifyAuth::OAuth { .. }))
+        else {
+            self.say("Connect Spotify Premium again", 8000);
+            return;
+        };
+        self.stop_librespot();
+        {
+            let mut p = self.p.borrow_mut();
+            p.librespot_clock = None;
+            p.kbps = 0;
+            p.khz = 0;
+            let _ = p.a.set(State::Null);
+        }
+        self.update_timer();
+        self.catalog.sp_opening.set(Some(self.play_id.get()));
+        self.say(
+            &format!("Opening in the Spotify app: {}…", track.title),
+            20000,
+        );
+        let kind = if track.uri.as_str().contains("/episode/") {
+            "episode"
+        } else {
+            "track"
+        };
+        let uri = format!("spotify:{kind}:{}", track.id);
+        let known = self.catalog.sp_app.borrow().clone();
+        let (app, id) = (self.clone(), self.play_id.get());
+        self.services.task(
+            async move { start_in_spotify_app(tok, uri, known).await },
+            move |(refreshed, res)| {
+                if let Some(t) = refreshed {
+                    save_spotify_premium_session(&t, None, None);
+                    app.catalog.spotify.replace(Some(t));
+                }
+                if app.play_id.get() != id {
+                    return;
+                }
+                app.catalog.sp_opening.take();
+                match res {
+                    Ok((dev, name)) => {
+                        app.controls.message.take();
+                        app.recall_eq(&track);
+                        app.catalog.sp_connect_device.replace(Some(dev.clone()));
+                        app.catalog.sp_app.replace(Some((dev, name.clone())));
+                        app.notify_song(&track);
+                        app.song_cover(&track);
+                        app.status(&format!("{} (Spotify app, {name})", track.label()));
+                        app.attach_external_mpris(track);
+                    }
+                    Err(why) => {
+                        app.catalog.sp_app.take();
+                        let text = match direct_err {
+                            Some(e) => format!("{why} ({e})"),
+                            None => why.to_string(),
+                        };
+                        app.say(&text, 12000);
+                        // The player that needs no other app is one setup away.
+                        #[cfg(windows)]
+                        if !app.soloist_ready() {
+                            app.show_soloist_setup();
+                            app.set_sp_login_error(&format!(
+                                "{why} Or set up the player below: then songs play here without the Spotify app."
+                            ))
+                        }
+                    }
+                }
+            },
+        );
     }
     pub(super) fn spotify_web_command(
         self: &Rc<Self>,
@@ -3442,39 +3978,44 @@ impl App {
         let need_me = self.lib.sp_account.borrow().is_none() || user.is_none();
         let app = self.clone();
         let login = self.catalog.login.get();
+        // (it is on its way already)
+        if self.catalog.sp_loading.replace(Some(login)) == Some(login) {
+            return;
+        }
         self.services.task(
             async move {
                 const LISTS: &str = "https://api.spotify.com/v1/me/playlists?limit=50";
-                let (me_res, pl_res) = if need_me {
-                    let (m, p) = tokio::join!(
-                        spotify_get(&creds, "https://api.spotify.com/v1/me", &[]),
-                        spotify::all(&creds, LISTS, None),
-                    );
-                    (Some(m), p)
-                } else {
-                    (None, spotify::all(&creds, LISTS, None).await)
-                };
+                let mut active = creds;
                 let mut refreshed = None;
                 let mut product = None;
                 let mut me_err = None;
-                let name = match me_res {
-                    Some(Ok((v, t))) => {
-                        if t.is_some() {
-                            refreshed = t;
+                // Fetch /v1/me before playlists so `limit::answers().owner(id)` never wipes
+                // newly fetched playlists when signing in as another account.
+                let name = if need_me {
+                    match spotify_get(&active, "https://api.spotify.com/v1/me", &[]).await {
+                        Ok((v, t)) => {
+                            if let Some(t) = t {
+                                active = t.clone();
+                                refreshed = Some(t);
+                            }
+                            product = v["product"].as_str().map(String::from);
+                            user = v["id"].as_str().map(String::from).or(user);
+                            v["display_name"]
+                                .as_str()
+                                .or_else(|| v["id"].as_str())
+                                .map(String::from)
                         }
-                        product = v["product"].as_str().map(String::from);
-                        user = v["id"].as_str().map(String::from).or(user);
-                        v["display_name"]
-                            .as_str()
-                            .or_else(|| v["id"].as_str())
-                            .map(String::from)
+                        Err(e) => {
+                            me_err = Some(e);
+                            None
+                        }
                     }
-                    Some(Err(e)) => {
-                        me_err = Some(e);
-                        None
-                    }
-                    None => None,
+                } else {
+                    None
                 };
+                let pl_res = spotify::all(&active, LISTS, None).await;
+                // (nothing came: the lists that are there stay)
+                let came = pl_res.is_ok();
                 let (lists, t) = pl_res.unwrap_or_default();
                 refreshed = t.or(refreshed);
                 let mut own = std::collections::HashSet::new();
@@ -3487,9 +4028,9 @@ impl App {
                     }
                 }
                 let pls: Vec<Track> = lists.iter().filter_map(decode_sp_playlist).collect();
-                (name, product, (user, pls, own), refreshed, me_err)
+                (name, product, (user, pls, own), refreshed, me_err, came)
             },
-            move |(name, product, (user, pls, own), tok, me_err)| {
+            move |(name, product, (user, pls, own), tok, me_err, came)| {
                 if app.catalog.login.get() != login {
                     return;
                 }
@@ -3500,15 +4041,40 @@ impl App {
                     app.catalog.sp_product.replace(product);
                 }
                 if name.is_some() {
-                    app.lib.sp_account.replace(name);
+                    app.lib.sp_account.replace(name.clone());
                 } else if let Some(e) = me_err {
                     app.set_sp_login_error(e);
                 }
-                app.lib.sp_user.replace(user);
-                app.lib.sp_own.replace(own);
-                app.lib.sp_playlists.replace(pls);
+                app.lib.sp_user.replace(user.clone());
+                if need_me && (name.is_some() || user.is_some()) {
+                    if let Some(cur) = app.sp_creds() {
+                        if matches!(cur.auth, SpotifyAuth::OAuth { .. }) {
+                            save_spotify_premium_session(&cur, name.as_deref(), user.as_deref());
+                        }
+                    }
+                }
+                if came {
+                    app.lib.sp_own.replace(own);
+                    app.lib.sp_playlists.replace(pls);
+                }
+                app.catalog.sp_loading.take();
+                #[cfg(windows)]
+                app.soloist_page();
                 if app.svc() == SP {
                     app.render_sp_sidebar();
+                }
+                // Behind the page that connects, so the library is full when it opens.
+                if let Some(creds) = app.sp_creds().filter(|_| app.lib.sp_login.visible.get()) {
+                    let a = app.clone();
+                    app.services.task(
+                        async move { spotify_get(&creds, LIKED, &[]).await },
+                        move |res| match res {
+                            Ok((_, Some(t))) if a.catalog.login.get() == login => {
+                                a.catalog.spotify.replace(Some(t));
+                            }
+                            _ => {}
+                        },
+                    )
                 }
             },
         );
@@ -3519,7 +4085,7 @@ impl App {
             return;
         };
         let append = next.is_some();
-        let url = next.unwrap_or_else(|| "https://api.spotify.com/v1/me/tracks?limit=50".into());
+        let url = next.unwrap_or_else(|| LIKED.into());
         let app = self.clone();
         let serial = self.lib.request_id();
         let login = self.catalog.login.get();
@@ -3742,7 +4308,7 @@ impl App {
                 if let Ok((top, t)) = spotify_get(
                     &creds,
                     "https://api.spotify.com/v1/me/top/artists",
-                    &[("limit", "20"), ("time_range", "medium_term")],
+                    &[("limit", "50"), ("time_range", "medium_term")],
                 )
                 .await
                 {
@@ -3898,7 +4464,7 @@ impl App {
         self.services.task(
             async move {
                 let q = searchcmd::Search::parse(&q_req).for_spotify();
-                spotify::search(&creds, &q, tab, next.as_deref()).await
+                spotify::search_page(&creds, &q, tab, next.as_deref()).await
             },
             move |res| {
                 if !app.lib.is_current(serial)
@@ -3915,6 +4481,7 @@ impl App {
                         let mut rows = if append { app.lib.rows.take() } else { vec![] };
                         let section = &v;
                         let next_url = section["next"].as_str().map(String::from);
+                        let had = rows.len();
                         rows.extend(
                             section["items"]
                                 .as_array()
@@ -3928,6 +4495,7 @@ impl App {
                                     _ => decode_sp_track(item, "", ""),
                                 }),
                         );
+                        let grew = rows.len() > had;
                         if tab == "track" {
                             app.lib.show(rows, &heading);
                             app.lib.count.set_text("Spotify");
@@ -3944,6 +4512,9 @@ impl App {
                                 a.spotify_search(q.clone(), TABS[i].0, None);
                             },
                         );
+                        if grew {
+                            app.fill_window(serial)
+                        }
                     }
                     Err(msg) => app.status(msg),
                 }
@@ -4345,4 +4916,82 @@ fn songs_play_without_an_account() {
         println!("{}: {found:?} after {:?}", t.label(), at.elapsed());
         assert!(found.is_ok() || found == Err(ytm::ROBOT));
     }
+}
+#[test]
+fn songs_go_to_the_spotify_app_on_this_computer() {
+    let d = |id: &str, name: &str, kind: &str, on: bool| json!({"id": id, "name": name, "type": kind, "is_active": on});
+    let all = json!({"devices": [d("tv", "TV", "TV", true), d("other", "LAPTOP", "Computer", false), d("me", "Desk-PC", "Computer", false)]});
+    let id = |v: &Value, pc: &str, any: bool| pick_app(v, pc, any).map(|(id, _)| id);
+    assert_eq!(id(&all, "DESK-PC", false).as_deref(), Some("me"));
+    assert_eq!(id(&all, "", false).as_deref(), Some("other"));
+    // A TV or phone in another room starts only when there is nothing else.
+    let phone = json!({"devices": [d("tv", "TV", "TV", true)]});
+    assert_eq!(id(&phone, "DESK-PC", false), None);
+    assert_eq!(id(&phone, "DESK-PC", true).as_deref(), Some("tv"));
+    assert_eq!(id(&json!({"devices": []}), "DESK-PC", true), None);
+}
+/// The real requests, against a pretend Spotify that has enough after the first answer.
+#[test]
+fn a_wait_sends_nothing_and_shows_what_was_kept() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://127.0.0.1:{}/v1", door.local_addr().unwrap().port());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for mut guest in door.incoming().flatten() {
+            let _ = guest.read(&mut [0; 8192]);
+            let answer = if count.fetch_add(1, SeqCst) == 0 {
+                "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"items\":[1]}"
+            } else {
+                "HTTP/1.1 429 No\r\nRetry-After: 90\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            };
+            let _ = guest.write_all(answer.as_bytes());
+        }
+    });
+    let tok = |id: &str| Token {
+        access: "test".into(),
+        until: std::time::Instant::now() + Duration::from_secs(600),
+        auth: SpotifyAuth::OAuth {
+            client_id: format!("{id} {at}"),
+            refresh: String::new(),
+        },
+    };
+    let (mine, shared) = (tok("mine"), tok("shared"));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (songs, albums) = (format!("{at}/me/tracks"), format!("{at}/me/albums"));
+        let kept = json!({"items": [1]});
+        assert_eq!(spotify_get(&mine, &songs, &[]).await.unwrap().0, kept);
+        assert_eq!(spotify_get(&mine, &songs, &[]).await.unwrap().0, kept);
+        assert_eq!(asked.load(SeqCst), 1, "the same list isn't asked twice");
+        // Something new: now Spotify wants a rest, and gets it.
+        let no = |r: Result<(Value, Option<Token>)>| r.err() == Some(limit::LIMITED);
+        assert!(no(spotify_get(&mine, &albums, &[]).await));
+        assert_eq!(asked.load(SeqCst), 2);
+        assert!((88..=90).contains(&limit::answers().left_for(mine.app_id(), "/me/albums")));
+        for _ in 0..5 {
+            assert!(no(spotify_get(&mine, &albums, &[]).await));
+        }
+        let play = format!("{at}/me/player/play");
+        let sent = spotify_api_send(&mine, reqwest::Method::PUT, &play, &[], None).await;
+        assert_eq!(sent.unwrap().0, 429);
+        assert_eq!(asked.load(SeqCst), 3, "a long wait is for its kind only");
+        // Refused as well: from now on nothing is sent, and what was kept still shows.
+        limit::answers().outdated();
+        for _ in 0..3 {
+            assert_eq!(spotify_get(&mine, &songs, &[]).await.unwrap().0, kept);
+            assert!(no(spotify_get(&mine, &format!("{at}/me/shows"), &[]).await));
+            let sent = spotify_api_send(&mine, reqwest::Method::PUT, &play, &[], None).await;
+            assert_eq!(sent.unwrap().0, 429);
+        }
+        assert_eq!(asked.load(SeqCst), 3, "nothing was sent during the wait");
+        // The other ID has its own limit.
+        assert!(no(spotify_get(&shared, &albums, &[]).await));
+        assert_eq!(asked.load(SeqCst), 4);
+    });
 }

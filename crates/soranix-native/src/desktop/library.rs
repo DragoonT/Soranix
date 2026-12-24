@@ -18,6 +18,8 @@ pub struct SpotifyLogin {
     cid_box: gtk::Box,
     cid_entry: gtk::Entry,
     prem_btn: gtk::Button,
+    #[cfg(windows)]
+    pub(super) soloist: soloist::Setup,
     err: gtk::Label,
     pub(super) visible: Cell<bool>,
     free_tab: Cell<bool>,
@@ -26,13 +28,13 @@ pub struct SpotifyLogin {
 }
 impl SpotifyLogin {
     fn new() -> Self {
-        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        let scroll = ui::scroller();
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_widget_name("sp-login-scroll");
         scroll.set_no_show_all(true);
 
         let tab_free = gtk::Button::with_label("Spotify Free (YouTube audio)");
-        let tab_prem = gtk::Button::with_label("Spotify Premium (Direct)");
+        let tab_prem = gtk::Button::with_label("Spotify Premium");
         let pane_free = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let pane_prem = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let free_btn = gtk::Button::with_label("Sign in with Spotify Free");
@@ -60,11 +62,11 @@ impl SpotifyLogin {
         dc_connect.set_widget_name("sp-dc-connect");
 
         let prem_direct_btn =
-            gtk::Button::with_label("Sign in with Spotify Premium (Direct Streaming)");
+            gtk::Button::with_label("Connect Spotify");
         prem_direct_btn.set_widget_name("sp-free-btn");
         prem_direct_btn.set_halign(gtk::Align::Start);
 
-        let cid_toggle = gtk::Button::with_label("Or use your own Developer Client ID");
+        let cid_toggle = gtk::Button::with_label("Use my own Developer Client ID");
         cid_toggle.set_widget_name("sp-login-link");
         cid_toggle.set_relief(gtk::ReliefStyle::None);
         cid_toggle.set_halign(gtk::Align::Start);
@@ -76,7 +78,7 @@ impl SpotifyLogin {
         cid_entry.set_widget_name("sp-cid-entry");
         cid_entry.set_placeholder_text(Some("Client ID"));
         cid_entry.set_hexpand(true);
-        let prem_btn = gtk::Button::with_label("Connect");
+        let prem_btn = gtk::Button::with_label(if cfg!(windows) { "Save" } else { "Connect" });
         prem_btn.set_widget_name("sp-prem-btn");
 
         let err = gtk::Label::new(None);
@@ -104,11 +106,14 @@ impl SpotifyLogin {
             cid_box,
             cid_entry,
             prem_btn,
+            #[cfg(windows)]
+            soloist: soloist::Setup::new(),
             err,
             visible: Cell::new(false),
             free_tab: Cell::new(true),
             dc_shown: Cell::new(false),
-            cid_shown: Cell::new(false),
+            // (on Windows it is one of the steps)
+            cid_shown: Cell::new(cfg!(windows)),
         }
     }
 }
@@ -154,6 +159,7 @@ struct View {
     heading: String,
     count: String,
     cards: bool,
+    sorted: bool,
     next: Option<String>,
     source: Option<Source>,
     shelf: usize,
@@ -176,6 +182,8 @@ pub struct Library {
     shelves: RefCell<ytm::Shelves>,
     pub(super) nd_shelves: RefCell<Vec<NdShelf>>,
     nd_shelf_idx: Cell<usize>,
+    /// The download button, only there for services that give their files.
+    save: RefCell<Option<gtk::Button>>,
     nd_account: RefCell<Option<String>>,
     pub(super) playlist_heading: RefCell<Option<gtk::Label>>,
     pub(super) sp_login: SpotifyLogin,
@@ -183,6 +191,9 @@ pub struct Library {
     pub(super) sp_chips: gtk::Grid,
     pub(super) sp_filter: RefCell<Option<&'static str>>,
     pub(super) sp_account: RefCell<Option<String>>,
+    pub(super) yt_playlists: RefCell<Vec<Track>>,
+    pub(super) sc_signing_in: RefCell<Option<sc_login::Waiting>>,
+    pub(super) yt_signing_in: RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     pub(super) sp_playlists: RefCell<Vec<Track>>,
     /// The account's id, and the playlists it may change.
     pub(super) sp_user: RefCell<Option<String>>,
@@ -196,14 +207,13 @@ pub struct Library {
     pub status: gtk::Label,
     pub(super) heading: gtk::Label,
     pub(super) count: gtk::Label,
-    query: gtk::Entry,
+    pub(super) query: gtk::Entry,
     source: gtk::Button,
     left: gtk::Button,
     right: gtk::Button,
-    sort: gtk::Button,
     pub(super) side: gtk::Box,
     pub(super) playlist_box: gtk::Box,
-    playlist_version: Cell<u64>,
+    pub(super) playlist_version: Cell<u64>,
     pub all: RefCell<Vec<Track>>,
     pub rows: RefCell<Vec<Track>>,
     /// The playlists of the service, and the albums and artists with a star there.
@@ -214,6 +224,8 @@ pub struct Library {
     mix_widgets: RefCell<Vec<gtk::Widget>>,
     /// The search box finds songs in the open list.
     within: Cell<bool>,
+    /// The user sorted the list: this isn't the playlist's own order.
+    pub(super) sorted: Cell<bool>,
     pub(super) local_turn: Cell<usize>,
     serial: Cell<usize>,
     pending_cover: Cell<usize>,
@@ -227,7 +239,7 @@ pub struct Library {
     ahead: RefCell<Vec<View>>,
 }
 /// Where downloads go unless another folder is picked: "Soranix Downloads" in the music folder.
-fn download_dir() -> PathBuf {
+pub(super) fn download_dir() -> PathBuf {
     glib::user_special_dir(glib::UserDirectory::Music)
         .unwrap_or_else(root)
         .join("Soranix Downloads")
@@ -260,6 +272,7 @@ impl Library {
             shelves: Default::default(),
             nd_shelves: Default::default(),
             nd_shelf_idx: Cell::new(0),
+            save: Default::default(),
             nd_account: Default::default(),
             playlist_heading: Default::default(),
             sp_login: SpotifyLogin::new(),
@@ -267,6 +280,9 @@ impl Library {
             sp_chips,
             sp_filter: Default::default(),
             sp_account: Default::default(),
+            yt_playlists: Default::default(),
+            sc_signing_in: Default::default(),
+            yt_signing_in: Default::default(),
             sp_playlists: Default::default(),
             sp_user: Default::default(),
             sp_own: Default::default(),
@@ -288,7 +304,6 @@ impl Library {
             source: gtk::Button::new(),
             left: gtk::Button::new(),
             right: gtk::Button::new(),
-            sort: gtk::Button::new(),
             side: gtk::Box::new(gtk::Orientation::Vertical, 0),
             all: Default::default(),
             rows: Default::default(),
@@ -297,6 +312,7 @@ impl Library {
             own_lists: Default::default(),
             mix_widgets: Default::default(),
             within: Default::default(),
+            sorted: Default::default(),
             local_turn: Default::default(),
             serial: Cell::new(0),
             sortby: Cell::new(0),
@@ -314,8 +330,19 @@ impl Library {
         self.serial.set(id);
         id
     }
+    /// The next page came: the same list, longer.
+    pub(super) fn show_longer(&self, rows: Vec<Track>, heading: &str) {
+        let sorted = self.sorted.get();
+        self.show(rows, heading);
+        self.sorted.set(sorted)
+    }
+    /// Changes whenever a list is opened or gets longer.
+    pub(super) fn look(&self) -> usize {
+        self.serial.get()
+    }
     pub(super) fn show(&self, rows: Vec<Track>, heading: &str) {
         self.within.set(false);
+        self.sorted.set(false);
         self.cards_mode.set(false);
         self.tabs.hide();
         self.pages.set_visible_child_name("rows");
@@ -379,6 +406,13 @@ impl Library {
         self.table.fill(&rows);
         self.rows.replace(rows);
     }
+    /// Some songs were dragged: `order` says which row each one was.
+    pub(super) fn moved(&self, order: &[usize], rows: Vec<Track>) {
+        self.requested.borrow_mut().clear();
+        self.generation.set(self.generation.get() + 1);
+        self.table.reorder(order);
+        self.rows.replace(rows);
+    }
     /// These songs have a star now, or none.
     pub(super) fn starred(&self, ids: &[String], on: bool) {
         for t in self.rows.borrow_mut().iter_mut() {
@@ -414,8 +448,11 @@ impl Library {
             ..Track::empty()
         })
     }
+    pub(super) fn shows_all_songs(&self) -> bool {
+        self.source_of.borrow().as_ref().is_some_and(|s| s.op == "allSongs")
+    }
     /// The playlist, album or liked list that is shown.
-    fn shown_list(&self) -> Option<Track> {
+    pub(super) fn shown_list(&self) -> Option<Track> {
         if let Some(t) = self.opened() {
             return Some(t);
         }
@@ -598,7 +635,7 @@ impl App {
         l.status.set_xalign(1.);
         l.side.set_widget_name("sidebar");
         l.source.set_widget_name("service");
-        for b in [&l.left, &l.right, &l.sort] {
+        for b in [&l.left, &l.right] {
             classic_button(b);
         }
         l.query
@@ -606,62 +643,26 @@ impl App {
         let header = gtk::Box::new(gtk::Orientation::Vertical, 0);
         header.set_widget_name("sidebar");
         put(f, &header, 6, 31, side, 74);
-        put(f, &l.source, 10, 34, side - 10, 21);
+        put(f, &l.source, 10, 34, side - 48, 21);
         let a = self.clone();
         l.source.connect_clicked(move |_| a.services_menu());
         let a = self.clone();
-        put(f, &button("UP", move || a.toggle(1)), 13, 64, 46, 21);
+        put(f, &button("⟳", move || a.refresh()), side - 36, 32, 36, 26);
+        put(f, &l.left, 13, 66, side - 55, 26);
+        put(f, &l.right, side - 36, 66, 36, 26);
         let a = self.clone();
-        put(f, &button("⟳", move || a.refresh()), side - 36, 61, 36, 28);
-        put(f, &l.left, 65, 64, side - 132, 21);
-        put(f, &l.right, side - 64, 64, 24, 21);
-        put(f, &l.sort, w - 185, 66, 32, 26);
+        l.left.connect_clicked(move |_| a.files(true));
         let a = self.clone();
-        l.left.connect_clicked(move |_| {
-            if a.svc() == YT {
-                a.yt_discover()
-            } else if a.svc() == 0 {
-                a.files(true)
-            } else if [3, 4].contains(&a.svc()) {
-                a.open_stream()
-            } else {
-                a.login()
-            }
-        });
-        let a = self.clone();
-        l.right.connect_clicked(move |_| {
-            if a.svc() == 0 {
-                a.files(false)
-            } else {
-                a.services_menu()
-            }
-        });
-        let a = self.clone();
-        l.sort.connect_clicked(move |_| {
-            let mut kinds = vec![
-                (0, false, "Title (A–Z)"),
-                (0, true, "Title (Z–A)"),
-                (1, false, "Artist (A–Z)"),
-                (1, true, "Artist (Z–A)"),
-                (2, false, "Album (A–Z)"),
-                (2, true, "Album (Z–A)"),
-                (3, false, "Time (Shortest)"),
-                (3, true, "Time (Longest)"),
-            ];
-            if a.svc() == 0 {
-                kinds.extend([(4, false, "File name (A–Z)"), (4, true, "File name (Z–A)")])
-            }
-            let m = popup::popup();
-            let now = (a.lib.sortby.get(), a.lib.sort_desc.get());
-            for (by, back, label) in kinds {
-                a.tick(&m, label, now == (by, back), move |a| {
-                    a.lib.sortby.set(by);
-                    a.lib.sort_desc.set(back);
-                    a.sort_rows()
-                })
-            }
-            popup::show(m)
-        });
+        l.right.connect_clicked(move |_| a.files(false));
+        // Only the music on this computer has them: signing in and the rest are in the side bar.
+        for b in [&l.left, &l.right] {
+            let a = Rc::downgrade(self);
+            b.connect_show(move |b| {
+                if a.upgrade().is_some_and(|a| a.svc() != 0) {
+                    b.hide()
+                }
+            });
+        }
         for (col, row, chip_label, chip_key) in [
             (0, 0, "Playlists", "playlists"),
             (1, 0, "Podcasts", "podcasts"),
@@ -674,14 +675,14 @@ impl App {
         }
         let sidebar_wrap = gtk::Box::new(gtk::Orientation::Vertical, 2);
         sidebar_wrap.pack_start(&l.sp_chips, false, false, 0);
-        let nav = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        let nav = ui::scroller();
         nav.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         nav.add(&l.side);
         sidebar_wrap.pack_start(&nav, true, true, 0);
         put(f, &sidebar_wrap, 6, 110, side, 354);
         let a = self.clone();
         put(f, &button("◀", move || a.back()), x, 31, 30, 27);
-        put(f, &l.query, x + 36, 31, w - x - 112, 27);
+        put(f, &l.query, x + 36, 31, w - x - 124, 27);
         let a = self.clone();
         l.query.connect_activate(move |_| {
             if a.lib.within.get() {
@@ -704,31 +705,36 @@ impl App {
             glib::Propagation::Proceed
         });
         let a = self.clone();
-        put(f, &button("Search", move || a.find()), w - 70, 31, 61, 27);
+        put(f, &button("Search", move || a.find()), w - 82, 31, 73, 27);
         let a = self.clone();
         put(
             f,
             &button("?", move || a.search_help()),
-            w - 220,
+            w - 142,
             66,
             28,
-            27,
+            26,
         );
-        put(f, &l.heading, x, 64, w - x - 230, 18);
-        put(f, &l.count, x, 81, w - x - 230, 17);
+        put(f, &l.heading, x, 64, w - x - 184, 18);
+        put(f, &l.count, x, 81, w - x - 184, 17);
         let a = self.clone();
-        let download = plain_button("↓", move || a.download());
+        let download = plain_button("↓", move || a.download_view());
         download.set_widget_name("download");
-        download.set_tooltip_text(Some("Download selected tracks"));
-        put(f, &download, w - 149, 66, 30, 27);
-        let a = self.clone();
-        let now = plain_button("Now Playing", move || a.lyrics());
-        now.set_widget_name("now");
+        download.set_tooltip_text(Some("Download this list, or the songs picked in it"));
+        put(f, &download, w - 178, 66, 30, 26);
+        let a = Rc::downgrade(self);
+        download.connect_show(move |b| {
+            if a.upgrade().is_some_and(|a| !download::service_can(a.svc())) {
+                b.hide()
+            }
+        });
+        l.save.replace(Some(download));
+        let now = self.now_button();
         put(f, &now, w - 108, 66, 101, 26);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 3);
         l.tabs.set_widget_name("filters");
         content.pack_start(&l.tabs, false, false, 0);
-        let sc = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        let sc = ui::scroller();
         sc.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         l.grid.set_selection_mode(gtk::SelectionMode::None);
         l.grid.set_min_children_per_line(1);
@@ -912,19 +918,27 @@ impl App {
         sl.pane_free.pack_start(&sl.dc_box, false, false, 4);
         inner.pack_start(&sl.pane_free, false, false, 2);
 
-        // Premium pane (librespot direct streaming + optional custom Developer Client ID)
-        sl.pane_prem.pack_start(
-            &note("Streams Spotify Premium audio directly in Soranix (320 kbps) with EQ &amp; visualizer via <b>librespot</b>. No Developer Client ID required."),
-            false,
-            false,
-            0,
-        );
+        // Premium pane (Spotify's own player, or librespot; optional custom Developer Client ID)
         let a = self.clone();
-        sl.prem_direct_btn.connect_clicked(move |_| {
-            a.connect_spotify_premium_direct();
-        });
-        sl.pane_prem
-            .pack_start(&sl.prem_direct_btn, false, false, 2);
+        #[cfg(windows)]
+        {
+            sl.prem_direct_btn.connect_clicked(move |_| a.connect_with_client_id());
+            self.build_soloist_setup(&sl.pane_prem, &note, &sl.cid_box, &sl.prem_direct_btn)
+        }
+        #[cfg(not(windows))]
+        {
+            sl.pane_prem.pack_start(
+                &note("Click once and sign in with your Premium account on Spotify's page. Soranix does the rest and opens your library. It never sees your password."),
+                false,
+                false,
+                0,
+            );
+            sl.prem_direct_btn
+                .connect_clicked(move |_| a.connect_spotify_premium_direct());
+            sl.pane_prem.pack_start(&sl.prem_direct_btn, false, false, 2);
+            sl.pane_prem.pack_start(&sl.cid_toggle, false, false, 0);
+            sl.pane_prem.pack_start(&sl.cid_box, false, false, 2);
+        }
 
         let a = self.clone();
         sl.cid_toggle.connect_clicked(move |_| {
@@ -939,10 +953,9 @@ impl App {
                 a.lib.sp_login.cid_box.hide();
             }
         });
-        sl.pane_prem.pack_start(&sl.cid_toggle, false, false, 0);
 
         let step1 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let s1a = gtk::Label::new(Some("1. Open "));
+        let s1a = gtk::Label::new(Some("• Open "));
         s1a.set_widget_name("sp-login-note");
         let dash = gtk::Button::with_label("developer.spotify.com/dashboard");
         dash.set_widget_name("sp-login-link");
@@ -954,7 +967,7 @@ impl App {
             }
         });
         let s1b = gtk::Label::new(None);
-        s1b.set_markup(" and click <b>Create app.</b>");
+        s1b.set_markup(" and click <b>Create app</b>. Tick <b>Web API</b> there.");
         s1b.set_widget_name("sp-login-note");
         step1.pack_start(&s1a, false, false, 0);
         step1.pack_start(&dash, false, false, 0);
@@ -962,7 +975,7 @@ impl App {
         sl.cid_box.pack_start(&step1, false, false, 0);
 
         sl.cid_box.pack_start(
-            &note("2. Add this <b>Redirect URI</b> exactly:"),
+            &note("• Add this <b>Redirect URI</b> exactly:"),
             false,
             false,
             0,
@@ -990,13 +1003,13 @@ impl App {
         sl.cid_box.pack_start(&code_row, false, false, 0);
 
         sl.cid_box.pack_start(
-            &note("3. In the app, open <b>User Management</b> and add the email of each Spotify account you'll sign in with (yours too)."),
+            &note("• In the app, open <b>User Management</b> and add the email of each Spotify account you'll sign in with (yours too)."),
             false,
             false,
             0,
         );
         sl.cid_box.pack_start(
-            &note("4. Copy the app's <b>Client ID</b> and paste it here:"),
+            &note("• Copy the app's <b>Client ID</b> (not the secret) and paste it here:"),
             false,
             false,
             0,
@@ -1005,28 +1018,33 @@ impl App {
         let saved_cid = self.cfg.borrow().spotify_client_id.clone();
         if !saved_cid.is_empty() {
             sl.cid_entry.set_text(&saved_cid);
-            sl.cid_shown.set(true);
         }
         let a = self.clone();
         sl.cid_entry.connect_activate(move |e| {
+            #[cfg(windows)]
+            a.save_client_id(&e.text());
+            #[cfg(not(windows))]
             a.connect_spotify_premium(e.text().to_string());
         });
         let a = self.clone();
         sl.prem_btn.connect_clicked(move |_| {
             let cid = a.lib.sp_login.cid_entry.text().to_string();
+            #[cfg(windows)]
+            a.save_client_id(&cid);
+            #[cfg(not(windows))]
             a.connect_spotify_premium(cid);
         });
         cid_row.pack_start(&sl.cid_entry, true, true, 0);
         cid_row.pack_start(&sl.prem_btn, false, false, 0);
         sl.cid_box.pack_start(&cid_row, false, false, 2);
 
+        #[cfg(not(windows))]
         sl.cid_box.pack_start(
             &note("Needs Spotify Premium. Your login happens on Spotify's own page; this app never sees your password."),
             false,
             false,
             0,
         );
-        sl.pane_prem.pack_start(&sl.cid_box, false, false, 2);
         inner.pack_start(&sl.pane_prem, false, false, 2);
 
         inner.pack_start(&sl.err, false, false, 4);
@@ -1090,6 +1108,7 @@ impl App {
         }
         sl.err.set_text("");
         self.cfg.borrow_mut().spotify_free = free;
+        self.name_service();
     }
     pub(super) fn set_sp_login_visible(&self, visible: bool) {
         let sl = &self.lib.sp_login;
@@ -1139,24 +1158,26 @@ impl App {
         } else {
             sl.scroll.hide();
         }
+        self.name_service();
     }
-    pub(super) fn show_sp_login(&self, reason: Option<&str>) {
+    pub(super) fn show_sp_login(self: &Rc<Self>, reason: Option<&str>) {
         let (free_cfg, saved_cid) = {
             let cfg = self.cfg.borrow();
             (cfg.spotify_free, cfg.spotify_client_id.clone())
         };
         if self.lib.sp_login.cid_entry.text().is_empty() && !saved_cid.is_empty() {
             self.lib.sp_login.cid_entry.set_text(&saved_cid);
-            self.lib.sp_login.cid_shown.set(true);
         }
         self.set_sp_login_tab(free_cfg);
+        #[cfg(windows)]
+        self.soloist_page();
         self.set_sp_login_visible(true);
         self.set_sp_login_error(reason.unwrap_or(""));
     }
     pub(super) fn set_sp_login_error(&self, msg: &str) {
         self.lib.sp_login.err.set_text(msg);
     }
-    pub(super) fn set_sp_login_busy(&self, busy: bool) {
+    pub(super) fn set_sp_login_busy(self: &Rc<Self>, busy: bool) {
         let sl = &self.lib.sp_login;
         sl.free_btn.set_sensitive(!busy);
         sl.dc_connect.set_sensitive(!busy);
@@ -1166,6 +1187,7 @@ impl App {
         sl.tab_prem.set_sensitive(!busy);
         sl.dc_connect
             .set_label(if busy { "Checking…" } else { "Connect" });
+        #[cfg(not(windows))]
         sl.prem_btn
             .set_label(if busy { "Connecting…" } else { "Connect" });
         if busy {
@@ -1175,14 +1197,15 @@ impl App {
         } else {
             sl.free_cancel.hide();
         }
+        #[cfg(windows)]
+        {
+            sl.soloist.asking.set(busy);
+            sl.soloist.browser.set(false);
+            self.soloist_page()
+        }
     }
     fn sort_rows(self: &Rc<Self>) {
         let (i, desc) = (self.lib.sortby.get(), self.lib.sort_desc.get());
-        self.lib.sort.set_tooltip_text(Some(&format!(
-            "Sort: {} {}",
-            ["Title", "Artist", "Album", "Time", "File name"][i],
-            if desc { "▼" } else { "▲" }
-        )));
         let rows = {
             let mut rows = self.lib.rows.borrow_mut();
             if self.svc() == 0 && !self.lib.cards_mode.get() {
@@ -1207,6 +1230,7 @@ impl App {
                 self.lib.tabs.show_all();
             }
         } else {
+            self.lib.sorted.set(true);
             self.lib.table.fill(&rows)
         }
     }
@@ -1356,6 +1380,7 @@ impl App {
         );
     }
     pub(super) fn render_sp_sidebar(self: &Rc<Self>) {
+        self.name_service();
         let l = &self.lib;
         for child in l.side.children() {
             l.side.remove(&child);
@@ -1529,7 +1554,7 @@ impl App {
             let app = self.clone();
             add_item("Connect…".into(), Box::new(move || app.browse("Connect…")));
         }
-        for entry in ["Open track link…", "Open player", "Skins", "Settings"] {
+        for entry in ["Open track link…", "Settings"] {
             let app = self.clone();
             add_item(entry.into(), Box::new(move || app.browse(entry)));
         }
@@ -1558,7 +1583,7 @@ impl App {
         }
         self.render_sp_sidebar();
     }
-    fn mark_active(&self, button: &gtk::Button) {
+    pub(super) fn mark_active(&self, button: &gtk::Button) {
         for w in self
             .lib
             .side
@@ -1571,6 +1596,18 @@ impl App {
             }
         }
         button.set_widget_name("active");
+    }
+    /// The service's name above the side list. Spotify's also says which of its two ways is used.
+    pub(super) fn name_service(&self) {
+        let (svc, b) = (self.svc(), &self.lib.source);
+        let name = if svc == SP { self.spotify_auth_label() } else { NAMES[svc] };
+        if b.label().is_some_and(|now| now == name) {
+            return;
+        }
+        b.set_label(name);
+        if let Some(lb) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+            lb.set_xalign(0.)
+        }
     }
     pub fn service(self: &Rc<Self>, svc: usize) {
         self.clear_playlists();
@@ -1590,26 +1627,20 @@ impl App {
             } else {
                 "Search songs, artists, albums, playlists..."
             }));
-        l.source.set_label(NAMES[svc]);
-        if let Some(lb) = l
-            .source
-            .child()
-            .and_then(|w| w.downcast::<gtk::Label>().ok())
-        {
-            lb.set_xalign(0.)
+        self.name_service();
+        l.left.set_label("Folder");
+        l.left.set_visible(svc == 0);
+        if let Some(b) = &*l.save.borrow() {
+            b.set_visible(download::service_can(svc))
         }
-        l.left.set_label(match svc {
-            YT => "Discover",
-            0 => "Folder",
-            3 | 4 => "Stream",
-            _ => "Connect",
-        });
-        l.right.set_label(if svc == 0 { "+" } else { "…" });
-        l.right
-            .set_tooltip_text(Some(if svc == 0 { "Open files" } else { "Services" }));
-        l.sort.set_label("↕");
-        l.sort
-            .set_tooltip_text(Some("Sort by title, artist, album or time"));
+        l.right.set_label("+");
+        l.right.set_tooltip_text(Some("Open files"));
+        l.right.set_visible(svc == 0);
+        // (without them the side bar starts higher)
+        if !self.rolls.borrow().contains_key(&3) {
+            let v = &self.views[3];
+            self.resize_panel(3, v.width_request(), v.height_request())
+        }
         let (by, back) = match svc {
             0 => self.cfg.borrow().local_sort,
             _ => (0, false),
@@ -1641,7 +1672,6 @@ impl App {
                 "Recently played",
                 "Folders",
                 "Shortcuts",
-                "Skins",
                 "Settings",
             ],
             1 | JF => vec![
@@ -1660,7 +1690,6 @@ impl App {
                 "Playlists",
                 "Account",
                 "Log out",
-                "Skins",
                 "Settings",
             ],
             2 => vec![
@@ -1677,7 +1706,6 @@ impl App {
                 "Sign in with Plex.tv",
                 "Connect with Server URL & Token",
                 "Log out",
-                "Skins",
                 "Settings",
             ],
             3 => vec![
@@ -1687,7 +1715,6 @@ impl App {
                 "Your library",
                 "Favorite stations",
                 "Open stream",
-                "Skins",
                 "Settings",
             ],
             4 => vec![
@@ -1706,10 +1733,9 @@ impl App {
                 "By language",
                 "Podcasts",
                 "Open stream",
-                "Skins",
                 "Settings",
             ],
-            5 => vec![
+            5 if self.services.sc_signed_in() => vec![
                 "Find music",
                 "Search SoundCloud",
                 "Discover new music",
@@ -1717,9 +1743,20 @@ impl App {
                 "Likes",
                 "Playlists",
                 "Account",
-                "Sign in with authorized token",
+                "Sign in again",
                 "Log out",
-                "Skins",
+                "Settings",
+            ],
+            // (at the top: without it there is nothing of one's own to show)
+            5 => vec![
+                "Account",
+                "Sign in to SoundCloud",
+                "Find music",
+                "Search SoundCloud",
+                "Discover new music",
+                "Your library",
+                "Likes",
+                "Playlists",
                 "Settings",
             ],
             6 => vec![
@@ -1732,7 +1769,21 @@ impl App {
                 "Account",
                 "Sign in to Pandora",
                 "Log out",
-                "Skins",
+                "Settings",
+            ],
+            YT if yt_login::name().is_some() => vec![
+                "Find music",
+                "Search YouTube Music",
+                "Discover new music",
+                "Your library",
+                "Liked Music",
+                "Saved albums",
+                "Favorite songs",
+                "Recently played",
+                "Playlists",
+                "Account",
+                "Log out",
+                "Open track link…",
                 "Settings",
             ],
             YT => vec![
@@ -1742,11 +1793,12 @@ impl App {
                 "Your library",
                 "Favorite songs",
                 "Recently played",
+                "Account",
+                "Sign in to YouTube Music",
                 "Open track link…",
-                "Skins",
                 "Settings",
             ],
-            _ => vec!["Skins", "Settings"],
+            _ => vec!["Settings"],
         };
         let dl_dir = Some(download_dir());
         let folders = self.cfg.borrow().folders.clone();
@@ -1827,11 +1879,11 @@ impl App {
             if matches!(
                 entry,
                 ACROSS | "My music" | "Find music" | "Your library" | "Browse TuneIn" | "Account"
-            ) || (matches!(svc, 1 | 2 | 5 | JF) && entry == "Playlists")
+            ) || (matches!(svc, 1 | 2 | 5 | YT | JF) && entry == "Playlists")
                 || (svc == 6 && entry == "Stations")
             {
                 let h = pack_heading(entry);
-                if (matches!(svc, 1 | 2 | 5 | JF) && entry == "Playlists")
+                if (matches!(svc, 1 | 2 | 5 | YT | JF) && entry == "Playlists")
                     || (svc == 6 && entry == "Stations")
                 {
                     l.playlist_heading.replace(Some(h));
@@ -1857,6 +1909,9 @@ impl App {
                         a.login();
                     }
                 })
+            } else if svc == YT && entry == "Log out" {
+                let name = yt_login::name().unwrap_or_default();
+                plain_button(&format!("Log out ({name})"), move || a.yt_log_out())
             } else {
                 plain_button(entry, move || a.browse(entry))
             };
@@ -1882,6 +1937,9 @@ impl App {
         }
         self.pack_mixed_playlists();
         l.side.show_all();
+        if svc == YT {
+            self.yt_playlists()
+        }
         self.theme();
         self.reload()
     }
@@ -1891,6 +1949,21 @@ impl App {
         b.connect_button_press_event(move |_, e| match a.upgrade() {
             Some(a) if e.button() == 3 => {
                 let mut items: Actions = vec![];
+                if matches!(svc, SP | YT) {
+                    let (a, t) = (a.clone(), Track {
+                        service: svc,
+                        id: "liked".into(),
+                        kind: "liked".into(),
+                        title: "Liked Songs".into(),
+                        ..Track::empty()
+                    });
+                    items.push((
+                        "Download…".into(),
+                        Box::new(move || {
+                            a.with_songs(&t, |a, rows| a.download_songs(rows, Some("Liked Songs".into())))
+                        }),
+                    ))
+                }
                 a.favorite_item(&mut items, Some(kept::Kept::liked(svc)));
                 menu(items);
                 glib::Propagation::Stop
@@ -2076,6 +2149,16 @@ impl App {
                 self.lib.query.select_region(0, -1);
             }
             "Discover new music" if self.svc() == YT => self.yt_discover(),
+            "Sign in to YouTube Music" => self.yt_sign_in(),
+            "Sign in to SoundCloud" | "Sign in again" => self.sc_sign_in(),
+            "Saved albums" if self.svc() == YT => self.yt_albums(),
+            "Liked Music" => self.open_item(&Track {
+                service: YT,
+                id: ytm::LIKED.into(),
+                kind: "playlist".into(),
+                title: name.into(),
+                ..Track::empty()
+            }),
             "Discover new music" if self.svc() == SP => self.spotify_discover(),
             "Discover new music" if matches!(self.svc(), 1..=6 | JF) => self.svc_discover(),
             "Discover new music" => self.remote("home", vec![], name, false),
@@ -2117,7 +2200,7 @@ impl App {
             }
             "Sign in with Plex.tv" => self.plex_browser(),
             "Connect with Server URL & Token" => self.connect_form(),
-            "Sign in with authorized token" | "Sign in to Pandora" => self.login(),
+            "Sign in to Pandora" => self.login(),
             "Open track link…" => self.prompt_link(),
             "Connect…" => self.connect_catalog(),
             "Disconnect" => {
@@ -2130,35 +2213,8 @@ impl App {
             "Your Top Songs" => self.spotify_top(false, "medium_term"),
             "Your Top Artists" => self.spotify_top(true, "medium_term"),
             "Saved Albums" => self.spotify_saved_albums(None),
-            "Open player" | "Search in player" => {
-                let spotify = self.svc() == SP;
-                let mut url = url::Url::parse(if spotify {
-                    "https://open.spotify.com/"
-                } else {
-                    "https://music.youtube.com/"
-                })
-                .unwrap();
-                if name == "Search in player" {
-                    let q = self.lib.query.text();
-                    if q.trim().is_empty() {
-                        self.status("Type a search first");
-                        self.lib.query.grab_focus();
-                        return;
-                    }
-                    url.set_path("/search");
-                    if spotify {
-                        url.path_segments_mut().unwrap().push(q.trim());
-                    } else {
-                        url.query_pairs_mut().append_pair("q", q.trim());
-                    }
-                }
-                if !catalog::open(url.as_str()) {
-                    self.status("Could not open the external player");
-                }
-            }
             "Open stream" => self.open_stream(),
-            "Settings" => self.settings_menu(),
-            "Skins" => self.skins_menu(),
+            "Settings" => self.settings(Some(true)),
             "+ Add Soranix downloads" => {
                 let dir = download_dir();
                 if std::fs::create_dir_all(&dir).is_ok() {
@@ -2259,7 +2315,10 @@ impl App {
     }
     /// Load what is on the page anew, without the answers kept from before.
     pub(super) fn refresh(self: &Rc<Self>) {
-        self.services.lists.forget(self.svc());
+        self.services.forget_lists(self.svc());
+        if self.svc() == SP {
+            limit::answers().outdated()
+        }
         let source = self.lib.source_of.borrow().clone();
         match source {
             Some(s) if s.op == mixes::MIX => self.open_mixed_playlist(&s.name),
@@ -2303,6 +2362,7 @@ impl App {
         } else {
             l.request_id();
             l.show(v.rows, &v.heading);
+            l.sorted.set(v.sorted);
             l.count.set_text(&v.count);
         }
         l.next.replace(v.next);
@@ -2315,6 +2375,7 @@ impl App {
             for tab in v.tabs {
                 l.tabs.pack_start(&tab, false, false, 0);
             }
+            self.fit_tabs(self.views[3].width_request());
             l.tabs.show_all();
         }
     }
@@ -2330,6 +2391,7 @@ impl App {
             heading: l.heading.text().into(),
             count: l.count.text().into(),
             cards: l.cards_mode.get(),
+            sorted: l.sorted.get(),
             next: l.next.borrow().clone(),
             source: l.source_of.borrow().clone(),
             shelf: l.nd_shelf_idx.get(),
@@ -2341,6 +2403,24 @@ impl App {
         }
     }
     /// The next page of the list that is shown, if it has one.
+    /// A list that doesn't fill the window can't be scrolled, so the next rows come by themselves.
+    pub(super) fn fill_window(self: &Rc<Self>, serial: usize) {
+        let app = Rc::downgrade(self);
+        // (once the new rows have their place)
+        glib::timeout_add_local_once(Duration::from_millis(150), move || {
+            let Some(a) = app.upgrade().filter(|a| a.lib.is_current(serial)) else {
+                return;
+            };
+            let shown = a.lib.pages.visible_child();
+            let Some(list) = shown.and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok()) else {
+                return;
+            };
+            let place = list.vadjustment();
+            if list.is_mapped() && place.upper() <= place.page_size() + 1. {
+                a.load_more()
+            }
+        });
+    }
     fn load_more(self: &Rc<Self>) {
         let Some(next) = self.lib.next.borrow().clone() else {
             return;
@@ -2507,6 +2587,14 @@ impl App {
                     return;
                 }
                 match result {
+                    // (the side bar shows something else then)
+                    Ok(_) if svc == 5 && matches!(op, "setLogin" | "logout") => {
+                        a.forget_name(svc);
+                        a.services.forget_lists(svc);
+                        a.service(svc);
+                        let out = op == "logout";
+                        a.status(if out { "Signed out" } else { "Signed in to SoundCloud" })
+                    }
                     Ok(_) if matches!(op, "setLogin" | "setSection") => a.reload(),
                     Ok(v) => {
                         let data = if op == "starredMore" {
@@ -2571,6 +2659,8 @@ impl App {
                         }
                         if show_as_cards {
                             a.show_cards(rows, &name, NAMES[svc]);
+                        } else if append {
+                            a.lib.show_longer(rows, &name);
                         } else {
                             a.lib.show(rows, &name);
                         }
@@ -2599,6 +2689,7 @@ impl App {
                             a.status(searchcmd::NOTE)
                         }
                         if op == "logout" {
+                            a.forget_name(svc);
                             a.lib.nd_account.take();
                             a.clear_playlists();
                             if let Some(h) = a.lib.playlist_heading.borrow().as_ref() {
@@ -2724,7 +2815,7 @@ impl App {
             self.status("No songs to add");
             return;
         }
-        self.p.borrow_mut().list_mut().append(rows);
+        self.p.borrow_mut().queue.append(rows);
         self.refresh_queue();
         self.learn_files();
         let s = if n == 1 { "" } else { "s" };
@@ -2995,13 +3086,6 @@ impl App {
                 Box::new(move || a.select_remote("playlists", ids.clone())),
             ));
         }
-        if matches!(svc, 1 | 2 | JF) && !songs.is_empty() {
-            let a = self.clone();
-            items.push((
-                "Download selected tracks…".into(),
-                Box::new(move || a.download_songs(songs.clone(), None)),
-            ));
-        }
         self.song_extras(&mut items);
         let a = self.clone();
         items.push(("Player menu".into(), Box::new(move || a.menu())));
@@ -3025,6 +3109,7 @@ impl App {
         if songs.is_empty() {
             return;
         }
+        self.download_item(items, &songs);
         if let [one] = &songs[..] {
             if let Some(path) = one.uri.to_file_path().ok().filter(|_| one.service == 0) {
                 let a = self.clone();
@@ -3055,7 +3140,21 @@ impl App {
     /// "Go to album", "Go to artist" and, for Spotify songs that play from YouTube Music, the
     /// choice of another one.
     pub(super) fn places_of(self: &Rc<Self>, items: &mut Actions, t: &Track) {
-        if !t.artist.is_empty() && !t.episode() && !matches!(t.service, 3 | 4) {
+        // With several artists, each can be picked.
+        let singers = t.singers();
+        for (id, name) in &singers {
+            let (a, mut one) = (self.clone(), catalog::sp_artist(id, name));
+            if one.is_none() {
+                one = Some(Track { artist: name.clone(), artists: vec![], ..t.clone() })
+            }
+            let label = format!("About the artist\t{}", name.replace('\t', " "));
+            items.push((label, Box::new(move || {
+                if let Some(t) = &one {
+                    a.about_artist(t)
+                }
+            })))
+        }
+        if singers.is_empty() && !t.artist.is_empty() && !t.episode() && !matches!(t.service, 3 | 4) {
             let (a, t) = (self.clone(), t.clone());
             items.push((
                 "About the artist…".into(),
@@ -3068,6 +3167,21 @@ impl App {
         for (label, album) in [("Go to album", true), ("Go to artist", false)] {
             let named = if album { &t.album } else { &t.artist };
             if named.is_empty() && t.service != YT {
+                continue;
+            }
+            if !album && !singers.is_empty() {
+                for (id, name) in &singers {
+                    let (a, t, page) = (self.clone(), t.clone(), catalog::sp_artist(id, name));
+                    let name = name.replace('\t', " ");
+                    let label = format!("{label}\t{name}");
+                    items.push((label, Box::new(move || match &page {
+                        Some(page) => {
+                            a.to_service(SP);
+                            a.open_item(page)
+                        }
+                        None => a.go_to(&Track { artist: name.clone(), artists: vec![], ..t.clone() }, false),
+                    })))
+                }
                 continue;
             }
             let (a, t) = (self.clone(), t.clone());
@@ -3265,104 +3379,6 @@ impl App {
             },
         );
     }
-    fn download(self: &Rc<Self>) {
-        if matches!(self.svc(), SP | YT) {
-            self.status("Downloads are unavailable for this service");
-            return;
-        }
-        let tracks = self
-            .lib
-            .selected()
-            .into_iter()
-            .filter(|t| t.kind == "track")
-            .collect::<Vec<_>>();
-        if tracks.is_empty() {
-            self.status("Select tracks first");
-            return;
-        }
-        self.download_songs(tracks, None)
-    }
-    /// Save songs of a server as files. A whole album or playlist goes into a folder of its name,
-    /// with a playlist file that keeps the order.
-    pub(super) fn download_songs(self: &Rc<Self>, tracks: Vec<Track>, whole: Option<String>) {
-        let d = gtk::FileChooserDialog::new(
-            Some("Download to folder"),
-            Some(self.front()),
-            gtk::FileChooserAction::SelectFolder,
-        );
-        d.add_buttons(&[
-            ("Cancel", gtk::ResponseType::Cancel),
-            ("Download", gtk::ResponseType::Accept),
-        ]);
-        let dir = download_dir();
-        if std::fs::create_dir_all(&dir).is_ok() {
-            d.set_current_folder(&dir);
-        }
-        let folder = if d.run() == gtk::ResponseType::Accept {
-            d.filename()
-        } else {
-            None
-        };
-        d.close();
-        let Some(mut folder) = folder else { return };
-        if let Some(name) = &whole {
-            folder.push(services::file_name(name));
-            if std::fs::create_dir_all(&folder).is_err() {
-                self.status("Could not make the folder");
-                return;
-            }
-        }
-        let total = tracks.len();
-        self.status(&format!("Downloading 1 of {total}…"));
-        let (tell, mut told) = tokio::sync::mpsc::unbounded_channel::<usize>();
-        let a = Rc::downgrade(self);
-        glib::MainContext::default().spawn_local(async move {
-            while let Some(n) = told.recv().await {
-                let Some(a) = a.upgrade() else { return };
-                if n < total {
-                    a.status(&format!("Downloading {} of {total}…", n + 1))
-                }
-            }
-        });
-        let (a, s) = (self.clone(), self.services.clone());
-        self.services.task(
-            async move {
-                let (mut saved, mut there, mut failed) = (0, 0, None);
-                let mut list = String::from("#EXTM3U\n");
-                for (i, t) in tracks.iter().enumerate() {
-                    match s.download(t, folder.clone()).await {
-                        Ok((path, new)) => {
-                            if new {
-                                saved += 1
-                            } else {
-                                there += 1
-                            }
-                            let file = path.file_name().unwrap_or_default().to_string_lossy();
-                            let label = t.label().replace(['\r', '\n'], " ");
-                            list += &format!("#EXTINF:{},{label}\n{file}\n", t.dur / 1000)
-                        }
-                        Err(e) => failed = Some(format!("{}: {e}", t.title)),
-                    }
-                    let _ = tell.send(i + 1);
-                }
-                if let Some(name) = whole.filter(|_| saved + there > 0) {
-                    let file = folder.join(format!("{}.m3u8", services::file_name(&name)));
-                    let _ = tokio::fs::write(file, list).await;
-                }
-                (saved, there, failed)
-            },
-            move |(saved, there, failed)| {
-                let mut text = format!("Downloaded {saved} of {total}.");
-                if there > 0 {
-                    text += &format!(" {there} already there.");
-                }
-                if let Some(e) = failed {
-                    text += &format!(" {e}");
-                }
-                a.status(&text)
-            },
-        );
-    }
     pub fn files(self: &Rc<Self>, folder: bool) {
         let d = gtk::FileChooserDialog::new(
             Some("Open music"),
@@ -3378,6 +3394,7 @@ impl App {
             ("Cancel", gtk::ResponseType::Cancel),
             ("Open", gtk::ResponseType::Accept),
         ]);
+        extras::dress_files(&d);
         if d.run() == gtk::ResponseType::Accept {
             if folder {
                 self.take_local(d.filenames(), Take::Show)
@@ -3446,7 +3463,25 @@ impl App {
             }
             l.tabs.pack_start(&b, false, false, 0);
         }
+        self.fit_tabs(self.views[3].width_request());
         l.tabs.show_all();
+    }
+    /// Many long names share the row, in a library this wide.
+    pub(super) fn fit_tabs(&self, width: i32) {
+        let tabs: Vec<_> = self.lib.tabs.children().into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .map(|b| (ui::button_width(&b.label().unwrap_or_default()), b))
+            .collect();
+        let x = if self.library_width >= 880 { 255 } else { 212 };
+        let room = width - x - 6 - 3 * tabs.len() as i32;
+        let all: i32 = tabs.iter().map(|t| t.0).sum();
+        for (wide, b) in &tabs {
+            // (the window would grow to what the name alone would like)
+            if let Some(label) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+                label.set_max_width_chars(1)
+            }
+            b.set_size_request(if all > room { wide * room / all } else { *wide }, -1)
+        }
     }
     /// The kinds of results the service can be searched for.
     fn search_kinds(self: &Rc<Self>) {
@@ -3495,7 +3530,9 @@ impl App {
                                     .pointer("/more/id")
                                     .and_then(Value::as_str)
                                     .map(|id| (id.to_owned(), None));
-                                (!items.is_empty()).then_some((title, items, more))
+                                // (SoundCloud's other tabs are asked for when they are looked at)
+                                let some = !items.is_empty() || svc == 5 && more.is_some();
+                                some.then_some((title, items, more))
                             })
                             .collect();
                         if parsed.is_empty() {
@@ -3525,6 +3562,7 @@ impl App {
             return;
         };
         self.lib.nd_shelf_idx.set(index);
+        let later = rows.is_empty() && more_id.is_some();
         self.show_cards(
             rows,
             "Discover new music",
@@ -3540,6 +3578,9 @@ impl App {
                 index,
                 move |i| a.show_nd_shelf(i),
             );
+        }
+        if later {
+            self.nd_load_more_shelf()
         }
     }
     fn nd_load_more_shelf(self: &Rc<Self>) {
@@ -3836,7 +3877,17 @@ impl App {
                             }
                             row
                         }));
-                        a.lib.show(rows, &item.title);
+                        // (the next pages don't say whose list it is, the first one does)
+                        let first = rows.first().is_some_and(|t| t.spot.is_some());
+                        if !(first && item.kind == "playlist") {
+                            rows.iter_mut().for_each(|t| t.spot = None)
+                        }
+                        reorder::no_twins(&mut rows);
+                        if append {
+                            a.lib.show_longer(rows, &item.title)
+                        } else {
+                            a.lib.show(rows, &item.title)
+                        }
                         a.lib.came_from(&item, list.next)
                     }
                     Err(e) => {

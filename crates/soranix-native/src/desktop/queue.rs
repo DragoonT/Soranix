@@ -8,6 +8,8 @@ pub struct Track {
     pub id: String,
     pub kind: String,
     pub artist: String,
+    /// Each one with its Spotify id, when there are several.
+    pub artists: Vec<(String, String)>,
     pub album: String,
     pub dur: u64,
     pub title: String,
@@ -23,6 +25,8 @@ pub struct Track {
     pub link: String,
     /// What a music file says about its place in an album.
     pub file: Option<std::sync::Arc<super::local::Facts>>,
+    /// Its place in the user's own playlist it was opened from.
+    pub spot: Option<super::reorder::Spot>,
 }
 
 impl Track {
@@ -32,6 +36,7 @@ impl Track {
             id: String::new(),
             kind: "track".into(),
             artist: String::new(),
+            artists: vec![],
             album: String::new(),
             dur: 0,
             title: String::new(),
@@ -42,7 +47,21 @@ impl Track {
             starred: None,
             link: String::new(),
             file: None,
+            spot: None,
         }
+    }
+    /// All artists of a Spotify song that has several, each with its id. A song that was kept by
+    /// an older Soranix has names only.
+    pub fn singers(&self) -> Vec<(String, String)> {
+        if self.service != super::SP || self.kind != "track" || self.episode() {
+            return vec![];
+        }
+        if !self.artists.is_empty() {
+            return self.artists.clone();
+        }
+        let names: Vec<_> = self.artist.split(", ").map(str::trim).filter(|n| !n.is_empty()).collect();
+        let several = names.len() > 1;
+        names.into_iter().filter(|_| several).map(|n| (String::new(), n.into())).collect()
     }
     /// An episode of a Spotify podcast.
     pub fn episode(&self) -> bool {
@@ -165,6 +184,10 @@ impl Queue {
             self.cursor = 0
         }
     }
+    /// This song plays, and the list goes on where it stands once it is over.
+    pub fn hold(&mut self, now: Track) {
+        self.detached = Some(now)
+    }
     /// The row to come back to at the next start.
     pub fn place(&self) -> Option<usize> {
         self.order.get(self.cursor).copied()
@@ -278,6 +301,18 @@ impl Queue {
     pub fn upcoming(&self) -> &[usize] {
         let from = self.cursor + usize::from(self.detached.is_none());
         self.order.get(from..).unwrap_or_default()
+    }
+    /// The song `advance(false, true)` goes to.
+    pub fn follows(&self) -> Option<&Track> {
+        if self.one && self.current().is_some() {
+            return self.current();
+        }
+        let n = self.order.len();
+        let next = self.cursor + usize::from(self.detached.is_none());
+        if n == 0 || (next >= n && !self.repeat) {
+            return None;
+        }
+        self.tracks.get(self.order[next % n])
     }
     /// The user picks a song. With shuffle on, a new pass over the whole list starts there:
     /// jumping inside the old order would leave out every song before it.
@@ -456,6 +491,23 @@ mod tests {
             .collect()
     }
     #[test]
+    fn the_song_that_follows_is_known_before() {
+        for (repeat, one, shuffle) in [(false, false, false), (true, false, true), (false, true, false)] {
+            let mut q = Queue::default();
+            q.shuffle = shuffle;
+            q.replace(tracks());
+            (q.repeat, q.one) = (repeat, one);
+            for _ in 0..9 {
+                let said = q.follows().map(|t| t.title.clone());
+                let more = q.advance(false, true);
+                assert_eq!(said, q.current().filter(|_| more).map(|t| t.title.clone()));
+                if !more {
+                    break;
+                }
+            }
+        }
+    }
+    #[test]
     fn songs_that_come_next_move_and_go() {
         for shuffled in [false, true] {
             let mut q = Queue::default();
@@ -495,6 +547,18 @@ mod tests {
         own.like(&other);
         assert!(own.shuffle && !own.repeat);
         assert_eq!(names(&own), "0123");
+    }
+    #[test]
+    fn a_list_goes_on_after_a_song_from_elsewhere() {
+        let mut q = Queue::default();
+        q.replace(tracks());
+        q.select(1);
+        let mut other = tracks().remove(3);
+        other.title = "track 9.wav".into();
+        q.hold(other);
+        assert_eq!((playing(&q), rest(&q).as_str(), q.index()), ("9", "123", None));
+        assert!(q.advance(false, true));
+        assert_eq!((playing(&q), q.index()), ("1", Some(1)));
     }
     #[test]
     fn picking_a_song_while_shuffled_still_plays_all_the_others() {

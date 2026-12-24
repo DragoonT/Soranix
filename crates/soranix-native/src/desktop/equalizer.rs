@@ -92,6 +92,16 @@ pub const PRESETS: [(&str, [f64; 10]); 25] = [
     ),
 ];
 
+/// Whose equalizer a service uses: the name it is kept under, and the one to show.
+pub fn home(service: usize) -> (&'static str, &'static str) {
+    match service {
+        super::catalog::SP => ("spotify", "SPOTIFY"),
+        super::catalog::YT => ("ytm", "YOUTUBE MUSIC"),
+        5 => ("sc", "SOUNDCLOUD"),
+        _ => ("other", "OTHER MUSIC"),
+    }
+}
+
 /// What the user set.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Tone {

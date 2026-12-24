@@ -160,6 +160,10 @@ impl App {
     /// Files, links and `--cmd=toggle|next|prev`, from the command line of this copy or of a
     /// later one. Gives false when there was nothing to play or press.
     pub(super) fn open_args(self: &Rc<Self>, args: &[String]) -> bool {
+        if let Some(link) = args.iter().find(|a| a.starts_with(sc_login::LINKS)) {
+            self.sc_came_back(link);
+            return true;
+        }
         if let Some(cmd) = args.iter().find_map(|a| a.strip_prefix("--cmd=")) {
             if matches!(cmd, "toggle" | "next" | "prev") {
                 self.command(cmd, None);
@@ -537,7 +541,7 @@ impl App {
             "Next",
             "Stop",
             "Restart Soranix",
-            "Quit Soranix (close completely)",
+            "Quit Soranix",
         ] {
             let weak = Rc::downgrade(self);
             popup::add(&m, &popup::tr(self.language(), label), move || {
@@ -548,7 +552,7 @@ impl App {
                         a.desktop.restart.set(true);
                         a.exit()
                     }
-                    "Quit Soranix (close completely)" => a.exit(),
+                    "Quit Soranix" => a.exit(),
                     "Previous" => a.transport(0),
                     "Next" => a.transport(4),
                     "Stop" => a.transport(3),
@@ -604,7 +608,7 @@ impl App {
                 name.contains("X11") || name.contains("Win32")
             });
         if legacy && d.legacy_icon.borrow().is_none() {
-            if let Some(pix) = skin::decode(include_bytes!("../../assets/icons/icon-64.png"), 128) {
+            if let Some(pix) = skin::icon() {
                 // GtkStatusIcon was omitted from gtk-rs. Register its GTK3 type on
                 // the GTK main thread and use GObject properties and signals.
                 let ty: glib::Type =

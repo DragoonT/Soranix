@@ -12,6 +12,57 @@ pub(super) struct Drag {
     /// The press was on one of several picked songs: they stay picked until it is let go.
     several: bool,
 }
+/// The songs that are dragged, as a small label beside the pointer.
+#[derive(Default)]
+pub(super) struct Label(std::cell::OnceCell<(gtk::Window, gtk::Label)>);
+impl Label {
+    fn parts(&self) -> &(gtk::Window, gtk::Label) {
+        self.0.get_or_init(|| {
+            let w = gtk::Window::new(gtk::WindowType::Popup);
+            w.set_widget_name("dragged");
+            w.set_accept_focus(false);
+            w.set_keep_above(true);
+            w.set_resizable(false);
+            let l = gtk::Label::new(None);
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            l.set_max_width_chars(48);
+            l.show();
+            w.add(&l);
+            (w, l)
+        })
+    }
+    fn say(&self, text: &str) {
+        self.parts().1.set_text(text)
+    }
+    fn at(&self, (x, y): (f64, f64)) {
+        let (w, _) = self.parts();
+        // (Wayland doesn't let a window choose its place)
+        if w.display().type_().name().contains("Wayland") {
+            return;
+        }
+        w.move_(x as i32 + 14, y as i32 + 12);
+        if !w.is_visible() {
+            w.show();
+            w.set_opacity(0.88)
+        }
+    }
+    fn hide(&self) {
+        if let Some((w, _)) = self.0.get() {
+            w.hide()
+        }
+    }
+}
+/// What is dragged: the song, or how many.
+fn dragged(rows: &[usize], all: &[Track]) -> String {
+    match rows {
+        [one] => match all.get(*one) {
+            Some(t) if t.artist.is_empty() => t.title.clone(),
+            Some(t) => format!("{} • {}", t.title, t.artist),
+            None => String::new(),
+        },
+        _ => format!("{} songs", rows.len()),
+    }
+}
 enum Drop {
     /// Between the songs of the playlist, before this row.
     Playlist(usize),
@@ -112,6 +163,7 @@ impl App {
                 return glib::Propagation::Proceed;
             };
             let at = on_screen(tree, e.position());
+            let mut begins = None;
             {
                 let mut drag = a.pulled.borrow_mut();
                 let Some(d) = drag.as_mut() else {
@@ -126,12 +178,17 @@ impl App {
                 }
                 if !d.on {
                     d.on = true;
+                    begins = Some(d.row);
                     let hand = gdk::Cursor::from_name(&tree.display(), "grabbing");
                     if let Some(w) = tree.bin_window() {
                         w.set_cursor(hand.as_ref())
                     }
                 }
             }
+            if let Some(row) = begins {
+                a.pulled_label.say(&a.dragged_songs(row, library))
+            }
+            a.pulled_label.at(at);
             a.scroll_list(at, library);
             a.drop_line(a.drop_at(at, library).as_ref());
             glib::Propagation::Stop
@@ -155,13 +212,30 @@ impl App {
                 return glib::Propagation::Proceed;
             }
             a.drag_over(tree);
-            if let Some(to) = a.drop_at(on_screen(tree, e.position()), library) {
-                a.drop_songs(d.row, to, library)
+            match a.drop_at(on_screen(tree, e.position()), library) {
+                Some(to) => a.drop_songs(d.row, to, library),
+                None if library && a.lib.sorted.get() && a.over_list(on_screen(tree, e.position())) => {
+                    a.status("The list is sorted. Open the playlist again to move its songs.")
+                }
+                None => {}
             }
             glib::Propagation::Stop
         });
     }
+    fn dragged_songs(&self, row: usize, library: bool) -> String {
+        let list = if library { &self.lib.table } else { &self.playlist };
+        let mut rows = list.selected();
+        if !rows.contains(&row) {
+            rows = vec![row]
+        }
+        if library {
+            dragged(&rows, &self.lib.rows.borrow())
+        } else {
+            dragged(&rows, &self.p.borrow().queue.tracks)
+        }
+    }
     fn drag_over(&self, tree: &gtk::TreeView) {
+        self.pulled_label.hide();
         if let Some(w) = tree.bin_window() {
             w.set_cursor(None)
         }
@@ -180,15 +254,24 @@ impl App {
             if let Some(p) = self.lib.own_lists.borrow().iter().find(|p| hit(&p.0)) {
                 return Some(Drop::Own(p.1.clone(), p.2.clone()));
             }
-            if self.svc() != 6 && self.open_own_list().is_some() {
+            if self.open_to_move().is_some() {
                 let rows = self.lib.rows.borrow().len();
                 if let Some(row) = row_at(&self.lib.table, at, rows) {
                     return Some(Drop::List(row));
                 }
             }
         }
-        let rows = self.p.borrow().list().tracks.len();
+        let rows = self.p.borrow().queue.tracks.len();
         row_at(&self.playlist, at, rows).map(Drop::Playlist)
+    }
+    /// On a playlist that could be changed, if it were in its own order?
+    fn over_list(&self, at: (f64, f64)) -> bool {
+        self.lib.sorted.replace(false)
+            && {
+                let own = self.open_to_move().is_some();
+                self.lib.sorted.set(true);
+                own && area(&self.lib.table.scroll).is_some_and(|r| inside(&r, at))
+            }
     }
     /// Show where the songs would go.
     fn drop_line(&self, to: Option<&Drop>) {
@@ -196,7 +279,7 @@ impl App {
             Some(Drop::Playlist(row)) => Some(*row),
             _ => None,
         };
-        let rows = self.p.borrow().list().tracks.len();
+        let rows = self.p.borrow().queue.tracks.len();
         line_at(&self.playlist.tree, row, rows);
         let row = match to {
             Some(Drop::List(row)) => Some(*row),
@@ -246,7 +329,7 @@ impl App {
                 rows = vec![row]
             }
             let first = before - rows.iter().filter(|r| **r < before).count();
-            self.p.borrow_mut().list_mut().move_rows(&rows, before);
+            self.p.borrow_mut().queue.move_rows(&rows, before);
             self.refresh_queue();
             self.pick_rows(first, rows.len());
             return;
@@ -293,7 +376,7 @@ impl App {
             Drop::Playlist(before) => {
                 {
                     let mut p = self.p.borrow_mut();
-                    let q = p.list_mut();
+                    let q = &mut p.queue;
                     let old = q.tracks.len();
                     q.append(songs);
                     q.move_rows(&(old..old + n).collect::<Vec<_>>(), before);

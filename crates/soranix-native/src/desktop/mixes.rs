@@ -145,6 +145,11 @@ impl App {
                 }),
             ));
         }
+        let (a, n) = (self.clone(), name.to_owned());
+        items.push((
+            "Download…".into(),
+            Box::new(move || a.download_songs(a.mix_songs(&n), Some(n.clone()))),
+        ));
         self.mix_edits(&mut items, name);
         menu(items)
     }
@@ -220,119 +225,6 @@ impl App {
             }
         }
         self.mix_edits(items, &name)
-    }
-    /// "Song info": what the player knows about a song, without asking anybody.
-    pub(super) fn song_info(self: &Rc<Self>, t: &Track) {
-        const COVER: i32 = 142;
-        let mut lines = vec![t.title.clone()];
-        if !t.artist.is_empty() {
-            lines.push(t.artist.clone())
-        }
-        lines.push(String::new());
-        let mut row = |name: &str, value: String| {
-            if !value.is_empty() && value != "0" {
-                lines.push(format!("{name}: {value}"))
-            }
-        };
-        row("Album", t.album.clone());
-        let file = t.uri.to_file_path().ok().filter(|_| t.service == 0);
-        let tags = file
-            .as_ref()
-            .and_then(|f| soranix_core::local_tags::read_tags(f, false).ok());
-        if let Some(tags) = &tags {
-            if tags.album_artist != t.artist {
-                row("Album artist", tags.album_artist.clone())
-            }
-            row("Year", tags.year.to_string());
-            let disc = match tags.disc {
-                0 | 1 => String::new(),
-                n => format!("  (disc {n})"),
-            };
-            if tags.track > 0 {
-                row("Track", format!("{}{disc}", tags.track))
-            }
-        }
-        row("Length", duration(t.dur));
-        if let Some(tags) = &tags {
-            let mut sound = vec![tags.fmt.to_uppercase()];
-            if tags.kbps > 0 {
-                sound.push(format!("{} kbps", tags.kbps))
-            }
-            if tags.khz > 0 {
-                // (Hz in some files, kHz in others)
-                let khz = tags.khz as f64 / if tags.khz > 1000 { 1000. } else { 1. };
-                sound.push(format!("{khz} kHz"))
-            }
-            row("Format", sound.join(", "));
-        }
-        row("Service", NAMES[t.service].to_string());
-        let link = controls::page_of(t);
-        row("Link", link.clone().unwrap_or_default());
-        let free = t.service == SP && (self.spotify_is_free_mode() || !self.spotify_connected());
-        if free {
-            row("Sound", "YouTube Music".into())
-        }
-        if let Some(f) = &file {
-            row("File", f.display().to_string())
-        }
-        let d = gtk::MessageDialog::new(
-            Some(&self.windows[0]),
-            gtk::DialogFlags::MODAL,
-            gtk::MessageType::Info,
-            gtk::ButtonsType::None,
-            &lines.join("\n"),
-        );
-        d.set_title("Song info");
-        if let Some(label) = d.message_area().downcast_ref::<gtk::Container>() {
-            for w in label.children() {
-                if let Some(l) = w.downcast_ref::<gtk::Label>() {
-                    l.set_selectable(true)
-                }
-            }
-        }
-        if let Some(row) = d.message_area().parent().and_downcast::<gtk::Box>() {
-            // The song's cover, in place of the "i".
-            for w in row.children() {
-                w.set_visible(!w.is::<gtk::Image>())
-            }
-            let cover = gtk::Image::new();
-            cover.set_valign(gtk::Align::Start);
-            row.pack_start(&cover, false, false, 0);
-            row.reorder_child(&cover, 0);
-            let (s, t, cover) = (self.services.clone(), t.clone(), cover.downgrade());
-            let read = async move { s.small(&t, COVER as u32).await };
-            self.services.task(read, move |rgb| {
-                if let (Some(pic), Some(rgb)) = (cover.upgrade(), rgb) {
-                    pic.set_from_pixbuf(Some(&skin::small_pixbuf(&rgb, COVER)));
-                    pic.show()
-                }
-            });
-        }
-        use gtk::ResponseType::{Close, Other};
-        if free {
-            d.add_button("Wrong song? Pick another", Other(1));
-        }
-        if file.is_some() {
-            d.add_button("Show in folder", Other(2));
-        }
-        if link.is_some() {
-            d.add_button("Copy link", Other(3));
-        }
-        d.add_button("Close", Close);
-        d.set_default_response(Close);
-        extras::dress(&d);
-        let answer = d.run();
-        d.hide();
-        d.close();
-        match (answer, file, link) {
-            (Other(1), ..) => self.pick_match(t),
-            (Other(2), Some(f), _) => self.show_in_folder(&f),
-            (Other(3), _, Some(l)) => {
-                controls::copy(&l);
-                self.flash("LINK COPIED", 1500)
-            }
-            _ => {}
-        }
     }
 }
 #[test]

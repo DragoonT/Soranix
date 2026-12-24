@@ -1,0 +1,34 @@
+/* The lyrics themes: their ground, and the letters of lyrics without times. */
+#native #lt-sunset {background:linear-gradient(180deg,#140b24 0%,#2b1240 45%,#4a1a3c 80%,#5e2433 100%);border-radius:6px;color:#d8c6f0;font:italic 400 14px Georgia,serif;text-shadow:none;}
+#native #lt-neon {background:linear-gradient(180deg,#0d0221 0%,#1a0b3d 55%,#2d0b4e 100%);border-radius:6px;color:#ff6ec7;font:700 13px "Trebuchet MS",sans-serif;text-shadow:none;}
+#native #lt-paper {background:repeating-linear-gradient(180deg,#f4ecd8 0px,#f4ecd8 27px,#e6d9bb 27px,#e6d9bb 28px);border-radius:2px;color:#6b5a42;font:italic 400 14px Georgia,serif;text-shadow:none;}
+#native #lt-ocean {background:linear-gradient(180deg,#021526 0%,#03305a 55%,#065a82 100%);border-radius:6px;color:#9fdcf5;font:400 14px "Segoe UI",sans-serif;text-shadow:none;}
+#native #lt-amber {background:repeating-linear-gradient(0deg,rgba(0,0,0,0.0) 0px,rgba(0,0,0,0.0) 2px,rgba(255,176,0,0.039) 2px,rgba(255,176,0,0.039) 3px),radial-gradient(ellipse at center,#1a0f00 0%,#0a0600 75%,#000 100%);border-radius:0;color:#c88400;font:700 12px "Lucida Console",Consolas,monospace;text-shadow:none;}
+#native #lt-karaoke {background:linear-gradient(180deg,#000814 0%,#001d3d 100%);border-radius:4px;color:#ffd60a;font:900 14px "Arial Black",Arial,sans-serif;text-shadow:none;}
+#native #lt-clean {background:#121212;border-radius:6px;color:#aaa;font:400 14px "Segoe UI",sans-serif;text-shadow:none;}
+#native #lt-fire {background:linear-gradient(0deg,#3a0a00 0%,#1a0500 45%,#080200 100%);border-radius:6px;color:#ff8a3d;font:700 14px "Segoe UI",sans-serif;text-shadow:none;}
+#native #lt-dracula {background:#282a36;border-radius:6px;color:#f8f8f2;font:400 14px "Segoe UI",Tahoma,sans-serif;text-shadow:none;}
+#native #lt-nord {background:#2e3440;border-radius:6px;color:#d8dee9;font:400 14px "Segoe UI",Tahoma,sans-serif;text-shadow:none;}
+#native #lt-gruvbox {background:#282828;border-radius:6px;color:#ebdbb2;font:400 14px "Lucida Console",Consolas,monospace;text-shadow:none;}
+#native #lt-solarized {background:#002b36;border-radius:6px;color:#93a1a1;font:400 14px "Segoe UI",Tahoma,sans-serif;text-shadow:none;}
+#native #lt-tokyo {background:linear-gradient(180deg,#1a1b26,#24283b);border-radius:6px;color:#c0caf5;font:400 14px "Segoe UI",Tahoma,sans-serif;text-shadow:none;}
+#native #lt-catppuccin {background:#1e1e2e;border-radius:6px;color:#cdd6f4;font:400 14px "Segoe UI",Tahoma,sans-serif;text-shadow:none;}
+#native #lt-rosepine {background:#191724;border-radius:6px;color:#e0def4;font:400 14px Georgia,"Times New Roman",serif;text-shadow:none;}
+#native #lt-everforest {background:#2d353b;border-radius:6px;color:#d3c6aa;font:400 14px "Segoe UI",Tahoma,sans-serif;text-shadow:none;}
+#native #lt-monokai {background:#272822;border-radius:6px;color:#f8f8f2;font:400 14px "Lucida Console",Consolas,monospace;text-shadow:none;}
+#native #lt-onedark {background:#282c34;border-radius:6px;color:#abb2bf;font:400 14px "Lucida Console",Consolas,monospace;text-shadow:none;}
+#native #lt-synthwave {background:linear-gradient(180deg,#241b2f 0%,#3b1f5b 60%,rgba(255,126,219,0.267) 100%),#241b2f;border-radius:6px;color:#f3e6ff;font:400 14px "Trebuchet MS",Verdana,sans-serif;text-shadow:none;}
+#native #lt-matrix {background:repeating-linear-gradient(90deg,rgba(0,17,4,0.0) 0px,rgba(0,17,4,0.0) 13px,rgba(0,255,65,0.035) 13px,rgba(0,255,65,0.035) 14px),#000;border-radius:6px;color:#00d43a;font:400 14px "Lucida Console",Consolas,monospace;text-shadow:none;}
+#native #lt-blueprint {background:repeating-linear-gradient(0deg,rgba(255,255,255,0.078) 0px,rgba(255,255,255,0.078) 1px,rgba(0,0,0,0.0) 1px,rgba(0,0,0,0.0) 20px),repeating-linear-gradient(90deg,rgba(255,255,255,0.078) 0px,rgba(255,255,255,0.078) 1px,rgba(0,0,0,0.0) 1px,rgba(0,0,0,0.0) 20px),#0f3d7a;border-radius:6px;color:#d6e6ff;font:400 14px "Lucida Console",Consolas,monospace;text-shadow:none;}
+#native #lt-chalkboard {background:radial-gradient(ellipse at center,#2f5243,#1f3a2f);border-radius:6px;color:#e3ede6;font:400 14px "Segoe Print","Bradley Hand","Comic Sans MS",cursive;text-shadow:none;}
+#native #lt-newspaper {background:#eeece4;border-radius:6px;color:#2b2a26;font:400 14px "Times New Roman",Georgia,serif;text-shadow:none;}
+#native #lt-sakura {background:linear-gradient(180deg,#fff0f5,#ffd6e4);border-radius:6px;color:#7a3a56;font:400 14px Georgia,"Times New Roman",serif;text-shadow:none;}
+#native #lt-forest {background:linear-gradient(180deg,#0b1f14,#16382a 60%,#28523a);border-radius:6px;color:#c4e3cf;font:400 14px Georgia,"Times New Roman",serif;text-shadow:none;}
+#native #lt-lavender {background:linear-gradient(180deg,#1f1833,#3a2d5c);border-radius:6px;color:#ddd2f7;font:400 14px "Segoe UI",Tahoma,sans-serif;text-shadow:none;}
+#native #lt-mint {background:linear-gradient(180deg,#effcf6,#cdf1e1);border-radius:6px;color:#27574a;font:400 14px "Segoe UI",Tahoma,sans-serif;text-shadow:none;}
+#native #lt-coffee {background:radial-gradient(ellipse at top,#3b2619,#1d120b);border-radius:6px;color:#dcc3a8;font:400 14px Georgia,"Times New Roman",serif;text-shadow:none;}
+#native #lt-gold {background:linear-gradient(180deg,#0c0a05,#1c1609);border-radius:6px;color:#cfb56e;font:400 14px Georgia,"Times New Roman",serif;text-shadow:none;}
+#native #lt-ice {background:linear-gradient(180deg,#0e2a3f,#2b6a8c);border-radius:6px;color:#d9f3ff;font:400 14px "Segoe UI",Tahoma,sans-serif;text-shadow:none;}
+#native #lt-galaxy {background:radial-gradient(1px 1px at 20% 30%,#fff,rgba(0,0,0,0.0)),radial-gradient(1px 1px at 70% 15%,#fff,rgba(0,0,0,0.0)),radial-gradient(1px 1px at 45% 75%,#cdf,rgba(0,0,0,0.0)),radial-gradient(1px 1px at 88% 60%,#fff,rgba(0,0,0,0.0)),radial-gradient(ellipse at 70% 30%,rgba(74,31,122,0.533),rgba(0,0,0,0.0) 60%),radial-gradient(ellipse at 20% 80%,rgba(15,74,138,0.533),rgba(0,0,0,0.0) 60%),#05030f;border-radius:6px;color:#d2caff;font:400 14px "Segoe UI",Tahoma,sans-serif;text-shadow:none;}
+#native #lt-candy {background:linear-gradient(135deg,#5b2a86,#c2407f);border-radius:6px;color:#ffe0f2;font:400 14px "Trebuchet MS",Verdana,sans-serif;text-shadow:none;}
+#native #lt-handheld {background:repeating-linear-gradient(0deg,rgba(15,56,15,0.051) 0px,rgba(15,56,15,0.051) 1px,rgba(0,0,0,0.0) 1px,rgba(0,0,0,0.0) 3px),#9bbc0f;border-radius:6px;color:#1e4a1e;font:400 14px "Lucida Console",Consolas,monospace;text-shadow:none;}

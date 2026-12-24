@@ -304,6 +304,33 @@ async fn resolve(short: &str) -> Result<Link, &'static str> {
         .ok_or(FAILED)
 }
 /// Get what a link stands for.
+/// All songs behind a YouTube link; a playlist's or an album's with its name.
+pub(super) async fn youtube_songs(link: Link) -> Result<(Option<String>, Vec<Track>), String> {
+    if link.what == What::Song {
+        let mut rows: Vec<Track> = catalog::track(YT, &link.id).into_iter().collect();
+        let unnamed: Vec<String> = rows.iter().map(|t| t.title.clone()).collect();
+        ytm::enrich(&mut rows).await;
+        for (t, old) in rows.iter_mut().zip(unnamed) {
+            if t.title == old && !ytm::name_video(t).await {
+                return Err("YouTube doesn't have that video: it is private, removed or not \
+                            available in your country."
+                    .into());
+            }
+        }
+        return Ok((None, rows));
+    }
+    let id = match link.what {
+        What::Playlist => format!("VL{}", link.id),
+        _ => link.id.clone(),
+    };
+    let page = ytm::open(&id, None).await?;
+    let mut rows = page.rows;
+    if page.next.is_some() {
+        rows = ytm::songs(&id).await?
+    }
+    let name = if page.title.is_empty() { link.label() } else { page.title };
+    Ok((Some(name), rows))
+}
 async fn open(s: Arc<Services>, tok: Option<Token>, link: &Link) -> Result<Page, String> {
     let page = |title: String, sub: String, rows: Vec<Track>| Page {
         title,
@@ -462,6 +489,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "asks YouTube Music"]
+    fn a_link_gives_all_its_songs() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let get = |text: String| youtube_songs(parse(&text).unwrap());
+            let (name, one) = get("https://youtu.be/aqz-KE-bpKQ?t=3".into()).await.unwrap();
+            assert!(name.is_none() && one.len() == 1 && one[0].title.contains("Big Buck Bunny"));
+            assert!(one[0].artist == "Blender" && one[0].dur > 600_000, "{:?}", one[0]);
+            assert!(get("https://youtu.be/AAAAAAAAAAA".into()).await.is_err());
+            let (found, _) = ytm::search("Kevin MacLeod".into(), 3, None).await.unwrap();
+            let album = found.iter().find(|t| t.kind == "album").unwrap();
+            let (name, all) = get(format!("https://music.youtube.com/browse/{}", album.id)).await.unwrap();
+            println!("{name:?}: {} songs", all.len());
+            assert!(name.is_some() && all.iter().all(|t| !t.title.is_empty()) && !all.is_empty())
+        })
+    }
     #[test]
     fn links_of_every_service() {
         let id = "4uLU6hMCjMI75M1A2tKUQC";

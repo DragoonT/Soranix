@@ -269,7 +269,7 @@ fn score(want: &Wanted, t: &Track, song: bool) -> f64 {
     }
     sum.clamp(0., 1.)
 }
-type Found = Vec<(Track, f64)>;
+pub(super) type Found = Vec<(Track, f64)>;
 const SURE: f64 = 0.6;
 async fn find(want: Wanted) -> Result<Found, &'static str> {
     let q = format!(
@@ -349,7 +349,7 @@ fn kept<T>(f: impl FnOnce(&mut Kept) -> T) -> T {
         }))
     })
 }
-fn write_kept() {
+pub(super) fn write_kept() {
     kept(|k| {
         k.tidy(now());
         if let Ok(text) = serde_json::to_vec(k) {
@@ -635,6 +635,38 @@ impl Import {
         self.sum()
     }
 }
+impl App {
+    /// The YouTube Music song that is the same as this one: the user's pick, the one that plays for
+    /// it, or the best one there. `wait` runs what has to be asked.
+    pub(super) async fn on_youtube<F>(
+        &self,
+        t: &Track,
+        wait: impl FnOnce(futures_util::future::BoxFuture<'static, Result<Found, &'static str>>) -> F,
+    ) -> Result<Option<String>, &'static str>
+    where
+        F: std::future::Future<Output = Option<Result<Found, &'static str>>>,
+    {
+        if let Some(id) = self.matched(&t.id).filter(|_| t.service == SP) {
+            return Ok(Some(id));
+        }
+        let want = Wanted {
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            dur: t.dur,
+            list: String::new(),
+        };
+        let all = match kept(|k| k.get(&want, now())) {
+            Some(all) => all,
+            None => {
+                let all = wait(Box::pin(find(want.clone()))).await.ok_or("Stopped")??;
+                kept(|k| k.put(&want, &all, now()));
+                all
+            }
+        };
+        Ok(all.first().filter(|(_, s)| *s >= SURE).map(|(t, _)| t.id.clone()))
+    }
+}
 /// A file this window reads.
 pub(super) fn is_list(file: &Path) -> bool {
     let end = file.extension().map(|e| e.to_string_lossy().to_lowercase());
@@ -671,7 +703,7 @@ impl App {
         }
         tree.set_fixed_height_mode(true);
         tree.set_enable_search(false);
-        let view = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        let view = ui::scroller();
         view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         view.add(&tree);
         let state: Rc<std::cell::OnceCell<Rc<Import>>> = Default::default();

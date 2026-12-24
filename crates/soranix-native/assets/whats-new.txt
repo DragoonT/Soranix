@@ -17,12 +17,14 @@ LYRICS
 • Timing kept per song, "Sync" by clicking the line being sung, a list of lyrics to pick from
 
 LOOK
+• MilkDrop: 62 presets, your own .milk files, favorites, full screen, and the lyrics on the picture if you like
+• MilkDrop gives all its memory back as soon as you close it, and minimized windows cost next to nothing
 • Classic skins colour the playlist, the visualizer and the frames of the other windows
 
 WINDOWS
 • Media keys, the system's media display, taskbar buttons, start with Windows, a single copy, lower music while someone talks
 • A new Soranix starts in the language of your system
-• New versions are announced; you decide whether to open the download page
+• New versions install themselves when you say yes; settings and logins stay
 
 SHARING
 • Discord shows the cover and how far the song is; Last.fm songs wait on this computer while you are offline

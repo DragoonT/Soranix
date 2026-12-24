@@ -9,7 +9,7 @@ pub struct Table {
     shown: RefCell<Vec<Row>>,
     current: Rc<Cell<Option<usize>>>,
     /// The skin's colours for the rows and for the song that plays.
-    tint: Rc<RefCell<Option<[String; 2]>>>,
+    tint: Rc<RefCell<Option<[String; 4]>>>,
 }
 #[derive(Clone, PartialEq)]
 struct Row {
@@ -28,6 +28,8 @@ pub fn duration(ms: u64) -> String {
     }
 }
 impl Table {
+    /// The library's columns. Together they fit in it at its smallest.
+    pub const COLUMNS: [i32; 5] = [72, 100, 100, 88, 60];
     pub fn new(full: bool) -> Self {
         let mut types = vec![String::static_type(); 5];
         types.push(gtk::gdk_pixbuf::Pixbuf::static_type());
@@ -35,7 +37,7 @@ impl Table {
         let model = ListStore::new(&types);
         let tree = TreeView::with_model(&model);
         let current = Rc::new(Cell::new(None));
-        let tint: Rc<RefCell<Option<[String; 2]>>> = Default::default();
+        let tint: Rc<RefCell<Option<[String; 4]>>> = Default::default();
         if !full {
             tree.set_widget_name("playlist");
         }
@@ -43,9 +45,9 @@ impl Table {
         tree.set_enable_search(false);
         tree.selection().set_mode(gtk::SelectionMode::Multiple);
         let widths = if full {
-            [72, 110, 112, 110, 65]
+            Self::COLUMNS
         } else {
-            [22, 370, 0, 0, 60]
+            [22, 356, 0, 0, 74]
         };
         for (i, name) in ["#", "Title", "Artist", "Album", "Time"].iter().enumerate() {
             if widths[i] == 0 {
@@ -69,7 +71,7 @@ impl Table {
             gtk::prelude::TreeViewColumnExt::set_cell_data_func(
                 &col,
                 &r,
-                Some(Box::new(move |_, cell, model, iter| {
+                Some(Box::new(move |col, cell, model, iter| {
                     // Numbers come from the row's place: moving a row changes no other row.
                     let row = model.path(iter).and_then(|p| p.indices().first().copied());
                     if i == 0 {
@@ -83,7 +85,10 @@ impl Table {
                     if !full {
                         let on = now.get().is_some() && row.map(|r| r as usize) == now.get();
                         if let Some(own) = &*tint.borrow() {
-                            cell.set_property("foreground", &own[on as usize]);
+                            let tree = col.tree_view().and_then(|t| t.downcast::<TreeView>().ok());
+                            let picked = tree.is_some_and(|t| t.selection().iter_is_selected(iter));
+                            let color = &own[on as usize + 2 * picked as usize];
+                            cell.set_property("foreground", color);
                         } else if on {
                             cell.set_property("foreground", "#ffffff");
                         } else {
@@ -109,7 +114,7 @@ impl Table {
         });
         // Every row is as high as the first one, so long lists need no measuring.
         tree.set_fixed_height_mode(true);
-        let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        let scroll = ui::scroller();
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.add(&tree);
         Self {
@@ -163,6 +168,10 @@ impl Table {
             let width = least.max(if full { 72 } else { 22 });
             // (a wider one is the user's own choice)
             if col.fixed_width() < width || (!full && col.fixed_width() != width) {
+                // (GTK does not take the room from the title, which has what is left over)
+                if let Some(title) = tree.column(1).filter(|_| !full) {
+                    title.set_fixed_width(title.fixed_width() + col.fixed_width() - width)
+                }
                 col.set_fixed_width(width)
             }
         }
@@ -221,6 +230,17 @@ impl Table {
         }
         *shown = rows;
     }
+    /// The same rows in another order. The view stays where it is, and so do the pictures.
+    pub fn reorder(&self, order: &[usize]) {
+        let mut shown = self.shown.borrow_mut();
+        if shown.len() != order.len() {
+            return;
+        }
+        *shown = order.iter().map(|i| shown[*i].clone()).collect();
+        drop(shown);
+        let order: Vec<u32> = order.iter().map(|i| *i as u32).collect();
+        self.model.reorder(&order)
+    }
     /// Change the text of one row.
     pub fn set_row(&self, i: usize, t: &Track) {
         let row = self.row(t);
@@ -238,7 +258,7 @@ impl Table {
             self.model.set_value(&iter, 5, &pic.to_value());
         }
     }
-    pub fn set_tint(&self, colors: Option<[String; 2]>) {
+    pub fn set_tint(&self, colors: Option<[String; 4]>) {
         if *self.tint.borrow() != colors {
             self.tint.replace(colors);
             self.tree.queue_draw()
@@ -269,6 +289,161 @@ impl Table {
             .scroll_to_cell(Some(&path), TreeViewColumn::NONE, false, 0., 0.)
     }
 }
+/// A place that scrolls. The wheel moves it in one glide instead of in jumps.
+pub fn scroller() -> ScrolledWindow {
+    let sc = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    let glide: Rc<Glide> = Default::default();
+    sc.connect_scroll_event(move |sc, e| {
+        let by = match e.direction() {
+            gtk::gdk::ScrollDirection::Up => -1.,
+            gtk::gdk::ScrollDirection::Down => 1.,
+            gtk::gdk::ScrollDirection::Smooth => e.delta().1,
+            _ => 0.,
+        };
+        let sideways = e.state().contains(gtk::gdk::ModifierType::SHIFT_MASK);
+        if by == 0. || sideways || !glide.push(sc, by) {
+            return glib::Propagation::Proceed;
+        }
+        glib::Propagation::Stop
+    });
+    for bar in [sc.vscrollbar(), sc.hscrollbar()].into_iter().flatten() {
+        if let Ok(bar) = bar.downcast::<gtk::Scrollbar>() {
+            skinned_scrollbar(&bar)
+        }
+    }
+    sc
+}
+#[derive(Default)]
+struct Glide {
+    /// Where it goes.
+    to: Cell<f64>,
+    /// Where it is, finer than the pixels of the list.
+    at: Cell<f64>,
+    moves: Cell<bool>,
+}
+impl Glide {
+    /// Go on by this many clicks of the wheel; touchpads send small parts of one.
+    fn push(self: &Rc<Self>, sc: &ScrolledWindow, by: f64) -> bool {
+        let adj = sc.vadjustment();
+        let end = adj.upper() - adj.page_size();
+        if end <= adj.lower() {
+            return false;
+        }
+        let ahead = self.to.get() - self.at.get();
+        // Turning back takes effect at once.
+        if !self.moves.get() || ahead * by < 0. {
+            self.at.set(adj.value());
+            self.to.set(adj.value());
+        }
+        let step = (adj.page_size() / 4.).clamp(36., 96.);
+        self.to.set((self.to.get() + by * step).clamp(adj.lower(), end));
+        if self.moves.replace(true) {
+            return true;
+        }
+        let (me, last) = (self.clone(), Cell::new(None));
+        sc.add_tick_callback(move |_, clock| {
+            let now = clock.frame_time();
+            let past = last.replace(Some(now)).map_or(16_667, |l| now - l);
+            // (the user took the scroll bar, or the list jumped to a song)
+            let moved = (adj.value() - me.at.get()).abs() > 1.;
+            // (or it got shorter)
+            let to = me.to.get().min(adj.upper() - adj.page_size()).max(adj.lower());
+            if moved {
+                me.moves.set(false);
+                return glib::ControlFlow::Break;
+            }
+            let part = 1. - (-(past.clamp(1, 100_000) as f64) / 60_000.).exp();
+            let next = me.at.get() + (to - me.at.get()) * part;
+            let there = (to - next).abs() < 0.4;
+            me.at.set(if there { to } else { next });
+            me.moves.set(!there);
+            adj.set_value(me.at.get());
+            if there {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+        true
+    }
+}
+/// Counts the pictures while a long list is scrolled in a real window.
+#[test]
+#[ignore = "opens a window for some seconds"]
+fn a_long_list_glides() {
+    gtk::init().unwrap();
+    let w = gtk::Window::new(gtk::WindowType::Toplevel);
+    w.set_default_size(780, 340);
+    let table = Table::new(true);
+    let songs: Vec<_> = (0..3000)
+        .map(|i| Track { title: format!("Song number {i}"), artist: "Somebody".into(), dur: 200_000, ..Track::empty() })
+        .collect();
+    table.fill(&songs);
+    w.add(&table.scroll);
+    w.show_all();
+    // What GTK gets from a wheel (0) or from fingers on a touchpad (parts of a click).
+    let wheel = |tree: &TreeView, by: f64| {
+        use glib::translate::{ToGlibPtr, ToGlibPtrMut};
+        let mut e = gtk::gdk::Event::new(gtk::gdk::EventType::Scroll);
+        let seat = tree.display().default_seat().unwrap();
+        e.set_device(seat.pointer().as_ref());
+        // SAFETY: the event was made as a scroll event, and it owns the window it is given.
+        unsafe {
+            let raw: *mut gtk::gdk::ffi::GdkEvent = e.to_glib_none_mut().0;
+            let raw = raw as *mut gtk::gdk::ffi::GdkEventScroll;
+            (*raw).window = tree.bin_window().unwrap().to_glib_full();
+            (*raw).direction = if by == 0. {
+                gtk::gdk::ffi::GDK_SCROLL_DOWN
+            } else {
+                gtk::gdk::ffi::GDK_SCROLL_SMOOTH
+            };
+            (*raw).delta_y = by;
+        }
+        gtk::main_do_event(&mut e);
+    };
+    let seen: Rc<RefCell<Vec<(f64, f64)>>> = Default::default();
+    let (from, log) = (std::time::Instant::now(), seen.clone());
+    table.tree.connect_draw(move |tree, _| {
+        log.borrow_mut().push((from.elapsed().as_secs_f64() * 1000., tree.vadjustment().unwrap().value()));
+        glib::Propagation::Proceed
+    });
+    let (tree, n) = (table.tree.clone(), Cell::new(0));
+    let place = |tree: &TreeView| tree.vadjustment().unwrap().value();
+    let (clicks, touch) = (Rc::new(Cell::new(0.)), Rc::new(Cell::new(0.)));
+    let (c, t) = (clicks.clone(), touch.clone());
+    glib::timeout_add_local(Duration::from_millis(100), move || {
+        n.set(n.get() + 1);
+        if (10..30).contains(&n.get()) {
+            wheel(&tree, 0.);
+        }
+        if n.get() == 38 {
+            c.set(place(&tree));
+            for _ in 0..10 {
+                wheel(&tree, -0.1)
+            }
+        }
+        if n.get() == 48 {
+            t.set(place(&tree) - c.get());
+            gtk::main_quit()
+        }
+        glib::ControlFlow::Continue
+    });
+    gtk::main();
+    let seen = seen.borrow();
+    let on: Vec<_> = seen.iter().filter(|s| (1100. ..2900.).contains(&s.0)).collect();
+    let mut gaps: Vec<_> = on.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    let mut steps: Vec<_> = on.windows(2).map(|w| w[1].1 - w[0].1).collect();
+    gaps.sort_by(f64::total_cmp);
+    steps.sort_by(f64::total_cmp);
+    println!(
+        "{} pictures in 1.8 s; time between them: middle {:.1}, 95% {:.1}, longest {:.1} ms; steps: middle {:.1}, largest {:.1} px; ends at {}",
+        on.len(), gaps[gaps.len() / 2], gaps[gaps.len() * 95 / 100], gaps[gaps.len() - 1],
+        steps[steps.len() / 2], steps[steps.len() - 1], seen.last().unwrap().1
+    );
+    println!("20 clicks: {} px; ten tenths of one back: {} px", clicks.get(), touch.get());
+    assert!(on.len() > 80 && steps[0] >= 0.);
+    assert!(clicks.get() > 1000. && (touch.get() + clicks.get() / 20.).abs() < 2.);
+}
 pub fn button(label: &str, f: impl Fn() + 'static) -> gtk::Button {
     let b = plain_button(label, f);
     classic_button(&b);
@@ -288,50 +463,29 @@ pub fn menu(actions: Vec<(String, Box<dyn Fn()>)>) {
 }
 pub fn built(actions: Vec<(String, Box<dyn Fn()>)>) -> gtk::Menu {
     let m = popup::popup();
-    for (name, cb) in actions {
-        let item = gtk::MenuItem::with_label(&name);
-        item.connect_activate(move |_| cb());
-        m.append(&item)
-    }
+    popup::fill(&m, actions);
     m
 }
 pub type Actions = Vec<(String, Box<dyn Fn()>)>;
-pub fn frame(p: &Player, c: &cairo::Context, title: &str, w: i32, h: i32) {
+/// How high the title bars of the windows are, rolled up too.
+pub(super) const BARS: [i32; 7] = [28, 40, 30, 26, 28, 26, 26];
+/// `front`: it is the window in use; `close`: its X is held down.
+pub fn frame(
+    p: &Player,
+    c: &cairo::Context,
+    title: &str,
+    (w, h): (i32, i32),
+    [front, close]: [bool; 2],
+) {
     if p.classic && w > 275 {
-        return super::classic::frame(p, c, title, w, h);
+        return super::classic::frame(p, c, title, (w, h), [front, close]);
+    }
+    if skin::paint::frame(p, c, title, (w, h), front, close) {
+        return;
     }
     let pal = skin::palette(&p.art);
     let rgb = |[r, g, b]: [u8; 3]| (r as f64 / 255., g as f64 / 255., b as f64 / 255.);
-    if p.art.contains_key("gen") {
-        let b = skin::blitter(&p.art, c);
-        for i in (0..w).step_by(25) {
-            b("gen", 104, 0, 25, 20, i, 0);
-            b("gen", 127, 72, 25, 14, i, h - 14)
-        }
-        for i in (20..h - 14).step_by(29) {
-            b("gen", 127, 42, 11, 29, 0, i);
-            b("gen", 139, 42, 8, 29, w - 8, i)
-        }
-        b("gen", 0, 0, 25, 20, 0, 0);
-        b("gen", 130, 0, 25, 20, w - 25, 0);
-        b("gen", 0, 42, 125, 14, 0, h - 14);
-        b("gen", 0, 57, 125, 14, w - 125, h - 14);
-        b("gen", 148, 42, 9, 9, w - 11, 3);
-        c.select_font_face("Arial", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-        c.set_font_size(if w > 275 { 14. } else { 9. });
-        let width = c.text_extents(title).map(|t| t.width()).unwrap_or(100.);
-        let x = (w as f64 - width) / 2.;
-        let (pr, pg, pb) = rgb(pal.panel);
-        c.set_source_rgb(pr * 0.72, pg * 0.72, pb * 0.72);
-        c.rectangle(x - 6., 1., width + 12., if w > 275 { 20. } else { 12. });
-        let _ = c.fill();
-        let (lr, lg, lb) = rgb(pal.label);
-        c.set_source_rgb(lr, lg, lb);
-        c.move_to(x, if w > 275 { 16. } else { 12. });
-        let _ = c.show_text(title);
-        return;
-    }
-    // Skin has no gen.bmp: draw a matching beveled frame from its sampled palette.
+    // A skin without a frame, and none is made for it: a matching beveled frame from its sampled palette.
     let (pr, pg, pb) = rgb(pal.panel);
     let (hr, hg, hb) = rgb(pal.head);
     let (hir, hig, hib) = rgb(pal.border_hi);
@@ -367,9 +521,8 @@ pub fn frame(p: &Player, c: &cairo::Context, title: &str, w: i32, h: i32) {
     c.line_to(0.5, hf - 0.5);
     let _ = c.stroke();
     // Title text + Winamp-style decorative horizontal bars
-    c.select_font_face("Arial", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    c.set_font_size(if w > 275 { 13. } else { 9. });
-    let width = c.text_extents(title).map(|t| t.width()).unwrap_or(100.);
+    let words = skin::Words::new(c, title, if w > 275 { 13. } else { 9. }, true);
+    let width = words.width;
     let tx = (wf - width) / 2.;
     for (x0, x1) in [(12., tx - 10.), (tx + width + 10., wf - 18.)] {
         if x1 > x0 + 6. {
@@ -386,8 +539,7 @@ pub fn frame(p: &Player, c: &cairo::Context, title: &str, w: i32, h: i32) {
         }
     }
     c.set_source_rgb(lr, lg, lb);
-    c.move_to(tx, if w > 275 { 15. } else { 12. });
-    let _ = c.show_text(title);
+    words.show(c, tx, if w > 275 { 15. } else { 12. });
     // Beveled close button at (w - 11, 3, 9, 9)
     let bx = wf - 12.;
     c.set_source_rgb(pr, pg, pb);
@@ -429,6 +581,24 @@ pub(super) fn area_at(x: i32, y: i32, w: i32, h: i32) -> gtk::gdk::Rectangle {
         })
         .unwrap_or_else(workarea)
 }
+/// The player's small visualizer, and its line with the song's name, in the player's own
+/// 275 × 116 pixels.
+fn on_visual(x: i32, y: i32) -> bool {
+    (19..=104).contains(&x) && (43..=64).contains(&y)
+}
+fn on_title(x: i32, y: i32) -> bool {
+    (107..=266).contains(&x) && (21..=39).contains(&y)
+}
+#[test]
+fn clicks_on_the_display_dont_mix() {
+    // The time, the visualizer under it, the letters beside them, the song's name.
+    assert!(on_visual(24, 43) && on_visual(98, 63) && on_visual(104, 64));
+    assert!(!on_visual(60, 42) && !on_visual(17, 50) && !on_visual(60, 72));
+    assert!(on_title(111, 28) && on_title(266, 39) && !on_title(104, 30) && !on_title(150, 45));
+    for (x, y) in [(107, 21), (266, 39), (19, 43), (104, 64)] {
+        assert!(controls::button_at(0, false, x, y) == controls::Button::None)
+    }
+}
 impl App {
     pub(super) fn area_of(&self, i: usize) -> gtk::gdk::Rectangle {
         let w = &self.windows[i];
@@ -467,42 +637,36 @@ impl App {
     }
     pub fn apply_window_shapes(&self) {
         let p = self.p.borrow();
-        let rolled = self.rolls.borrow();
-        for (idx, polys, base_h) in [
-            (
-                0usize,
-                if p.shaded {
-                    &p.regions.windowshade
-                } else {
-                    &p.regions.normal
-                },
-                if p.shaded { 14 } else { 116 },
-            ),
-            (
-                4usize,
-                if rolled.contains_key(&4) {
-                    &p.regions.equalizer_ws
-                } else {
-                    &p.regions.equalizer
-                },
-                if rolled.contains_key(&4) { 14 } else { 116 },
-            ),
+        let (shapes, rolled) = (&p.art.look.shapes, self.rolls.borrow().contains_key(&4));
+        for (i, up, whole, strip) in [
+            (0, p.shaded, &shapes.normal, &shapes.windowshade),
+            (4, rolled, &shapes.equalizer, &shapes.equalizer_ws),
         ] {
-            let Some(win) = self.windows.get(idx) else {
-                continue;
-            };
-            let w = self.views[idx].width_request();
-            let h = self.views[idx].height_request();
-            let shape = skin::build_shape_region(polys, 275, base_h, w, h);
+            let mut form = if up { (strip, 14) } else { (whole, 116) };
+            if i == 0 && p.mini_bar() {
+                form.1 = classic::MINI
+            }
+            let (rects, high) = form;
+            let (view, win) = (&self.views[i], &self.windows[i]);
+            let size = (view.width_request(), view.height_request());
+            let own = self.modern_shape(i);
+            let shape = own.unwrap_or_else(|| skin::shape(rects.as_ref(), (275, high), size));
             win.shape_combine_region(shape.as_ref());
             win.input_shape_combine_region(shape.as_ref());
         }
     }
     pub fn theme(&self) {
+        {
+            let mut p = self.p.borrow_mut();
+            p.color = p.home();
+        }
         self.apply_lyrics_theme();
+        self.apply_comments_theme();
+        self.milk_frame();
         let p = self.p.borrow();
         let pal = skin::palette(&p.art);
-        let css = include_str!("player.css")
+        let dress = |of: usize| {
+            include_str!("player.css")
             .replace(
                 "CLASSIC_PANEL",
                 if p.classic {
@@ -519,44 +683,79 @@ impl App {
                     "HEADBG"
                 },
             )
+            .replace("LYR_INK", &skin::hex(lyrics::tint(0xf8, 0, of)))
+            .replace("LYR_FOCUS", &skin::hex(lyrics::tint(0xaa, 0, of)))
             .replace("CLASSIC_INK", if p.classic { "#1b2031" } else { "LABEL" })
-            .replace("ACCENT", COLORS[p.service])
+            .replace(
+                "ACCENT",
+                &if p.classic {
+                    COLORS[of].to_owned()
+                } else {
+                    skin::hex(p.art.look.colors["lcdText"])
+                },
+            )
             .replace("PANEL", &skin::hex(pal.panel))
             .replace("FIELD", &skin::hex(pal.field))
             .replace("HEADBG", &skin::hex(pal.head))
             .replace("LABEL", &skin::hex(pal.label))
-            .replace("SELECTED", &skin::hex(pal.selected));
-        let mut css = css;
-        let own = (!p.classic).then(|| p.art.list());
-        let tint = own.map(|l| [skin::hex(l.normal), skin::hex(l.current)]);
-        if let Some(l) = own {
-            let [normal, current, back, selected] =
-                [l.normal, l.current, l.back, l.selected].map(skin::hex);
-            let [text, field, picked] = p.art.items().map(skin::hex);
-            let label = skin::hex(pal.label);
-            css.push_str(&format!(
-                "#native treeview {{background:{field};color:{text};}}
-#native treeview:selected {{background:{picked};color:{text};}}
-#native #sidebar button {{background:{field};color:{text};}}
-#native #sidebar button:hover, #native #sidebar button#active {{background:{picked};color:{text};}}
-#native treeview#playlist {{background:{back};color:{normal};}}
-#native treeview#playlist:selected {{background:{selected};color:{normal};}}
-#native #heading, #native #song, #native #artist, #native #status {{color:{label};}}
-#native #sidebar #status {{color:{text};}}
-#native #Skin {{background:{back};color:{normal};}}
-#corner {{background:{back};border-color:{normal};}}
-#corner-title {{color:{current};}}
-#corner-text {{color:{normal};}}
-"
-            ))
+            .replace("SELECTED", &skin::hex(pal.selected))
+        };
+        let mut css = dress(p.color);
+        let look = &p.art.look;
+        let tint = (!p.classic).then(|| {
+            ["plNormal", "plCurrent", "plSelText", "plSelCur"].map(|k| skin::hex(look.colors[k]))
+        });
+        if !p.classic {
+            let mut own = include_str!("skin.css").to_owned();
+            for (name, key) in [("@btnFace@", "btn"), ("@btnDFace@", "btnD"), ("@btnOnFace@", "btnOn")] {
+                let face = p.art.get(key).map_or([128; 3], |b| b.face());
+                own = own.replace(name, &skin::hex(face))
+            }
+            let font = look.font.as_ref();
+            let font = font.map_or(String::new(), |f| format!("font-family:\"{f}\",Arial,sans-serif;"));
+            own = own.replace("@plFont@", &font);
+            for (name, c) in &look.colors.0 {
+                own = own.replace(&format!("@{name}@"), &skin::hex(*c))
+            }
+            css.push_str(&own)
         }
+        if let Some(f) = font::text_font() {
+            css = f.wear(&css)
+        }
+        if p.classic && p.color != p.service {
+            let mut own = dress(p.service);
+            if let Some(f) = font::text_font() {
+                own = f.wear(&own)
+            }
+            css.push_str(&for_library(&own))
+        }
+        // (the lyrics' themes have fonts of their own)
+        css.push_str(include_str!("lyrics/themes.css"));
+        if let Some(s) = gtk::Settings::default() {
+            // (a skin's scrollbars have a place of their own beside the list)
+            s.set_property("gtk-overlay-scrolling", p.classic)
+        }
+        // The groove of the playlist's handle is a part of the skin: always there.
+        let bar = if p.classic {
+            gtk::PolicyType::Automatic
+        } else {
+            gtk::PolicyType::Always
+        };
+        self.playlist.scroll.set_policy(gtk::PolicyType::Never, bar);
         drop(p);
-        self.playlist.set_tint(tint.clone());
-        self.next.set_tint(tint);
+        self.playlist.set_tint(tint);
         if let Err(e) = self.css.load_from_data(css.as_bytes()) {
             eprintln!("{e}")
         }
         self.apply_window_shapes();
+        if !self.rolls.borrow().contains_key(&2) {
+            let list = &self.views[2];
+            self.resize_panel(2, list.width_request(), list.height_request())
+        }
+        if !self.rolls.borrow().contains_key(&3) {
+            let library = &self.views[3];
+            self.resize_panel(3, library.width_request(), library.height_request())
+        }
         self.redraw();
     }
     pub fn layout(&self, restore: bool) {
@@ -590,6 +789,9 @@ impl App {
         // Older previews stored six windows with Up Next in the equalizer slot.
         let restore = restore && cfg.positions.len() == self.windows.len();
         for (i, w) in self.windows.iter().enumerate() {
+            if i == 1 {
+                continue; // (no window: the playlist shows what comes next)
+            }
             let size = if restore {
                 cfg.sizes.get(i).copied()
             } else {
@@ -648,6 +850,15 @@ impl App {
     }
     pub fn setup(self: &Rc<Self>) {
         self.connect_window_group();
+        self.playlist.scroll.set_widget_name("list-scroll");
+        for (w, view) in self.windows.iter().zip(&self.views) {
+            // (a skin's title bar is dim in the windows you don't use)
+            let view = view.clone();
+            w.connect_is_active_notify(move |_| view.queue_draw());
+        }
+        let view = self.views[2].clone();
+        let picked = self.playlist.tree.selection();
+        picked.connect_changed(move |_| view.queue_draw());
         if let Some(screen) = gtk::gdk::Screen::default() {
             let weak = Rc::downgrade(self);
             screen.connect_monitors_changed(move |_| {
@@ -685,7 +896,7 @@ impl App {
                 gtk::gdk::DragAction::COPY,
             );
             w.connect_drag_data_received(move |_, _, _, _, data, _, _| {
-                let mut files = vec![];
+                let (mut files, mut skins) = (vec![], vec![]);
                 if let Some(text) = data.text() {
                     match links::parse(&text) {
                         Some(link) => a.play_link(link),
@@ -707,11 +918,8 @@ impl App {
                     if path.is_dir() {
                         files.push(path)
                     } else if path.is_file() {
-                        if path
-                            .extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case("wsz"))
-                        {
-                            a.import_skin(&path)
+                        if skin_browser::may_be(&path) {
+                            skins.push(path)
                         } else if import::is_list(&path) {
                             a.import_list(Some(&path));
                             return;
@@ -719,6 +927,9 @@ impl App {
                             files.push(path)
                         }
                     }
+                }
+                if !skins.is_empty() {
+                    a.add_skins(skins)
                 }
                 if !files.is_empty() {
                     // On the playlist they are added. Elsewhere they play when the library is
@@ -766,21 +977,34 @@ impl App {
             let a = self.clone();
             // The window's frame, drawn once for its size and skin: it costs more than
             // everything inside it.
-            let kept: RefCell<Option<([i32; 3], cairo::Surface)>> = Default::default();
+            let kept: RefCell<Option<([i32; 4], cairo::Surface)>> = Default::default();
             v.connect_draw(move |view, c| {
+                if a.draw_modern(i, c) {
+                    return glib::Propagation::Stop;
+                }
                 let (width, height) = (view.width_request(), view.height_request());
                 let p = a.p.borrow();
+                let close = p.bar == Some((i, controls::Button::Close));
+                let state = [a.windows[i].is_active(), close];
+                let mut seen = skin::Seen {
+                    front: state[0],
+                    rolled: a.rolls.borrow().contains_key(&i),
+                    on_top: a.cfg.borrow().on_top,
+                    double: width >= 550,
+                    picked: 0,
+                };
                 let frame = |c: &cairo::Context, title: &str| {
-                    let key = [width, height, p.look];
+                    let now = state[0] as i32 + 2 * close as i32;
+                    let key = [width, height, p.look, now];
                     let mut kept = kept.borrow_mut();
                     if kept.as_ref().is_none_or(|k| k.0 != key) {
                         let alpha = cairo::Content::ColorAlpha;
                         let new = c.target().create_similar(alpha, width, height);
                         let Ok(new) = new else {
-                            return ui::frame(&p, c, title, width, height);
+                            return ui::frame(&p, c, title, (width, height), state);
                         };
                         if let Ok(c) = cairo::Context::new(&new) {
-                            ui::frame(&p, &c, title, width, height)
+                            ui::frame(&p, &c, title, (width, height), state)
                         }
                         *kept = Some((key, new));
                     }
@@ -794,18 +1018,20 @@ impl App {
                     0 => {
                         let z = width as f64 / 550.;
                         c.scale(z, z);
-                        p.draw(c);
-                        if !p.shaded {
-                            skin::options(c, a.cfg.borrow().on_top, width >= 550)
+                        p.draw(c, seen);
+                        if !p.shaded && p.classic {
+                            classic::letters(&p, c, seen.on_top, seen.double)
                         }
                     }
-                    1 => {
-                        c.scale(2., 2.);
-                        ui::frame(&p, c, "SORANIX UP NEXT", 275, 116)
+                    1 => {}
+                    2 => {
+                        let songs = &p.queue.tracks;
+                        let picked = a.playlist.selected();
+                        seen.picked = picked.iter().filter_map(|i| songs.get(*i)).map(|t| t.dur).sum();
+                        skin::playlist(&p, c, width / 2, height.max(222) / 2 - 38, seen)
                     }
-                    2 => skin::playlist(&p, c, width / 2, height.max(222) / 2 - 38),
                     3 => frame(c, "SORANIX LIBRARY"),
-                    4 => skin::equalizer(&p, c),
+                    4 => skin::equalizer(&p, c, seen),
                     6 => frame(c, "SORANIX NOW PLAYING"),
                     _ => {
                         frame(c, "VISUALIZER");
@@ -815,43 +1041,15 @@ impl App {
                 let _ = c.restore();
                 if matches!(i, 0 | 2 | 3 | 5 | 6)
                     && !(i == 0 && p.shaded)
-                    && !a.rolls.borrow().contains_key(&i)
+                    && !seen.rolled
+                    // (a skin's frame has its own marks in the corner)
+                    && (p.classic || (i != 0 && p.art.look.bottom.is_none()))
                 {
                     resize::draw_grip(&p, c, width, height);
                 }
                 glib::Propagation::Stop
             });
             match i {
-                1 => {
-                    put(&fixed, &self.next.scroll, 25, 40, 503, 138);
-                    let a = self.clone();
-                    put(
-                        &fixed,
-                        &button("RELOAD", move || a.refresh_queue()),
-                        25,
-                        182,
-                        88,
-                        24,
-                    );
-                    let a = self.clone();
-                    put(
-                        &fixed,
-                        &button("ADD", move || a.windows[3].present()),
-                        119,
-                        182,
-                        56,
-                        24,
-                    );
-                    let a = self.clone();
-                    put(
-                        &fixed,
-                        &button("QUEUE", move || a.queue_window()),
-                        181,
-                        182,
-                        76,
-                        24,
-                    );
-                }
                 2 => put(
                     &fixed,
                     &self.playlist.scroll,
@@ -890,6 +1088,9 @@ impl App {
             );
             let a = self.clone();
             v.connect_button_press_event(move |_, e| {
+                if a.modern_press(i, e) {
+                    return glib::Propagation::Stop;
+                }
                 let (x, y) = e.position();
                 let scale = if i == 0 {
                     550. / a.views[0].width_request() as f64
@@ -898,20 +1099,15 @@ impl App {
                 };
                 let (x, y) = ((x * scale) as i32, (y * scale) as i32);
                 let w = &a.windows[i];
-                if i == 0
-                    && !a.p.borrow().shaded
-                    && (20..38).contains(&x)
-                    && (48..124).contains(&y)
-                    && e.button() == 1
-                {
-                    if e.event_type() == gtk::gdk::EventType::ButtonPress {
-                        a.player_option((y - 48) * 5 / 76)
-                    }
+                if i == 0 && y >= 28 && a.p.borrow().mini_bar() {
+                    a.mini_press(e, x / 2, y / 2);
                     return glib::Propagation::Stop;
                 }
                 if e.button() == 3 {
-                    if i == 0 && (48..=196).contains(&x) && (86..=126).contains(&y) {
+                    if i == 0 && on_visual(x / 2, y / 2) {
                         a.mini_menu()
+                    } else if i == 0 && !a.p.borrow().shaded && logo::at(x / 2, y / 2) {
+                        a.logo_ticks()
                     } else if i == 5 {
                         a.visual_menu()
                     } else if i == 0 && (222..=532).contains(&x) && (42..=78).contains(&y) {
@@ -925,25 +1121,53 @@ impl App {
                     }
                     return glib::Propagation::Stop;
                 }
-                if i == 0 && e.button() == 1 && (48..=196).contains(&x) && (86..=126).contains(&y) {
-                    let serial = a.mini_click.get().wrapping_add(1);
-                    a.mini_click.set(serial);
-                    if e.event_type() == gtk::gdk::EventType::DoubleButtonPress {
-                        a.toggle(5)
-                    } else if e.event_type() == gtk::gdk::EventType::ButtonPress {
-                        let app = a.clone();
-                        glib::timeout_add_local_once(Duration::from_millis(260), move || {
-                            if app.mini_click.get() == serial {
-                                let mut p = app.p.borrow_mut();
-                                p.mini_vis = (p.mini_vis + 1) % 3;
-                                drop(p);
-                                app.views[0].queue_draw();
-                            }
-                        });
+                if i == 0 && e.button() == 1 && on_visual(x / 2, y / 2) {
+                    match e.event_type() {
+                        gtk::gdk::EventType::ButtonPress => a.visual_click(),
+                        gtk::gdk::EventType::DoubleButtonPress => a.visual_twice(),
+                        _ => {}
                     }
                     return glib::Propagation::Stop;
                 }
-                if y < [28, 40, 30, 26, 28, 26, 26][i] {
+                if i == 4 && e.button() == 1 && a.rolls.borrow().contains_key(&4) {
+                    if a.grab_at(4, x / 2, y / 2) != controls::Grab::None {
+                        a.click(4, x / 2, y / 2, false);
+                        return glib::Propagation::Stop;
+                    }
+                }
+                if i != 0 && e.button() == 1 {
+                    let b = a.bar_at(i, x / 2, y / 2);
+                    if b != controls::Button::None {
+                        if e.event_type() == gtk::gdk::EventType::ButtonPress {
+                            a.button_down(i, b, (x / 2, y / 2))
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                }
+                let alt = e.state().contains(gtk::gdk::ModifierType::MOD1_MASK);
+                if i == 0 && y < 28 && alt && (36..486).contains(&x) && a.p.borrow().art.look.has.egg {
+                    if e.event_type() == gtk::gdk::EventType::ButtonPress {
+                        let mut p = a.p.borrow_mut();
+                        p.egg = !p.egg
+                    }
+                    a.views[0].queue_draw();
+                    return glib::Propagation::Stop;
+                }
+                // (rolled up, the strip's own small buttons are between them)
+                let small = i == 0 && a.p.borrow().mini_bar();
+                let own = i == 0 && a.p.borrow().classic;
+                let strip = i == 0 && a.p.borrow().shaded && !small && !own && (336..=488).contains(&x);
+                if i == 0 && y < 28 && e.button() == 1 && !strip {
+                    let b = a.button_here(0, x / 2, y / 2);
+                    if b != controls::Button::None {
+                        // (a quick second click isn't a double click on the title)
+                        if e.event_type() == gtk::gdk::EventType::ButtonPress {
+                            a.button_down(0, b, (x / 2, y / 2))
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                }
+                if y < BARS[i] {
                     if x > (if i == 0 { 550 } else { w.size().0 })
                         - if matches!(i, 3 | 5 | 6) { 22 } else { 24 }
                     {
@@ -956,6 +1180,7 @@ impl App {
                         a.menu()
                     } else if i == 0
                         && a.p.borrow().shaded
+                        && !own
                         && (336..=488).contains(&x)
                         && e.button() == 1
                     {
@@ -979,9 +1204,13 @@ impl App {
                         || e.event_type() == gtk::gdk::EventType::DoubleButtonPress
                     {
                         a.drag.take();
-                        a.shade(i);
+                        if i == 0 && a.mini.borrow().is_some() {
+                            a.mini_mode()
+                        } else {
+                            a.shade(i)
+                        }
                     } else if i == 0 && x >= 486 {
-                        a.minimize_group();
+                        a.mini_mode();
                     } else if e.button() == 1 {
                         a.begin_drag(i, e);
                     }
@@ -991,6 +1220,10 @@ impl App {
                             a.controls.grab.set(controls::Grab::None);
                             a.set_band(n, 0.)
                         }
+                    }
+                    let twice = e.event_type() == gtk::gdk::EventType::DoubleButtonPress;
+                    if i == 0 && e.button() == 1 && twice && on_title(x / 2, y / 2) {
+                        a.player_option(2)
                     }
                     // GTK also sends synthetic double/triple presses after the physical press.
                     if e.event_type() != gtk::gdk::EventType::ButtonPress {
@@ -1003,6 +1236,9 @@ impl App {
             let a = self.clone();
             v.add_events(gtk::gdk::EventMask::SCROLL_MASK);
             v.connect_scroll_event(move |_, e| {
+                if a.modern_wheel(i, e) {
+                    return glib::Propagation::Stop;
+                }
                 let sign = match e.direction() {
                     gtk::gdk::ScrollDirection::Up => 1.,
                     gtk::gdk::ScrollDirection::Down => -1.,
@@ -1032,14 +1268,55 @@ impl App {
                 }
                 glib::Propagation::Stop
             });
+            if matches!(i, 0 | 4) {
+                self.modern_listen(i, v)
+            }
+            if i == 0 {
+                v.add_events(gtk::gdk::EventMask::POINTER_MOTION_MASK | gtk::gdk::EventMask::LEAVE_NOTIFY_MASK);
+                let a = self.clone();
+                v.connect_leave_notify_event(move |_, e| {
+                    // (the switch opens: the mouse is still there)
+                    if e.mode() == gtk::gdk::CrossingMode::Normal {
+                        a.logo_over(false)
+                    }
+                    glib::Propagation::Proceed
+                });
+                v.set_has_tooltip(true);
+                let a = self.clone();
+                v.connect_query_tooltip(move |v, x, y, _, tip| {
+                    let (x, y) = a.on_player((x as f64, y as f64));
+                    if a.is_modern() || a.p.borrow().shaded || !logo::at(x, y) {
+                        return false;
+                    }
+                    let z = v.width_request() as f64 / 275.;
+                    let [x, y, side] = [247., 86., 23.].map(|n| (n * z) as i32);
+                    tip.set_tip_area(&gtk::gdk::Rectangle::new(x, y, side, side));
+                    tip.set_text(Some(&a.logo_says()));
+                    true
+                });
+            }
             let a = self.clone();
-            v.connect_button_release_event(move |_, _| {
+            v.connect_button_release_event(move |_, e| {
                 a.drag.take();
+                if a.modern_release(i, e.position()) {
+                    return glib::Propagation::Stop;
+                }
                 a.slide_end();
+                a.button_up();
                 glib::Propagation::Proceed
             });
             let a = self.clone();
             v.connect_motion_notify_event(move |_, e| {
+                if a.modern_place(i).is_some() {
+                    if !(e.state().contains(gtk::gdk::ModifierType::BUTTON1_MASK) && a.move_drag(e.root())) {
+                        a.modern_move(i, e.position());
+                    }
+                    return glib::Propagation::Stop;
+                }
+                if i == 0 {
+                    let (x, y) = a.on_player(e.position());
+                    a.logo_over(logo::at(x, y) && !a.p.borrow().shaded)
+                }
                 if !e.state().contains(gtk::gdk::ModifierType::BUTTON1_MASK) {
                     return glib::Propagation::Proceed;
                 }
@@ -1052,67 +1329,44 @@ impl App {
                 } else {
                     0.5
                 };
-                a.click(i, (x * z) as i32, (y * z) as i32, true);
+                let (x, y) = ((x * z).floor() as i32, (y * z).floor() as i32);
+                if !a.button_drag(i, x, y) {
+                    a.click(i, x, y, true)
+                }
                 glib::Propagation::Stop
             });
         }
         // An empty playlist says how songs get in it. (Drawn after the list, not below it.)
         let a = Rc::downgrade(self);
         self.playlist.tree.connect_local("draw", true, move |v| {
-            let empty = |a: &Rc<App>| a.p.borrow().list().tracks.is_empty();
+            let empty = |a: &Rc<App>| a.p.borrow().queue.tracks.is_empty();
             if let (Some(a), Ok(tree), Ok(c)) = (a.upgrade().filter(empty), v[0].get(), v[1].get())
             {
                 a.draw_hint(&tree, &c)
             }
             Some(false.to_value())
         });
-        for (i, t) in [&self.playlist, &self.next].iter().enumerate() {
-            let a = self.clone();
-            t.tree.connect_row_activated(move |_, path, _| {
-                let row = path.indices()[0] as usize;
-                let index = if i == 0 {
-                    Some(row)
-                } else {
-                    a.p.borrow().queue.upcoming().get(row).copied()
-                };
-                if let Some(index) = index {
-                    // In "Up next" the songs after the one picked stay as they are listed.
-                    a.play_row(index, i == 1)
-                }
-            });
-            let a = self.clone();
-            if i == 0 {
-                self.drag_from(t, false)
+        let a = self.clone();
+        let tree = &self.playlist.tree;
+        tree.connect_row_activated(move |_, path, _| a.play_row(path.indices()[0] as usize, false));
+        self.drag_from(&self.playlist, false);
+        let a = self.clone();
+        tree.connect_button_press_event(move |tree, e| {
+            if e.button() != 3 {
+                return glib::Propagation::Proceed;
             }
-            t.tree.connect_button_press_event(move |tree, e| {
-                if e.button() != 3 {
-                    return glib::Propagation::Proceed;
-                }
-                let (x, y) = e.position();
-                let Some((Some(path), _, _, _)) = tree.path_at_pos(x as i32, y as i32) else {
-                    return glib::Propagation::Proceed;
-                };
-                let row = path.indices()[0] as usize;
-                let rows = if i == 0 {
-                    let picked = tree.selection();
-                    if !picked.path_is_selected(&path) {
-                        picked.unselect_all();
-                        picked.select_path(&path)
-                    }
-                    a.playlist.selected()
-                } else {
-                    a.p.borrow()
-                        .queue
-                        .upcoming()
-                        .get(row)
-                        .copied()
-                        .into_iter()
-                        .collect()
-                };
-                a.song_menu(rows, i == 1);
-                glib::Propagation::Stop
-            });
-        }
+            let (x, y) = e.position();
+            let Some((Some(path), _, _, _)) = tree.path_at_pos(x as i32, y as i32) else {
+                return glib::Propagation::Proceed;
+            };
+            let picked = tree.selection();
+            if !picked.path_is_selected(&path) {
+                picked.unselect_all();
+                picked.select_path(&path)
+            }
+            a.song_menu(a.playlist.selected(), false);
+            glib::Propagation::Stop
+        });
     }
     fn draw_hint(&self, tree: &gtk::TreeView, c: &gtk::cairo::Context) {
         let text = "Playlist is empty. Press ADD or Eject to open your library.";
@@ -1133,6 +1387,11 @@ impl App {
         drop(p);
         self.flash(&format!("VOLUME: {:.0}%", v * 100.), 1000);
         self.redraw();
+        // (through the equalizer the volume is Soranix's own)
+        #[cfg(windows)]
+        if let Some(s) = self.soloist_playing().filter(|s| s.direct()) {
+            s.volume(v)
+        }
         if !external && !self.catalog.has_connect_device() {
             return;
         }
@@ -1148,6 +1407,7 @@ impl App {
     }
     pub(super) fn seek_to(self: &Rc<Self>, f: f64) {
         let f = f.clamp(0., 1.);
+        self.forget_goal();
         if !self.librespot_command("Seek", Some(f))
             && !self.external_command("Seek", Some(f))
             && !self.spotify_web_command("Seek", Some(f))
@@ -1176,11 +1436,12 @@ impl App {
             }
             0 | 4 => self.advance(n == 0, false),
             1 if state == State::Playing => self.seek_to(0.),
-            1 if external || sp_connect => {
-                if !self.external_command("Play", None) {
-                    self.spotify_web_command("Play", None);
-                }
+            1 if self.catalog.opening(self.play_id.get()) => {
+                // Pressing again would only start the wait anew.
+                self.say("Still opening the Spotify app…", 8000)
             }
+            // (an app that is gone has no song to go on with: then it starts below)
+            1 if self.external_command("Play", None) => {}
             1 if state == State::Paused => self.pause(),
             1 if self.librespot_command("Play", None) => {}
             1 => {
@@ -1190,7 +1451,7 @@ impl App {
                 let old = self.cfg.borrow_mut().cue.take();
                 let empty = {
                     let p = self.p.borrow();
-                    p.queue.tracks.is_empty() && p.list().tracks.is_empty()
+                    p.queue.tracks.is_empty()
                 };
                 if empty {
                     if let Some((file, pos)) = old {
@@ -1206,10 +1467,7 @@ impl App {
                 let picked = self.playlist.selected().first().copied();
                 {
                     let mut p = self.p.borrow_mut();
-                    let same = p.own.is_none() && picked == p.queue.index();
-                    let picked = picked.filter(|_| !same);
-                    if let Some(row) = picked.or((p.queue.tracks.is_empty()).then_some(0)) {
-                        p.back_to_list();
+                    if let Some(row) = picked.filter(|_| picked != p.queue.index()) {
                         p.queue.select(row);
                         self.resume_at.set(None);
                     }
@@ -1226,6 +1484,38 @@ impl App {
             }
             _ => self.toggle(3),
         }
+    }
+    /// A click on the small visualizer: its next look (bars, a line, off), once it is sure that
+    /// no second click makes it a double-click.
+    pub(super) fn visual_click(self: &Rc<Self>) {
+        let turn = self.modern.click.get().wrapping_add(1);
+        self.modern.click.set(turn);
+        let a = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            if a.modern.click.get() == turn {
+                let was = a.p.borrow().mini_vis;
+                a.mini_click.set(Some((std::time::Instant::now(), was)));
+                a.show_visual((was + 1) % 3)
+            }
+        });
+    }
+    /// A double-click there: MilkDrop opens or closes, and the look stays.
+    pub(super) fn visual_twice(self: &Rc<Self>) {
+        self.modern.click.set(self.modern.click.get().wrapping_add(1));
+        // (a slow one: the first click had changed the look already)
+        if let Some((at, was)) = self.mini_click.take() {
+            if at.elapsed() < Duration::from_millis(600) {
+                self.show_visual(was)
+            }
+        }
+        self.milkdrop()
+    }
+    fn show_visual(self: &Rc<Self>, look: u8) {
+        self.p.borrow_mut().mini_vis = look;
+        let name = ["VISUALIZER: BARS", "VISUALIZER: SCOPE", "VISUALIZER: OFF"][look as usize % 3];
+        self.flash(name, 1500);
+        self.modern_tick();
+        self.views[0].queue_draw()
     }
     fn mini_menu(self: &Rc<Self>) {
         let a = self;
@@ -1250,7 +1540,7 @@ impl App {
         }
         menu(actions)
     }
-    fn player_option(self: &Rc<Self>, index: i32) {
+    pub(super) fn player_option(self: &Rc<Self>, index: i32) {
         match index {
             0 => self.options_menu(),
             1 => self.toggle_top(),
@@ -1263,6 +1553,38 @@ impl App {
             }
             3 => self.toggle_double(),
             _ => self.mini_menu(),
+        }
+    }
+    /// A place of the player in its own 275 × 116 pixels.
+    pub(super) fn on_player(&self, (x, y): (f64, f64)) -> (i32, i32) {
+        let z = 275. / self.views[0].width_request().max(1) as f64;
+        ((x * z).floor() as i32, (y * z).floor() as i32)
+    }
+    /// A press on the row of mini mode.
+    fn mini_press(self: &Rc<Self>, e: &gtk::gdk::EventButton, x: i32, y: i32) {
+        use gtk::gdk::EventType;
+        let row = self.p.borrow().queue.index();
+        let song = (39..=143).contains(&x) && y < 30;
+        match (e.button(), row) {
+            (1, _) => {}
+            (3, Some(row)) if song => return self.song_menu(vec![row], true),
+            (3, _) => return self.menu(),
+            _ => return,
+        }
+        let button = self.button_here(0, x, y);
+        let nothing = button == controls::Button::None && self.grab_at(0, x, y) == controls::Grab::None;
+        match e.event_type() {
+            EventType::DoubleButtonPress if song => {
+                self.drag.take();
+                self.mini_mode()
+            }
+            EventType::ButtonPress if nothing && (6..36).contains(&x) => {
+                let on = self.p.borrow().remaining;
+                self.set_time_mode(!on)
+            }
+            EventType::ButtonPress if nothing => self.begin_drag(0, e),
+            EventType::ButtonPress => self.click(0, x, y, false),
+            _ => {}
         }
     }
     fn click(self: &Rc<Self>, i: usize, x: i32, y: i32, drag: bool) {
@@ -1280,6 +1602,15 @@ impl App {
         if drag {
             return;
         }
+        let button = self.button_here(i, x, y);
+        if button != controls::Button::None {
+            self.button_down(i, button, (x, y));
+            return;
+        }
+        self.press(i, x, y)
+    }
+    /// What is at this place does its work.
+    pub(super) fn press(self: &Rc<Self>, i: usize, x: i32, y: i32) {
         if i == 4 {
             if (17..=31).contains(&y) {
                 if x >= 215 {
@@ -1300,8 +1631,11 @@ impl App {
                         p.auto = !p.auto;
                         let mut cfg = self.cfg.borrow_mut();
                         if !p.auto {
-                            p.gains = cfg.base_eq;
-                            p.enabled = cfg.base_on.unwrap_or(p.enabled);
+                            let of = p.queue.current().map_or(p.service, |t| t.service);
+                            let own = cfg.service_eq.get(equalizer::home(of).0);
+                            let (on, gains) = own.map_or((None, cfg.base_eq), |e| e.parts());
+                            p.gains = gains.map(|v| v.clamp(-12., 12.));
+                            p.enabled = on.or(cfg.base_on).unwrap_or(p.enabled);
                         } else {
                             cfg.base_eq = p.gains;
                             cfg.base_on = Some(p.enabled);
@@ -1318,6 +1652,8 @@ impl App {
                     }
                     p.apply();
                     self.remember_eq(&p);
+                    drop(p);
+                    self.eq_note();
                     self.redraw()
                 }
             }
@@ -1348,13 +1684,26 @@ impl App {
             } else {
                 x
             };
+            let dy = y - (self.views[2].height_request() / 2 - 38);
+            let strip = match x {
+                14..=37 => 0,
+                43..=66 => 1,
+                72..=95 => 2,
+                101..=125 => 3,
+                230..=255 => 4,
+                _ => 5,
+            };
+            // (LIST opens the whole menu: a skin's strip has room for three things)
+            if dy >= 6 && strip < 4 && self.p.borrow().art.look.strips.get(strip) == Some(&true) {
+                return self.strip_menu(strip);
+            }
             match x {
                 14..=37 => self.files(false),
                 43..=66 => self.remove_selected(),
                 72..=95 => self.playlist.tree.selection().select_all(),
                 101..=125 => self.misc_menu(),
                 230..=255 => self.list_menu(),
-                128..=187 => self.transport((x - 128) / 10),
+                128..=187 if dy >= 20 => self.transport((x - 128) / 10),
                 _ => {}
             }
             return;
@@ -1377,31 +1726,113 @@ impl App {
             (210..=238, 89..=104) => self.cycle_repeat(),
             (219..=241, 58..=70) => self.toggle(4),
             (242..=264, 58..=70) => self.toggle(2),
-            (244..=274, 83..=115) => self.services_menu(),
-            (107..=266, 21..=39) => self.player_option(2),
-            (10..=104, 22..=64) => self.toggle(5),
             _ => {}
         }
         self.redraw()
     }
+    /// The skin's own small buttons over ADD, REM, SEL or MISC.
+    fn strip_menu(self: &Rc<Self>, which: usize) {
+        type Does = fn(&Rc<App>);
+        let empty: Does = |a| a.clear_playlist();
+        let sort: Does = |a| a.misc_menu();
+        let does: &[(&str, Does)] = match which {
+            0 => &[
+                ("Open library...", |a| {
+                    if !a.windows[3].is_visible() {
+                        a.toggle(3)
+                    }
+                    a.windows[3].present();
+                    a.lib.query.grab_focus()
+                }),
+                ("Add folder...", |a| a.files(true)),
+                ("Add files...", |a| a.files(false)),
+            ],
+            1 => &[
+                ("Clear playlist", empty),
+                ("Keep only the selected songs", |a| {
+                    let picked = a.playlist.selected();
+                    let all = a.p.borrow().queue.tracks.len();
+                    let rows: Vec<usize> = (0..all).filter(|i| !picked.contains(i)).collect();
+                    if !picked.is_empty() {
+                        a.remove_rows(&rows)
+                    }
+                }),
+                ("Remove the selected songs", |a| a.remove_selected()),
+                ("Sort, remove duplicates...", sort),
+            ],
+            2 => &[
+                ("Turn the selection round", |a| {
+                    let (tree, picked) = (&a.playlist.tree, a.playlist.selected());
+                    let s = tree.selection();
+                    s.select_all();
+                    for i in picked {
+                        s.unselect_path(&gtk::TreePath::from_indicesv(&[i as i32]))
+                    }
+                }),
+                ("Select none", |a| a.playlist.tree.selection().unselect_all()),
+                ("Select all", |a| a.playlist.tree.selection().select_all()),
+            ],
+            _ => &[
+                ("Sort, remove duplicates...", sort),
+                ("Song info", |a| a.player_option(2)),
+                ("List options", |a| a.list_menu()),
+            ],
+        };
+        let m = gtk::Menu::new();
+        m.set_widget_name("skin-strip");
+        m.set_reserve_toggle_size(false);
+        for (row, &(label, act)) in does.iter().enumerate() {
+            let item = gtk::MenuItem::new();
+            item.set_size_request(50, 36);
+            item.set_tooltip_text(Some(&popup::tr(self.language(), label)));
+            item.connect_draw(move |item, c| {
+                let lit = item.state_flags().contains(gtk::StateFlags::PRELIGHT);
+                bars::with(|p| {
+                    c.scale(2., 2.);
+                    skin::paint::strip(p, c, which, row, lit)
+                });
+                glib::Propagation::Stop
+            });
+            let a = Rc::downgrade(self);
+            item.connect_activate(move |_| {
+                // (after the strip is gone: some of them open a menu)
+                let a = a.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(a) = a.upgrade() {
+                        act(&a)
+                    }
+                });
+            });
+            m.append(&item)
+        }
+        m.show_all();
+        let (w, h) = (self.views[2].width_request(), self.views[2].height_request());
+        let strip = &skin::STRIPS[which];
+        let x = if strip.right { w - 2 * (strip.at + 22) } else { 2 * strip.at };
+        let Some(win) = self.windows[2].window() else {
+            return;
+        };
+        // Its lowest button lies over the one that opened it.
+        let spot = gtk::gdk::Rectangle::new(x - 6, h - 25, 50, 1);
+        let from = gtk::gdk::Gravity::NorthWest;
+        m.popup_at_rect(&win, &spot, from, gtk::gdk::Gravity::SouthWest, None);
+    }
     /// Take the picked songs out of the playlist. The one that plays plays to its end.
     pub(super) fn remove_selected(&self) {
-        self.remove_rows(&self.playlist.selected(), false)
+        self.remove_rows(&self.playlist.selected())
     }
-    /// Take rows out of the playlist, or out of what plays (`next`).
-    pub(super) fn remove_rows(&self, rows: &[usize], next: bool) {
+    pub(super) fn remove_rows(&self, rows: &[usize]) {
         if rows.is_empty() {
             return;
         }
         {
             let mut p = self.p.borrow_mut();
-            let still = p.state() == State::Null || (p.own.is_some() && !next);
-            let list = if next { &mut p.queue } else { p.list_mut() };
-            let idle = still && !list.index().is_none_or(|i| !rows.contains(&i));
-            list.remove(rows);
+            let still = p.state() == State::Null;
+            let idle = still && p.queue.index().is_some_and(|i| rows.contains(&i));
+            p.queue.remove(rows);
             if idle {
                 // It does not play: do not hold on to a song that is no longer in the list.
-                list.settle();
+                p.queue.settle();
             }
         }
         self.playlist.tree.selection().unselect_all();
@@ -1409,10 +1840,45 @@ impl App {
     }
 }
 
+pub(super) fn caption(b: &gtk::Button) -> String {
+    let label = b.label().unwrap_or_default();
+    label.trim_start_matches('_').to_uppercase()
+}
+/// The width a button needs for its lamp and its letters at their full size.
+pub(super) fn button_width(caption: &str) -> i32 {
+    let caption = caption.to_uppercase();
+    let letters = caption.chars().map(|ch| {
+        // (letters of other scripts come from a font of 11 pixels)
+        font::glyph(ch).map_or(11, |g| (g.find('|').unwrap_or(3) as i32 + 1) * 2)
+    });
+    let width = letters.sum::<i32>() - 2;
+    if caption.chars().count() == 1 {
+        width + 14
+    } else if width + 22 < 60 {
+        width + 22
+    } else {
+        width + 26
+    }
+}
 // Share the Now Playing face while keeping GTK's button, accelerator and accessibility behavior.
 pub fn classic_button(b: &gtk::Button) {
     b.style_context().add_class("silver");
+    // As wide as its letters need, also when they change; `put` gives it a place of its own.
+    let fit = |b: &gtk::Button| {
+        if let Some(label) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End)
+        }
+        if b.height_request() == -1 {
+            b.set_size_request(button_width(&caption(b)), -1)
+        }
+    };
+    fit(b);
+    b.connect_label_notify(fit);
     b.connect_draw(|b, c| {
+        let skinned = bars::with(|p| !p.classic && skinned_button(p, b, c));
+        if skinned == Some(true) {
+            return glib::Propagation::Stop;
+        }
         let w = b.allocated_width();
         let h = b.allocated_height();
         let flags = b.state_flags();
@@ -1456,23 +1922,22 @@ pub fn classic_button(b: &gtk::Button) {
                 0xc6d2e1
             },
         );
-        let caption = b
-            .label()
-            .unwrap_or_default()
-            .trim_start_matches('_')
-            .to_uppercase();
+        let caption = caption(b);
         let shift = if down { 1 } else { 0 };
         let icon = caption.chars().count() == 1;
-        let left = if icon {
-            5
-        } else {
-            if w < 60 {
-                14
-            } else {
-                18
-            }
+        let pixels = caption.chars().all(|ch| font::glyph(ch).is_some());
+        // Every pixel of a letter is as wide as it is high.
+        let big = if h >= 18 { 2 } else { 1 };
+        let words = (!pixels).then(|| skin::Words::new(c, &caption, 11., false));
+        let width = match &words {
+            Some(words) => words.width.ceil() as i32,
+            None => skin::glyph_width(&caption) * big,
         };
-        if !icon {
+        // The little lamp goes first when it gets tight.
+        let left = if w < 60 { 14 } else { 18 };
+        let lamp = !icon && left + width + 4 <= w;
+        let left = if lamp { left } else { ((w - width) / 2).max(5) };
+        if lamp {
             let size = if w < 60 { 6 } else { 8 };
             let y = (h - size) / 2 + shift;
             let x = left - size - 3 + shift;
@@ -1484,8 +1949,9 @@ pub fn classic_button(b: &gtk::Button) {
                 size - 2,
                 if lit { 0x72ff39 } else { 0x323444 },
             );
+        } else if lit && !down && !icon {
+            rect(4, h - 6, w - 8, 2, 0x4fc21f);
         }
-        let available = (w - left - if icon { 5 } else { 8 }).max(1) as f64;
         let _ = c.save();
         c.rectangle(4., 4., (w - 8) as f64, (h - 8) as f64);
         c.clip();
@@ -1494,33 +1960,142 @@ pub fn classic_button(b: &gtk::Button) {
         } else {
             c.set_source_rgb(0.49, 0.53, 0.58)
         }
-        if caption.chars().all(|ch| font::glyph(ch).is_some()) {
-            let width = skin::glyph_width(&caption).max(1) as f64;
-            let sx = (available / width).min(2.);
-            let sy = if h >= 18 { 2. } else { 1. };
-            let pad = if icon {
-                ((available - width * sx) / 2.).round()
-            } else {
-                0.
-            };
+        if pixels && left + width + 4 <= w {
             c.translate(
-                (left + shift) as f64 + pad,
-                ((h as f64 - 5. * sy) / 2.).floor() + shift as f64,
+                (left + shift) as f64,
+                ((h - 5 * big).div_euclid(2) + shift) as f64,
             );
-            c.scale(sx, sy);
+            c.scale(big as f64, big as f64);
             skin::display(c, &caption, 0, 0);
         } else {
-            c.set_font_size(11.);
-            if let Ok(ext) = c.text_extents(&caption) {
-                c.translate((left + shift) as f64, ((h + 8) / 2 + shift) as f64);
-                c.scale((available / ext.x_advance().max(1.)).min(1.), 1.);
-                c.move_to(0., 0.);
-                let _ = c.show_text(&caption);
-            }
+            // Too long: smaller letters, not narrower ones.
+            let words = words.unwrap_or_else(|| skin::Words::new(c, &caption, 11., true));
+            let room = (w - left - 5).max(1) as f64;
+            let small = (room / words.width.max(1.)).min(1.);
+            let y = (h as f64 + 8. * small) / 2. + shift as f64;
+            c.translate((left + shift) as f64, y.round());
+            c.scale(small, small);
+            words.show(c, 0., 0.);
         }
         let _ = c.restore();
         glib::Propagation::Stop
     });
+}
+
+/// The same button on a skin: the skin's own, with its words in the middle.
+pub(super) fn skinned_button(p: &Player, b: &gtk::Button, c: &cairo::Context) -> bool {
+    let (w, h) = (b.allocated_width(), b.allocated_height());
+    let flags = b.state_flags();
+    let down = flags.contains(gtk::StateFlags::ACTIVE);
+    let lit = matches!(b.widget_name().as_str(), "now-lit" | "active");
+    let over = flags.contains(gtk::StateFlags::PRELIGHT);
+    let ink = skin::paint::button(p, c, (w, h), [down, lit, over]);
+    let ink = if b.is_sensitive() { ink } else { skin::paint::faint(p) };
+    let [r, g, bl] = ink.map(|v| v as f64 / 255.);
+    c.set_source_rgb(r, g, bl);
+    let caption = caption(b);
+    let big = if h >= 18 { 2 } else { 1 };
+    let width = skin::glyph_width(&caption) * big;
+    let pixels = caption.chars().all(|ch| font::glyph(ch).is_some());
+    let shift = down as i32;
+    let _ = c.save();
+    c.rectangle(3., 3., (w - 6) as f64, (h - 6) as f64);
+    c.clip();
+    if pixels && width + 6 <= w {
+        let y = (h - 5 * big).div_euclid(2) + shift;
+        c.translate(((w - width) / 2 + shift) as f64, y as f64);
+        c.scale(big as f64, big as f64);
+        skin::display(c, &caption, 0, 0)
+    } else {
+        // (smaller letters when it is too long, not narrower ones)
+        let words = skin::Words::new(c, &caption, 11., pixels);
+        let small = ((w - 8).max(1) as f64 / words.width.max(1.)).min(1.);
+        let x = ((w as f64 - words.width * small) / 2.).round();
+        let y = (h as f64 + 8. * small) / 2. + shift as f64;
+        c.translate(x + shift as f64, y.round());
+        c.scale(small, small);
+        words.show(c, 0., 0.)
+    }
+    let _ = c.restore();
+    if b.has_visible_focus() {
+        c.set_line_width(1.);
+        c.set_dash(&[1., 1.], 0.);
+        c.set_source_rgb(r, g, bl);
+        c.rectangle(4.5, 4.5, (w - 9) as f64, (h - 9) as f64);
+        let _ = c.stroke();
+        c.set_dash(&[], 0.)
+    }
+    true
+}
+/// The scrollbars of a list are the skin's own.
+fn skinned_scrollbar(bar: &gtk::Scrollbar) {
+    bar.add_events(
+        gtk::gdk::EventMask::BUTTON_PRESS_MASK | gtk::gdk::EventMask::BUTTON_RELEASE_MASK,
+    );
+    let hold = Rc::new(Cell::new(skin::Hold::None));
+    let size = |bar: &gtk::Scrollbar| (bar.allocated_width(), bar.allocated_height());
+    let handle = |bar: &gtk::Scrollbar| {
+        let upright = bar.orientation() == gtk::Orientation::Vertical;
+        (upright, bar.slider_range())
+    };
+    let held = hold.clone();
+    bar.connect_button_press_event(move |bar, e| {
+        let (upright, on) = handle(bar);
+        let at = if upright { e.position().1 } else { e.position().0 } as i32;
+        let (w, h) = size(bar);
+        let (thick, long) = if upright { (w, h) } else { (h, w) };
+        held.set(match at {
+            _ if (on.0..on.1).contains(&at) => skin::Hold::Handle,
+            _ if at < thick => skin::Hold::Less,
+            _ if at >= long - thick => skin::Hold::More,
+            _ => skin::Hold::None,
+        });
+        bar.queue_draw();
+        glib::Propagation::Proceed
+    });
+    let held = hold.clone();
+    bar.connect_button_release_event(move |bar, _| {
+        held.set(skin::Hold::None);
+        bar.queue_draw();
+        glib::Propagation::Proceed
+    });
+    bar.connect_draw(move |bar, c| {
+        let drawn = bars::with(|p| {
+            if p.classic {
+                return false;
+            }
+            let (upright, on) = handle(bar);
+            let name = bar.parent().map(|p| p.widget_name().to_string());
+            match name.as_deref() {
+                Some("list-scroll") => {
+                    skin::paint::list_scrollbar(p, c, size(bar), on, hold.get())
+                }
+                _ => skin::paint::scrollbar(p, c, size(bar), on, upright, true, hold.get()),
+            }
+            true
+        });
+        if drawn == Some(true) {
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+}
+
+/// The buttons with a place of their own show their letters at full size.
+#[test]
+fn letters_fit_the_buttons() {
+    for (caption, room) in [
+        ("PREV", 56), ("NEXT", 56), ("RANDOM", 80),
+        ("Play", 54), ("Enqueue", 83), ("More", 60), ("Search", 73), ("Sync", 54), ("Theme", 68),
+        ("⟳", 36), ("◀", 30), ("?", 28),
+    ] {
+        assert!(button_width(caption) <= room, "{caption}: {}", button_width(caption));
+    }
+    // (without the lamp, in the narrowest library)
+    for (caption, room) in [("Folder", 141)] {
+        assert!(skin::glyph_width(&caption.to_uppercase()) * 2 + 9 <= room, "{caption}");
+    }
 }
 
 pub(super) fn classic_responses(dialog: &gtk::Dialog) {
@@ -1540,5 +2115,60 @@ pub(super) fn classic_responses(dialog: &gtk::Dialog) {
         {
             classic_button(&b);
         }
+    }
+}
+
+/// The same style once more, for the library's window alone.
+fn for_library(css: &str) -> String {
+    css.split_inclusive('}')
+        .filter(|rule| rule.contains("#native"))
+        .map(|rule| rule.replace("#native", "#native.library"))
+        .collect()
+}
+#[cfg(test)]
+mod color_tests {
+    use super::*;
+    #[test]
+    fn the_library_has_a_style_of_its_own() {
+        let css = "#native a, #native b {color:red;}\n#corner {color:blue;}\n#native.c {top:0}";
+        let own = for_library(css);
+        assert_eq!(own, "#native.library a, #native.library b {color:red;}\n#native.library.c {top:0}");
+        // Every rule that has the colour is one that the library can have for itself.
+        for rule in include_str!("player.css").split_inclusive('}') {
+            assert!(!rule.contains("ACCENT") || rule.contains("#native"), "{rule}")
+        }
+    }
+    #[test]
+    fn the_player_has_the_colour_of_its_song() {
+        gstreamer::init().unwrap();
+        let root = if cfg!(windows) { "C:/" } else { "/" };
+        let song = |service| {
+            let file = format!("{root}a{service}.wav");
+            let mut t = Track::file(std::path::Path::new(&file)).unwrap();
+            t.service = service;
+            t
+        };
+        let mut p = Player::for_tests();
+        p.queue = Queue::beside(&p.queue, vec![song(SP), song(5)]);
+        p.service = YT;
+        p.classic = true;
+        assert_eq!(p.home(), YT);
+        // Asked for, and playing: the song's, whatever the library shows.
+        p.starting = Some(std::time::Instant::now());
+        assert_eq!(p.home(), p.queue.current().unwrap().service);
+        p.service = 5;
+        assert_eq!(p.home(), p.queue.current().unwrap().service);
+        p.starting = None;
+        assert_eq!(p.home(), 5);
+        for state in [State::Playing, State::Paused] {
+            p.a.state = state;
+            assert_eq!(p.home(), p.queue.current().unwrap().service)
+        }
+        // Another skin goes with the library, as it always did.
+        p.classic = false;
+        assert_eq!(p.home(), 5);
+        p.classic = true;
+        p.a.state = State::Null;
+        assert_eq!(p.home(), 5)
     }
 }

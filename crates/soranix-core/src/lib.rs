@@ -12,6 +12,7 @@ pub mod pandora;
 pub mod plex;
 pub mod radio;
 pub mod soundcloud;
+pub mod soundcloud_official;
 pub mod storage;
 pub mod tunein;
 pub mod yt_comments;

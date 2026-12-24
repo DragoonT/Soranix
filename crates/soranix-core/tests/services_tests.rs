@@ -88,7 +88,7 @@ fn test_radio_tunein_plex_navidrome_soundcloud_helpers() {
 
     // SoundCloud helpers
     assert_eq!(
-        extract_client_id_from_js("foo,client_id:\"AbCdEfGhIjKlMnOpQrStUvWxYz123456\",bar"),
+        extract_client_id_from_js("foo,client_id:\"AbCdEfGhIjKlMnOpQrStUvWxYz123456\",bar"), // (made up, not a secret)
         Some("AbCdEfGhIjKlMnOpQrStUvWxYz123456".to_string())
     );
     let track_json = json!({
@@ -243,7 +243,7 @@ async fn test_mock_pandora_tunein_lastfm_and_discord_unix_socket() {
             "nowplaying",
             &json!({
                 "key": "0123456789abcdef0123456789abcdef",
-                "secret": "abcdef0123456789abcdef0123456789",
+                "secret": "abcdef0123456789abcdef0123456789", // (made up, not a secret)
                 "sk": "sess",
                 "song": { "artist": "A", "track": "T", "dur": 120000 }
             }),

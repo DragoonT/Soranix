@@ -14,6 +14,16 @@ pub(super) fn pick(parent: &gtk::Window, title: &str, save_as: Option<&str>) -> 
         },
     );
     dialog.set_do_overwrite_confirmation(save);
+    dialog.connect_confirm_overwrite(|d| {
+        use gtk::FileChooserConfirmation::{AcceptFilename, SelectAgain};
+        let name = d.filename().and_then(|f| Some(f.file_name()?.to_string_lossy().into_owned()));
+        let text = format!("{} is already there. Replace it?", name.unwrap_or_default());
+        if yes_or_no(d.upcast_ref(), &text) {
+            AcceptFilename
+        } else {
+            SelectAgain
+        }
+    });
     if let Some(name) = save_as {
         dialog.set_current_name(name)
     }
@@ -21,6 +31,7 @@ pub(super) fn pick(parent: &gtk::Window, title: &str, save_as: Option<&str>) -> 
         ("Cancel", Response::Cancel),
         (if save { "Save" } else { "Open" }, Response::Accept),
     ]);
+    dress_files(&dialog);
     let result = if dialog.run() == Response::Accept {
         dialog.filename()
     } else {
@@ -29,9 +40,36 @@ pub(super) fn pick(parent: &gtk::Window, title: &str, save_as: Option<&str>) -> 
     dialog.close();
     result
 }
+/// The player's look for choosing a file.
+pub(super) fn dress_files(d: &gtk::FileChooserDialog) {
+    bars::wear(d);
+    classic_responses(d.upcast_ref());
+    // (GTK likes to fill the whole screen with it)
+    d.connect_map(|d| {
+        let (w, h) = d.size();
+        if w > 900 || h > 600 {
+            d.resize(w.min(900), h.min(600))
+        }
+    });
+}
+pub(super) fn yes_or_no(parent: &gtk::Window, text: &str) -> bool {
+    let d = gtk::MessageDialog::new(
+        Some(parent),
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Question,
+        gtk::ButtonsType::YesNo,
+        text,
+    );
+    d.set_title("Soranix");
+    dress(&d);
+    let yes = d.run() == Response::Yes;
+    d.hide();
+    d.close();
+    yes
+}
 /// The player's look for a message box.
 pub(super) fn dress(d: &gtk::MessageDialog) {
-    d.set_widget_name("native");
+    bars::wear(d);
     classic_responses(d.upcast_ref());
     if let Some(row) = d
         .widget_for_response(Response::Close)
@@ -62,19 +100,7 @@ impl App {
         d.close()
     }
     pub fn confirm(&self, text: &str) -> bool {
-        let d = gtk::MessageDialog::new(
-            Some(self.front()),
-            gtk::DialogFlags::MODAL,
-            gtk::MessageType::Question,
-            gtk::ButtonsType::YesNo,
-            text,
-        );
-        d.set_title("Soranix");
-        dress(&d);
-        let yes = d.run() == Response::Yes;
-        d.hide();
-        d.close();
-        yes
+        yes_or_no(self.front(), text)
     }
     pub fn prompt(&self, title: &str, fields: &[&str], cert: bool) -> Option<Vec<Value>> {
         self.prompt_with_values(title, fields, cert, &[])
@@ -104,7 +130,6 @@ impl App {
             &[("Cancel", Response::Cancel), ("Continue", Response::Accept)],
         );
         let body = d.content_area();
-        body.set_border_width(14);
         body.set_spacing(7);
         if !about.is_empty() {
             let text = gtk::Label::new(Some(about));
@@ -136,14 +161,21 @@ impl App {
             body.add(&e);
             entries.push(e)
         }
-        let file = gtk::FileChooserButton::new("Trusted PEM certificate", FileAction::Open);
+        let files = gtk::FileChooserDialog::new(
+            Some("Trusted PEM certificate"),
+            Some(&d),
+            FileAction::Open,
+        );
+        files.add_buttons(&[("Cancel", Response::Cancel), ("Open", Response::Accept)]);
+        dress_files(&files);
+        let file = gtk::FileChooserButton::with_dialog(&files);
         if cert {
             body.add(&gtk::Label::new(Some(
                 "Optional trusted certificate for this HTTPS server",
             )));
             body.add(&file)
         }
-        d.set_widget_name("native");
+        bars::wear(&d);
         classic_responses(&d);
         d.set_default_response(Response::Accept);
         d.show_all();
@@ -269,6 +301,10 @@ impl App {
             self.connect_catalog();
             return;
         }
+        if svc == 5 {
+            self.sc_sign_in();
+            return;
+        }
         if svc != 2 || !self.plex_tv() {
             self.connect_form()
         }
@@ -279,7 +315,6 @@ impl App {
         let fields: &[&str] = match svc {
             1 | JF => &["Server URL", "Username", "Password"],
             2 => &["Server URL", "Plex token"],
-            5 => &["OAuth token"],
             6 => &["Email", "Password"],
             _ => return,
         };
@@ -326,7 +361,7 @@ impl App {
         }
     }
     pub fn save_list(self: &Rc<Self>) {
-        let tracks = self.p.borrow().list().tracks.clone();
+        let tracks = self.p.borrow().queue.tracks.clone();
         if tracks.is_empty() {
             self.status("The playlist is empty");
             return;
@@ -397,44 +432,25 @@ impl App {
         self.replace(rows, None)
     }
     /// Take the skin that is worn out of the skins folder.
-    pub(super) fn remove_skin(&self) {
-        let file = self.cfg.borrow().skin.clone();
-        let name = file.strip_suffix(".wsz").unwrap_or(&file);
-        if !self.confirm(&format!(
-            "Remove the skin \"{name}\" from Soranix's skins folder?"
-        )) {
-            return;
-        }
-        self.change_skin("Soranix");
-        match std::fs::remove_file(root().join("skins").join(&file)) {
-            Ok(()) => self.flash("SKIN REMOVED", 1500),
-            Err(_) => self.status("Cannot remove this skin's file"),
-        }
-    }
-    pub(super) fn change_skin(&self, name: &str) {
+    pub(super) fn change_skin(self: &Rc<Self>, name: &str) {
         let framed = !self.cfg.borrow().plain_frames;
         match skin::wear(name, framed) {
             Ok(art) => {
-                let regions = skin::load_regions(name);
                 {
                     let mut p = self.p.borrow_mut();
                     p.classic = name == "Soranix";
                     p.art = art;
                     p.look += 1;
-                    p.regions = regions;
+                    p.egg = false;
                 }
                 self.cfg.borrow_mut().skin = name.to_owned();
-                self.theme()
+                self.wear_modern();
+                self.fit_strip();
+                self.theme();
+                self.run_now_button();
+                skin_browser::worn(self)
             }
             Err(msg) => self.status(&msg),
-        }
-    }
-    pub fn skins_menu(self: &Rc<Self>) {
-        popup::show(self.skin_items());
-    }
-    pub fn pick_skin(self: &Rc<Self>) {
-        if let Some(path) = pick(&self.windows[0], "Import Winamp skin", None) {
-            self.import_skin(&path);
         }
     }
     pub fn startup_file(self: &Rc<Self>) {
@@ -449,47 +465,6 @@ impl App {
             .iter()
             .find(|w| w.is_active() && w.is_visible());
         used.unwrap_or(&self.windows[0])
-    }
-    pub fn import_skin(&self, path: &Path) {
-        let a = self;
-        let dir = root().join("skins");
-        let result = (|| -> Result<(), String> {
-            if !path
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.len() <= 20_000_000)
-            {
-                return Err("Choose a skin up to 20 MB".into());
-            }
-            let bytes = std::fs::read(&path).map_err(|_| "Cannot read skin")?;
-            skin(&bytes)?;
-            let name = format!(
-                "{}.wsz",
-                path.file_stem().unwrap_or_default().to_string_lossy()
-            );
-            std::fs::create_dir_all(&dir).map_err(|_| "Cannot create skin folder")?;
-            let stem = name.trim_end_matches(".wsz");
-            let name = (1..10000)
-                .map(|i| {
-                    if i == 1 {
-                        name.clone()
-                    } else {
-                        format!("{stem} ({i}).wsz")
-                    }
-                })
-                .find(|n| {
-                    dir.join(n)
-                        .symlink_metadata()
-                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                })
-                .ok_or("Choose a different skin name")?;
-            soranix_core::storage::write_private_file(&dir.join(&name), &bytes)
-                .map_err(|_| "Unable to save skin")?;
-            a.change_skin(&name);
-            Ok(())
-        })();
-        if let Err(msg) = result {
-            a.status(&msg)
-        }
     }
     pub fn presets(self: &Rc<Self>) {
         let m = popup::popup();
@@ -510,9 +485,16 @@ impl App {
                 a.remember_eq(&p);
                 drop(p);
                 a.flash(&format!("EQ: {label}"), 1200);
+                a.eq_note();
                 a.redraw()
             });
         };
+        let of = {
+            let p = self.p.borrow();
+            p.queue.current().map_or(p.service, |t| t.service)
+        };
+        popup::unavailable(&m, &format!("Equalizer for {}", equalizer::home(of).1));
+        popup::sep(&m);
         entry(&m, "Flat", &[0.; 10], None);
         let (winamp, more) = equalizer::PRESETS.split_at(17);
         for (name, bands) in winamp {
@@ -558,7 +540,7 @@ impl App {
     pub fn song_layout(self: &Rc<Self>, f: &gtk::Fixed) {
         f.set_widget_name("now-panel");
         self.build_now(f);
-        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        let scroll = ui::scroller();
         self.lyrics_text.set_line_wrap(true);
         self.lyrics_text
             .set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -567,8 +549,7 @@ impl App {
         self.lyrics_text.set_justify(gtk::Justification::Center);
         self.lyrics_text.set_widget_name("lyrics");
         scroll.set_policy(gtk::PolicyType::External, gtk::PolicyType::Automatic);
-        self.timing.scroll.replace(Some(scroll.vadjustment()));
-        scroll.add(&self.lyrics_text);
+        self.lyrics_view(&scroll);
         put(f, &scroll, 6, 320, 468, 142);
         self.timing_controls(f);
         for (label, name, y) in [(&self.song, "song", 269), (&self.artist, "artist", 295)] {
@@ -671,16 +652,22 @@ impl App {
         self.corner_cover()
     }
     pub fn update_song(self: &Rc<Self>, track: &Track) {
-        let mut t = track.clone();
+        let t = track;
         self.song.set_text(&t.title);
         self.artist
-            .set_text(if t.service == YT && ytm::missing_artist(&t) {
+            .set_text(if t.service == YT && ytm::missing_artist(t) {
                 ""
             } else {
                 &t.artist
             });
-        self.song_cover(&t);
+        self.song_cover(t);
+        self.load_lyrics(track)
+    }
+    /// Finds the lyrics of the song that plays: the kept ones, its own, or public ones.
+    pub(super) fn load_lyrics(self: &Rc<Self>, track: &Track) {
+        let mut t = track.clone();
         self.set_lyrics("Loading…");
+        let smart = self.cfg.borrow().smart_lyrics;
         let revision = self.timing.revision.get();
         let weak = Rc::downgrade(self);
         let id = self.play_id.get();
@@ -691,7 +678,7 @@ impl App {
                 let kept = lyrics::kept(&t);
                 if let Ok(file) = t.uri.to_file_path() {
                     if kept.picked {
-                        return (kept.text, None);
+                        return (kept.text.into(), None);
                     }
                     let (own, tags) = tokio::task::spawn_blocking(move || {
                         let tags = soranix_core::local_tags::read_tags(&file, false).ok();
@@ -712,15 +699,15 @@ impl App {
                             t.title = tags.title;
                             t.artist = tags.artist;
                             t.album = tags.album;
-                            (lyrics::public_lyrics(&s.client, &t).await, None)
+                            (lyrics::public_lyrics(&s.client, &t, smart).await, None)
                         }
-                        None => (own, None),
+                        None => (own.into(), None),
                     };
                 }
                 if !kept.text.is_empty()
                     && !(t.service == YT && (ytm::missing_artist(&t) || t.dur == 0))
                 {
-                    return (kept.text, None);
+                    return (kept.text.into(), None);
                 }
                 if matches!(t.service, YT | SP | 5) {
                     // Older bookmarks may have a play count instead of the artist.
@@ -730,7 +717,7 @@ impl App {
                     } else {
                         None
                     };
-                    let text = lyrics::public_lyrics(&s.client, &t).await;
+                    let text = lyrics::public_lyrics(&s.client, &t, smart).await;
                     return (text, repaired);
                 }
                 if matches!(t.service, 1 | 2 | 6 | JF) {
@@ -747,20 +734,20 @@ impl App {
                         text.filter(|s| !s.trim().is_empty()).map(String::from)
                     };
                     let text = match (own("syncedLyrics"), own("plainLyrics")) {
-                        (Some(timed), _) => timed,
-                        (None, None) => lyrics::public_lyrics(&s.client, &t).await,
+                        (Some(timed), _) => timed.into(),
+                        (None, None) => lyrics::public_lyrics(&s.client, &t, smart).await,
                         (None, Some(plain)) => {
-                            let public = lyrics::public_lyrics(&s.client, &t).await;
-                            if lyrics::is_timed(&public) {
+                            let public = lyrics::public_lyrics(&s.client, &t, smart).await;
+                            if lyrics::is_timed(&public.text) {
                                 public
                             } else {
-                                plain
+                                plain.into()
                             }
                         }
                     };
                     return (text, None);
                 }
-                (String::new(), None)
+                (lyrics::Found::default(), None)
             },
             move |(lyrics, repaired)| {
                 if weak.upgrade().is_none_or(|a| a.play_id.get() != id) {
@@ -793,7 +780,7 @@ impl App {
                         }
                     }
                     if a.timing.revision.get() == revision {
-                        a.song_lyrics(&whose, &lyrics, false);
+                        a.song_lyrics(&whose, &lyrics, None);
                     }
                 }
             },

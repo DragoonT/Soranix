@@ -26,8 +26,8 @@ impl Rows {
             gtk::DialogFlags::empty(),
             &[],
         );
-        d.set_widget_name("native");
-        d.set_default_size(w, h);
+        bars::wear(&d);
+        d.set_default_size(w + 16, h + 32);
         let weak = d.downgrade();
         OPEN.with(|o| {
             let mut o = o.borrow_mut();
@@ -41,9 +41,6 @@ impl Rows {
     pub fn button(&self, label: &str, tip: &str, f: impl Fn() + 'static) -> gtk::Button {
         let b = button(label, f);
         b.set_tooltip_text(Some(tip));
-        // (the letters shrink with the button: this wide they stay readable)
-        let text = skin::glyph_width(label) as i32 * 3 / 2;
-        b.set_size_request((text + 26).max(60), -1);
         self.buttons.pack_start(&b, false, false, 0);
         b
     }
@@ -106,7 +103,7 @@ impl App {
         let remove = {
             let (a, table, picked) = (self.clone(), t.clone(), picked.clone());
             Rc::new(move || {
-                a.remove_rows(&picked(), true);
+                a.remove_rows(&picked());
                 table.tree.selection().unselect_all()
             })
         };
@@ -334,7 +331,7 @@ impl App {
         });
         let (a, name, again) = (self.clone(), now.clone(), draw.clone());
         w.button("SAVE PLAYLIST", "Keep the playlist as a list", move || {
-            let songs = a.p.borrow().list().tracks.clone();
+            let songs = a.p.borrow().queue.tracks.clone();
             if songs.is_empty() {
                 return a.flash("THE PLAYLIST IS EMPTY", 1500);
             }
@@ -349,6 +346,14 @@ impl App {
             "A playlist file from another program (CSV)",
             move || a.import_list(None),
         );
+        let (a, name) = (self.clone(), now.clone());
+        let b = w.button("DOWNLOAD", "Save the songs of the list as files", move || {
+            let list = name.borrow().clone();
+            if let Some(n) = list {
+                a.download_songs(a.mix_songs(&n), Some(n))
+            }
+        });
+        need.borrow_mut().push(b);
         let (a, name, again) = (self.clone(), now.clone(), draw.clone());
         let b = w.button("RENAME", "Give the list another name", move || {
             let old = name.borrow().clone();

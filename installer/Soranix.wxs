@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The installer of the Rust version (WiX 3). Built by scripts\build-msi.ps1 from the portable folder.
+  Per-user install: no admin prompt, goes to %LOCALAPPDATA%\Programs\Soranix Rust. It has its own ids and
+  names, so the Electron version can stay installed next to it.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+
+  <Product Id="*" Name="Soranix Rust" Language="1033" Version="$(var.Version)"
+           Manufacturer="Soranix (unofficial)" UpgradeCode="E0B5A1D4-93C6-4C58-8F0E-6D2B7F41A9C3">
+
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited"
+             Platform="x64" Description="Soranix Rust $(var.Version) setup"
+             Comments="Unofficial classic-style desktop music player. Not affiliated with the services it plays." />
+
+    <!-- newer (or same-version rebuild) replaces the installed copy -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Soranix Rust is already installed." />
+    <!-- Every file is put there again. Windows would compare each with the one before instead, which takes long,
+         and leave a library out whose version was higher before. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- the icon used by Installed apps, the shortcuts and the setup itself -->
+    <Icon Id="SoranixIcon.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="SoranixIcon.ico" />
+    <Property Id="ARPCOMMENTS" Value="Unofficial classic-style desktop music player. Not affiliated with the services it plays." />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsDir" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="Soranix Rust" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="DesktopFolder" />
+    </Directory>
+
+    <!-- Start menu + Desktop shortcuts -->
+    <DirectoryRef Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="A94C2E70-5B1D-4E3F-9D68-1C7E0F3B8A52" Win64="yes">
+        <Shortcut Id="StartMenuLnk" Name="Soranix Rust" Description="Soranix - classic-style music player"
+                  Target="[INSTALLFOLDER]bin\Soranix.exe" WorkingDirectory="INSTALLFOLDER" Icon="SoranixIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Soranix Rust" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="5D17F3B8-C2A6-49E4-8B05-E8A1624C7D90" Win64="yes">
+        <Shortcut Id="DesktopLnk" Name="Soranix Rust" Description="Soranix - classic-style music player"
+                  Target="[INSTALLFOLDER]bin\Soranix.exe" WorkingDirectory="INSTALLFOLDER" Icon="SoranixIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Soranix Rust" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="InstallFolderCleanup" Guid="3E6B90CF-7D42-4A1B-A5F7-B20D9C5E1846" Win64="yes">
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Soranix Rust" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Main" Title="Soranix Rust" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="InstallFolderCleanup" />
+    </Feature>
+
+    <!-- simple setup: notice / license page, progress, then "Launch Soranix" -->
+    <UIRef Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseFile)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Soranix" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
+    <UI>
+      <!-- point the launcher at the installed exe, then run it -->
+      <Publish Dialog="ExitDialog" Control="Finish" Event="[WixShellExecTarget]" Value="[INSTALLFOLDER]bin\Soranix.exe" Order="1">
+        WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed
+      </Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication" Order="2">
+        WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed
+      </Publish>
+    </UI>
+  </Product>
+</Wix>

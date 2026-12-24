@@ -1,0 +1,142 @@
+/* The other windows in a classic skin, after player.css. @name@: one of the skin's colours. */
+#native { background:@winBg@; color:@winText@; }
+#native button, #native treeview header button {
+ background:@btnFace@; color:@btnText@; border:1px solid;
+ border-color:@edgeLight@ @edgeDark@ @edgeDark@ @edgeLight@; text-shadow:none; box-shadow:none;
+}
+#native button:hover {background:shade(@btnFace@,1.08);}
+#native button:active, #native button:checked {background:@btnDFace@; color:@btnDText@;}
+#native button.silver {border:0; background:none;}
+#native button#download {background:@lcdBg@; color:@lcdOn@;}
+#native button#service-choice {
+ background:@btnFace@; color:@btnText@; border:2px solid;
+ border-color:@edgeLight@ @edgeDark@ @edgeDark@ @edgeLight@; box-shadow:none;
+}
+#native button#service-choice:hover {background:shade(@btnFace@,1.08);}
+#native button#service-choice:active {background:@btnDFace@; color:@btnDText@;}
+/* lists: sunken into the window */
+#native scrolledwindow, #native #sidebar, #native #now-panel scrolledwindow {
+ background:@itemBg@; border:1px solid; border-radius:0;
+ border-color:@edgeDark@ @edgeLight@ @edgeLight@ @edgeDark@;
+}
+#native treeview {background:@itemBg@; color:@itemFg@;}
+#native treeview:hover {background:@itemBg@;}
+#native treeview:selected {background:@selBg@; color:@selText@;}
+#native treeview header button, #native treeview header button:hover {
+ background:@headBg@; color:@headText@; border-color:@headLight@ @headDark@ @headDark@ @headLight@;
+}
+#native treeview#playlist {background:@plBg@; color:@plNormal@; @plFont@}
+#native treeview#playlist:selected {background:@plSel@; color:@plSelText@;}
+#native #list-scroll {background:@plBg@; border:0;}
+#native #sidebar button {background:@itemBg@; color:@itemFg@; border:0;}
+#native #sidebar button:hover {background:@hovBg@; color:@itemFg@;}
+#native #sidebar button#active {background:@selBg@; color:@selText@;}
+#native #sidebar #section {color:@headText@;}
+#native #service {background:@lcdBg@; color:@lcdText@;}
+#native #service label {color:@lcdText@;}
+/* the lines over and under a list are displays, like the player's */
+#native #heading {color:@winText@;}
+#native #song {color:@winText@;}
+#native #artist {color:@winDim@;}
+#native #artist.over {color:@winText@; text-decoration-line:underline;}
+#native #status {color:@winText@;}
+#native #sidebar #status {color:@itemDim@;}
+#native entry, #native #sp-login-scroll entry {
+ background:@itemBg@; color:@itemFg@; caret-color:@itemFg@; border:1px solid;
+ border-color:@edgeDark@ @edgeLight@ @edgeLight@ @edgeDark@;
+}
+#native entry selection, #native label selection {background:@selBg@; color:@selText@;}
+#native checkbutton {background:@winBg@; color:@winText@; border-color:@edgeDark@;}
+#native checkbutton:checked {background:@selBg@; color:@selText@;}
+#native #covers, #native #covers flowboxchild, #native #covers #card {background:@itemBg@;}
+#native #covers #card, #native #covers #card:hover {border:0;}
+#native #covers #card:hover {background:@hovBg@;}
+#native #card-title {color:@itemFg@;}
+#native #card-sub {color:@itemDim@;}
+#native #lyrics {background:@lcdBg@; color:@lcdText@; border-radius:0; text-shadow:none;}
+#native #Skin {background:@lcdBg@; color:@lcdText@;}
+#native #timer {background:@lcdBg@; color:@lcdOn@;}
+/* signing in */
+#native #sp-login-scroll, #native #sp-login-scroll viewport, #native #sp-login {background:@itemBg@; color:@itemFg@;}
+#native #sp-login-title {color:@itemFg@;}
+#native #sp-login-note {color:@itemDim@;}
+#native #sp-login-code, #native #sp-cid-entry, #native #sp-dc-entry {background:@lcdBg@; color:@lcdText@;}
+#native #sp-login-link, #native #sp-login-link:hover {background:none; border:0; color:@curText@;}
+#native #sp-step {background:none; border:0; color:@itemDim@;}
+#native #sp-step:hover, #native #sp-step.sp-step-now {background:none; border:0; color:@curText@;}
+#native #sp-login-modes button, #native #sp-free-btn, #native #sp-prem-btn, #native #sp-dc-connect, #native #sp-copy-btn {
+ background:@btnFace@; color:@btnText@; border:1px solid; box-shadow:none;
+ border-color:@edgeLight@ @edgeDark@ @edgeDark@ @edgeLight@;
+}
+#native #sp-login-modes button.sp-tab-on {background:@btnOnFace@; color:@btnOnText@;}
+/* choosing a file */
+#native placessidebar, #native placessidebar list, #native placessidebar viewport {background:@itemBg@; color:@itemFg@;}
+#native placessidebar row, #native placessidebar row label, #native placessidebar row image {color:@itemFg@;}
+#native placessidebar row:hover {background:@hovBg@;}
+#native placessidebar row:selected, #native placessidebar row:selected label {background:@selBg@; color:@selText@;}
+#native filechooser actionbar > revealer > box, #native filechooser .search-bar {background:@winBg@; color:@winText@;}
+/* scrollbars: `skin::paint::scrollbar` draws them */
+#native scrollbar {
+ -GtkScrollbar-has-backward-stepper:1; -GtkScrollbar-has-forward-stepper:1;
+ background:@scrollBg@; border:0; margin:0; padding:0;
+}
+#native scrollbar trough {background:none; border:0; margin:0; padding:0;}
+#native scrollbar button, #native scrollbar button:hover {
+ min-width:14px; min-height:14px; padding:0; margin:0; border:0; background:@btnFace@; color:@btnText@;
+}
+#native scrollbar slider {margin:0; border:0; border-radius:0; background:@btnFace@;}
+#native scrollbar.vertical slider {min-width:14px; min-height:28px;}
+#native scrollbar.horizontal slider {min-width:28px; min-height:14px;}
+#native #list-scroll scrollbar {
+ -GtkScrollbar-has-backward-stepper:0; -GtkScrollbar-has-forward-stepper:0;
+}
+/* (the 13 pixels between the list and the edge of the frame, twice as big) */
+#native #list-scroll scrollbar.vertical slider {min-width:26px; min-height:36px;}
+/* menus: the window's colours, raised */
+#classic-popup {
+ background:@winBg@; color:@winText@; border:1px solid;
+ border-color:@edgeLight@ @edgeDark@ @edgeDark@ @edgeLight@;
+}
+#classic-popup menuitem {background:@winBg@; color:@winText@;}
+#classic-popup menuitem:hover {background:@selBg@; color:@selText@;}
+#classic-popup menuitem:disabled {color:mix(@winText@,@winBg@,0.5); text-shadow:none;}
+#classic-popup separator {border-top:1px solid @edgeDark@; border-bottom:1px solid @edgeLight@;}
+/* the playlist's small buttons */
+#skin-strip, #skin-strip menuitem, #skin-strip menuitem:hover {
+ background:none; border:0; border-radius:0; box-shadow:none; margin:0; padding:0; min-width:0; min-height:0;
+}
+#logo-switch, #logo-switch menuitem, #logo-switch menuitem:hover {
+ background:none; border:0; border-radius:0; box-shadow:none; margin:0; padding:0; min-width:0; min-height:0;
+}
+#corner {background:@plBg@; border-color:@plNormal@;}
+#corner-title {color:@plCurrent@;}
+#corner-text {color:@plNormal@;}
+/* "Search lyrics" and "Upload lyrics" */
+#native #lyr-note, #native #lyr-name {color:@winText@;}
+#native #lyr-box {
+ background:@itemBg@; color:@itemFg@; caret-color:@itemFg@; box-shadow:none;
+ border-color:@edgeDark@ @edgeLight@ @edgeLight@ @edgeDark@;
+}
+#native #lyr-box:focus {box-shadow:inset 0 0 0 1px @selBg@;}
+#native #lyr-list, #native #lyr-write {
+ background:@itemBg@; border-color:@edgeDark@ @edgeLight@ @edgeLight@ @edgeDark@;
+}
+#native #lyr-write, #native #lyr-write.on {box-shadow:none;}
+#native #lyr-text, #native #lyr-text text {background:@itemBg@; color:@itemFg@; caret-color:@itemFg@;}
+#native #lyr-text text selection, #native #lyr-box selection {background:@selBg@; color:@selText@;}
+#native #lyr-hint {color:@itemDim@;}
+#native #lyr-list scrollbar, #native #lyr-write scrollbar {background:@scrollBg@;}
+#native #lyr-list scrollbar slider, #native #lyr-write scrollbar slider {min-width:14px; min-height:14px;}
+#native #lyr-list scrollbar.vertical slider, #native #lyr-write scrollbar.vertical slider {min-height:28px;}
+#native #lyr-write scrollbar.horizontal slider {min-width:28px;}
+#native #skin-note {color:inherit;opacity:0.8;}
+#native #set-nav, #native #set-list, #native #set-nav row, #native #set-row, #native #set-still, #native #set-many {background:@itemBg@; color:@itemFg@;}
+#native #set-nav row:hover, #native #set-row:hover, #native #set-row:focus, #native #set-open, #native #set-many flowboxchild:hover {background:@hovBg@; color:@itemFg@;}
+#native #set-nav row:selected {background:@selBg@; color:@selText@;}
+#native #set-row:disabled label {color:@itemFg@;}
+#native #set-head, #native #set-value {color:@itemFg@;}
+#native #set-on {background:@itemFg@; border-color:@itemFg@; box-shadow:none;}
+#native #set-off {background:none; border-color:@itemDim@;}
+#native #set-line {background:@itemDim@; opacity:0.4;}
+#native #guide-page {background:@itemBg@; color:@itemFg@;}
+#native #guide-name, #native #guide-text, #native #guide-text link {color:@itemFg@;}

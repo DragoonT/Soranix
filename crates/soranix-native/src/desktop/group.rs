@@ -4,6 +4,7 @@ use gtk::gdk::WindowState;
 pub(super) struct WindowGroup {
     pub visible: RefCell<Option<Vec<bool>>>,
     comments: Cell<bool>,
+    milk: Cell<bool>,
     background: Cell<bool>,
     raising: Cell<bool>,
     last_raise: Cell<Option<std::time::Instant>>,
@@ -30,7 +31,7 @@ impl App {
                 }
             }
         }
-        if let Some(w) = self.now.comments.get() {
+        for w in self.now.comments.get().into_iter().chain(self.milk_window()).chain(self.small_window()) {
             if w.is_visible() {
                 if let Some(gw) = w.window() {
                     gw.raise();
@@ -52,8 +53,13 @@ impl App {
         for w in &self.windows[1..] {
             w.hide()
         }
+        self.park_small(true);
         if let Some(w) = self.now.comments.get() {
             self.group.comments.set(w.is_visible());
+            w.hide()
+        }
+        if let Some(w) = self.milk_window() {
+            self.group.milk.set(w.is_visible());
             w.hide()
         }
     }
@@ -66,7 +72,7 @@ impl App {
         self.park_panels();
         self.windows[0].hide()
     }
-    pub(super) fn restore_group(&self) {
+    pub(super) fn restore_group(self: &Rc<Self>) {
         self.group.background.set(false);
         let main = &self.windows[0];
         main.show();
@@ -75,7 +81,7 @@ impl App {
         self.raise_group();
         main.present();
     }
-    fn restore_panels(&self) {
+    fn restore_panels(self: &Rc<Self>) {
         if self.group.background.get() {
             return;
         }
@@ -92,6 +98,7 @@ impl App {
                 }
             }
         }
+        self.park_small(self.mini.borrow().is_some());
         if self.group.comments.replace(false) {
             if let Some(w) = self.now.comments.get() {
                 w.set_skip_taskbar_hint(true);
@@ -101,11 +108,16 @@ impl App {
                 }
             }
         }
+        if self.group.milk.replace(false) && !self.milk_seen() {
+            self.milkdrop()
+        }
         self.sync_now();
     }
     pub(super) fn connect_window_group(self: &Rc<Self>) {
         let main = &self.windows[0];
-        if main.display().type_().name() == "GdkWaylandDisplay" {
+        // GTK 3 ignores the skip-taskbar hint on Windows. Windows that belong to the main
+        // player share its taskbar button and its place in Alt+Tab.
+        if cfg!(windows) || main.display().type_().name() == "GdkWaylandDisplay" {
             for w in &self.windows[1..] {
                 w.set_transient_for(Some(main));
             }
@@ -136,7 +148,7 @@ impl App {
             }
         });
     }
-    pub(super) fn tray_lost(&self) {
+    pub(super) fn tray_lost(self: &Rc<Self>) {
         if self.group.background.get() {
             self.restore_group();
             self.minimize_group()

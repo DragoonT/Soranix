@@ -9,9 +9,20 @@ pub struct Panel {
 }
 
 pub fn draw_grip(p: &Player, c: &gtk::cairo::Context, width: i32, height: i32) {
-    let (hi, lo) = if p.classic {
-        ([0xa6, 0xa6, 0xc4], [0x14, 0x14, 0x22])
-    } else {
+    if p.classic {
+        // Two slanted lines, as in Electron Soranix.
+        c.set_source_rgb(0x9a as f64 / 255., 0x9d as f64 / 255., 0xb8 as f64 / 255.);
+        for y in 5..=20 {
+            for x in 5..=20 {
+                if matches!(x + y, 15..=17 | 22..=25) {
+                    c.rectangle((width - x) as f64, (height - y) as f64, 1., 1.)
+                }
+            }
+        }
+        let _ = c.fill();
+        return;
+    }
+    let (hi, lo) = {
         let pal = skin::palette(&p.art);
         let mix = |x: u8, y: u8| ((x as u16 * 2 + y as u16) / 3).min(255) as u8;
         let hi = [
@@ -50,6 +61,12 @@ pub fn draw_grip(p: &Player, c: &gtk::cairo::Context, width: i32, height: i32) {
     let _ = c.restore();
 }
 
+impl Panel {
+    /// The handle goes to the corner of a window of this size.
+    pub(super) fn corner(&self, w: i32, h: i32) {
+        self.fixed.move_(&self.grip, w - 18, h - 18)
+    }
+}
 impl App {
     pub fn install_grip(self: &Rc<Self>, i: usize, f: &gtk::Fixed) {
         let view = &self.views[i];
@@ -135,6 +152,11 @@ impl App {
         );
     }
     pub fn resize_panel(&self, i: usize, width: i32, height: i32) {
+        if i == 0 && self.is_modern() {
+            let screen = self.area_of(0);
+            self.modern.base.set(width.clamp(275, (screen.width() - 20).max(275)));
+            return self.fit_modern();
+        }
         let panels = self.panels.borrow();
         let Some(panel) = panels.get(&i) else { return };
         let screen = self.area_of(i);
@@ -154,21 +176,46 @@ impl App {
         }
         let (dx, dy) = (w - bw, h - bh);
         for (child, x, y, cw, ch) in &panel.children {
+            let at = *x;
             let (mut x, mut y, mut cw, mut ch) = (*x, *y, *cw, *ch);
             match i {
                 2 => {
                     cw += dx;
                     ch += dy;
+                    if !self.p.borrow().classic {
+                        // A skin's bar is 20 pixels high, twice as big.
+                        y += 10;
+                        ch -= 10
+                    }
                 }
                 3 => {
                     if child.widget_name() == "sp-login-scroll" {
                         cw += dx;
                         ch += dy;
                     } else {
+                        // The buttons that only the music on this computer has.
+                        const ROW: i32 = 40;
+                        if self.svc() != 0 && x == 6 {
+                            if y == 31 {
+                                ch -= ROW
+                            } else {
+                                (y, ch) = (y - ROW, ch + ROW)
+                            }
+                        }
                         if x > bw - 115 || (y == 66 && x >= bw - 220) {
                             x += dx;
                         } else if x + cw >= bw - 230 && x > 190 {
                             cw += dx;
+                        }
+                        // The button to the Now Playing window is wide: what is on its left
+                        // makes room.
+                        if child.widget_name() == "now" {
+                            x -= now_button::MORE;
+                            cw += now_button::MORE
+                        } else if y == 66 && at >= bw - 220 {
+                            x -= now_button::MORE
+                        } else if matches!(y, 64 | 81) && at > 190 {
+                            cw -= now_button::MORE
                         }
                         if y >= 435 {
                             y += dy;
@@ -196,18 +243,24 @@ impl App {
                     let show = match y {
                         30 => {
                             let index = (x - 6) / 85;
-                            let count = if self.svc() == YT {
-                                4
-                            } else if self.svc() == 5 {
-                                3
-                            } else {
-                                2
-                            };
-                            let slot = if index == 3 && count == 3 { 2 } else { index };
-                            let step = ((inner - if w >= 460 { 72 } else { 0 }) / count).min(94);
-                            x = INSET + step * slot;
-                            cw = step - 3;
-                            index < 2 || index == 2 && count == 4 || index == 3 && count > 2
+                            let svc = self.svc();
+                            let row = [
+                                (0, "Cover art"),
+                                (1, "Lyrics"),
+                                (2, "Video"),
+                                (3, "Comments"),
+                            ];
+                            let row = row.map(|(n, name)| {
+                                let on = n < 2 || svc == YT || (svc == 5 && n == 3);
+                                (n, if on { ui::button_width(name) + 4 } else { 0 })
+                            });
+                            let all: i32 = row.iter().map(|b| b.1).sum();
+                            let room = inner - if w >= 460 { 72 } else { 0 };
+                            let fit = |width: i32| width * room.min(all) / all;
+                            let before = row.iter().filter(|b| b.0 < index).map(|b| b.1).sum();
+                            x = INSET + fit(before);
+                            cw = fit(row[index as usize].1) - 4;
+                            cw > 0
                         }
                         31 => {
                             x = w - INSET - cw;
@@ -262,6 +315,9 @@ impl App {
         }
         panel.fixed.move_(&panel.grip, w - 18, h - 18);
         self.views[i].set_size_request(w, h);
+        if i == 3 {
+            self.fit_tabs(w)
+        }
         self.windows[i].resize(w, h);
         self.views[i].queue_draw();
         if matches!(i, 0 | 4) {

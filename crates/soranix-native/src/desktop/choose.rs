@@ -31,12 +31,22 @@ impl App {
         self.choose(false)
     }
     pub fn choose(self: &Rc<Self>, edit: bool) {
+        thread_local! {
+            static OPEN: RefCell<glib::WeakRef<Dialog>> = Default::default();
+        }
+        // One is enough: asking again starts anew.
+        if let Some(old) = OPEN.with(|o| o.borrow().upgrade()) {
+            old.response(ResponseType::Cancel)
+        }
         let d = Dialog::new();
+        OPEN.with(|o| o.borrow().set(Some(&d)));
         d.set_widget_name("native");
+        d.set_title("Soranix music services");
         d.set_decorated(false);
         d.set_resizable(false);
         d.set_transient_for(Some(&self.windows[0]));
-        d.set_modal(true);
+        // The player goes on working beside it.
+        d.set_modal(false);
         d.set_position(gtk::WindowPosition::Center);
         let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
         box_.set_border_width(10);
@@ -46,10 +56,10 @@ impl App {
             "CHOOSE YOUR MUSIC"
         };
         let header = gtk::DrawingArea::new();
-        header.set_size_request(404, 20);
+        header.set_size_request(404, if self.p.borrow().classic { 20 } else { 28 });
         let a = self.clone();
         header.connect_draw(move |_, c| {
-            super::ui::frame(&a.p.borrow(), c, title, 404, 36);
+            super::ui::frame(&a.p.borrow(), c, title, (404, 36), [true, false]);
             glib::Propagation::Stop
         });
         header.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
@@ -139,36 +149,45 @@ impl App {
             });
             foot.pack_end(&customize, false, false, 0);
         }
-        d.show_all();
-        let response = loop {
-            let r = d.run();
-            if r != ResponseType::Accept || toggles.iter().any(|(_, b)| b.is_active()) {
-                break r;
+        let a = self.clone();
+        let done = Cell::new(false);
+        d.connect_response(move |d, response| {
+            let checked: Vec<_> = toggles
+                .iter()
+                .filter(|(_, b)| b.is_active())
+                .map(|(i, _)| *i)
+                .collect();
+            if response == ResponseType::Accept && checked.is_empty() {
+                desc.set_text("Select at least one service.");
+                return;
             }
-            desc.set_text("Select at least one service.")
-        };
-        let checked: Vec<_> = toggles
-            .iter()
-            .filter(|(_, b)| b.is_active())
-            .map(|(i, _)| *i)
-            .collect();
-        d.hide();
-        d.close();
-        match response {
-            ResponseType::Other(i) => {
-                self.service(i as usize);
-                self.windows[3].present()
+            // (closing it is an answer as well)
+            if done.replace(true) {
+                return;
             }
-            ResponseType::Apply => self.choose(true),
-            ResponseType::Accept => {
-                self.cfg.borrow_mut().allowed = checked.clone();
-                if checked.len() == 1 {
-                    self.service(checked[0])
-                } else {
-                    self.choose(false)
+            d.hide();
+            let (a, d) = (a.clone(), d.clone());
+            glib::idle_add_local_once(move || {
+                // SAFETY: nothing uses it after its answer.
+                unsafe { d.destroy() }
+                match response {
+                    ResponseType::Other(i) => {
+                        a.service(i as usize);
+                        a.windows[3].present()
+                    }
+                    ResponseType::Apply => a.choose(true),
+                    ResponseType::Accept => {
+                        a.cfg.borrow_mut().allowed = checked.clone();
+                        if checked.len() == 1 {
+                            a.service(checked[0])
+                        } else {
+                            a.choose(false)
+                        }
+                    }
+                    _ => {}
                 }
-            }
-            _ => {}
-        }
+            });
+        });
+        d.show_all();
     }
 }

@@ -224,7 +224,7 @@ impl App {
         let (service, first) = (seed.service, first_artist(&seed.artist).to_owned());
         let ask = async move {
             match (service, token) {
-                (YT, _) => ytm::related(now.id).await.unwrap_or_default(),
+                (YT, _) => ytm::related(&now).await.unwrap_or_default(),
                 (SP, Some(tok)) => {
                     let now = first_artist(&now.artist).to_owned();
                     spotify_mix(client, tok, first, now).await

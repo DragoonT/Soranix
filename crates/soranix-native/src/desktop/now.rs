@@ -7,9 +7,14 @@ pub(super) struct Now {
     pub art: Cell<bool>,
     pub lyrics: Cell<bool>,
     video: Cell<bool>,
+    /// The music video that plays for the song: its sound is heard instead of the song's.
+    pub movie: RefCell<Option<String>>,
     serial: Cell<u64>,
+    /// Counts the changes between the two.
+    swaps: Cell<u64>,
     pub geometry: Cell<Option<(i32, i32, i32, i32)>>,
     pub comments: OnceCell<gtk::Window>,
+    pub chat: comments::Chat,
     pub buttons: OnceCell<Vec<gtk::Button>>,
     pub picture: RefCell<Option<Pixbuf>>,
     /// The same picture as it came, for the system and the local API.
@@ -19,11 +24,20 @@ pub(super) struct Now {
     frame: RefCell<Option<Pixbuf>>,
     player: RefCell<Option<gst::Element>>,
 }
+/// Soon, when the last parts of what was closed are gone too.
+pub(super) fn memory_back() {
+    #[cfg(windows)]
+    glib::timeout_add_local_once(Duration::from_millis(1500), || {
+        // (away from the windows, which would wait for it)
+        std::thread::spawn(win::give_back_memory);
+    });
+}
 impl Now {
     pub fn stop_video(&self) {
         self.serial.set(self.serial.get() + 1);
         if let Some(p) = self.player.take() {
             let _ = p.set_state(State::Null);
+            memory_back()
         }
         self.frame.take();
     }
@@ -46,12 +60,11 @@ impl App {
             c.set_source_rgb(0., 0., 0.);
             let _ = c.paint();
             if let Some(a) = weak.upgrade() {
-                let img = if a.now.video.get() {
-                    a.now.frame.borrow()
-                } else {
-                    a.now.picture.borrow()
-                };
-                if let Some(img) = img.as_ref() {
+                // (the cover until the video is there, or for a song without one)
+                let frame = a.now.frame.borrow();
+                let picture = a.now.picture.borrow();
+                let frame = frame.as_ref().filter(|_| a.now.video.get());
+                if let Some(img) = frame.or(picture.as_ref()) {
                     let (w, h) = (
                         area.allocated_width() as f64,
                         area.allocated_height() as f64,
@@ -80,20 +93,15 @@ impl App {
                 match i {
                     0 => {
                         n.art.set(!n.art.get());
-                        if n.art.get() {
-                            n.video.set(false);
-                            n.stop_video()
+                        if n.art.get() && n.video.replace(false) {
+                            a.right_version()
                         }
                     }
                     1 => n.lyrics.set(!n.lyrics.get()),
                     2 => {
                         n.video.set(!n.video.get());
                         n.art.set(!n.video.get());
-                        if n.video.get() {
-                            a.start_video()
-                        } else {
-                            n.stop_video()
-                        }
+                        a.right_version()
                     }
                     _ => {
                         if let Some(w) = n.comments.get().filter(|w| w.is_visible()) {
@@ -111,6 +119,7 @@ impl App {
                 a.sync_now();
             });
             b.set_widget_name("now-switch");
+            // (`resize_panel` knows them by these places, and gives them the width they need)
             put(f, &b, 6 + i as i32 * 85, 30, 80, 25);
             buttons.push(b);
         }
@@ -119,21 +128,21 @@ impl App {
         let on_show = weak.clone();
         self.windows[6].connect_show(move |_| {
             if let Some(a) = on_show.upgrade() {
-                a.resume_video()
+                a.right_version()
             }
         });
         self.windows[6].connect_hide(move |_| {
             if let Some(a) = weak.upgrade() {
-                a.now.stop_video()
+                a.right_version()
             }
         });
     }
-    pub(super) fn sync_now(&self) {
+    pub(super) fn sync_now(self: &Rc<Self>) {
         let n = &self.now;
         let svc = self.svc();
         if svc != YT && n.video.replace(false) {
-            n.stop_video();
-            n.art.set(true)
+            n.art.set(true);
+            self.right_version()
         }
         if let Some(bs) = n.buttons.get() {
             for ((b, text), on) in bs
@@ -161,43 +170,165 @@ impl App {
         self.resize_panel(6, v.width_request(), v.height_request());
         self.cover.queue_draw();
     }
-    pub(super) fn resume_video(self: &Rc<Self>) {
-        if self.now.video.get() && self.windows[6].is_visible() {
-            self.start_video()
-        }
+    fn shows_video(&self) -> bool {
+        self.now.video.get() && self.windows[6].is_visible()
     }
-    fn video_error(&self) {
-        self.now.stop_video();
+    /// Is the video to be played instead of the song? Also while everything is minimized.
+    pub(super) fn wants_video(&self) -> bool {
+        let parked = self.group.visible.borrow();
+        let open = parked.as_ref().and_then(|w| w.get(6).copied());
+        self.now.video.get() && open.unwrap_or_else(|| self.windows[6].is_visible())
+    }
+    /// The video can't be had. Its song goes on.
+    pub(super) fn video_error(self: &Rc<Self>) {
         self.now.video.set(false);
         self.now.art.set(true);
+        let played = self.now.movie.borrow().is_some();
+        self.right_version();
         self.sync_now();
-        self.status("Video unavailable for this track. Audio is unchanged.");
+        self.status(if played {
+            "The video can't be played. Going on with the song."
+        } else {
+            "No video for this one."
+        });
     }
-    fn start_video(self: &Rc<Self>) {
+    /// Plays the music video of a YouTube Music song while Now Playing shows it, and the song
+    /// itself again when it doesn't, from the same place on. Either way it is the same song.
+    pub(super) fn right_version(self: &Rc<Self>) {
         self.now.stop_video();
-        let Some(t) = self
-            .p
-            .borrow()
-            .queue
-            .current()
-            .filter(|t| t.service == YT)
-            .cloned()
-        else {
-            self.video_error();
+        self.cover.queue_draw();
+        let (serial, id) = (self.now.serial.get(), self.play_id.get());
+        let movie = self.now.movie.borrow().clone();
+        let (t, idle) = {
+            let p = self.p.borrow();
+            (p.queue.current().cloned(), p.a.state == State::Null)
+        };
+        let Some(t) = t.filter(|_| !idle) else {
+            // (what is on its way, or started later, looks for itself)
             return;
         };
+        let a = self.clone();
+        match (self.wants_video(), movie) {
+            (true, _) if t.service != YT => self.video_error(),
+            (true, Some(movie)) => {
+                if self.shows_video() {
+                    self.start_picture(movie)
+                }
+            }
+            (true, None) => {
+                self.flash("LOOKING FOR THE MUSIC VIDEO...", 2000);
+                self.services
+                    .task(async move { ytm::movie_sound(&t).await }, move |found| {
+                        if a.now.serial.get() != serial || a.play_id.get() != id {
+                            return;
+                        }
+                        let Some((movie, url)) = found else {
+                            a.flash("NO MUSIC VIDEO FOUND FOR THIS SONG", 2500);
+                            return;
+                        };
+                        let own = a.p.borrow().queue.current().is_some_and(|t| t.id == movie);
+                        a.now.movie.replace(Some(movie.clone()));
+                        // (a video that has no song plays already)
+                        if !own {
+                            a.swap_sound(url)
+                        }
+                        if a.shows_video() {
+                            a.start_picture(movie)
+                        }
+                    });
+            }
+            (false, Some(movie)) => {
+                let kept = self.kept_song(&t);
+                self.services.task(
+                    async move {
+                        if let Some((t, file)) = kept {
+                            return (t, Some(file));
+                        }
+                        let mut t = t;
+                        let uri = ytm::play(&mut t).await;
+                        (t, uri)
+                    },
+                    move |(mut t, uri)| {
+                        if a.now.serial.get() != serial || a.play_id.get() != id {
+                            return;
+                        }
+                        // (no answer: the video's sound goes on)
+                        let Some(url) = uri else { return };
+                        a.now.movie.take();
+                        if t.id == movie {
+                            return;
+                        }
+                        a.now_plays(&t);
+                        a.swap_sound(url.clone());
+                        t.uri = url;
+                        a.keep_songs(&t)
+                    },
+                );
+            }
+            (false, None) => {}
+        }
+    }
+    /// A video in the list gave way to its song.
+    pub(super) fn now_plays(self: &Rc<Self>, t: &Track) {
+        {
+            let mut p = self.p.borrow_mut();
+            match p.queue.current_mut() {
+                Some(now) if now.id != t.id => *now = t.clone(),
+                _ => return,
+            }
+        }
+        self.refresh_queue();
+        if self.windows[6].is_visible() || self.lyrics_on_top() {
+            self.update_song(t);
+        }
+    }
+    /// Another sound for the song that plays, from the same place on.
+    fn swap_sound(self: &Rc<Self>, uri: url::Url) {
+        let n = self.now.swaps.get() + 1;
+        self.now.swaps.set(n);
+        let id = self.play_id.get();
+        let to = {
+            let mut p = self.p.borrow_mut();
+            let (to, len) = p.time();
+            if p.a.load_at(uri.as_str(), to, len).is_err() {
+                drop(p);
+                self.song_failed("Cannot start playback.");
+                return;
+            }
+            (p.kbps, p.khz) = (0, 0);
+            to
+        };
+        self.play_retry.set(0);
+        self.from_disk.set(uri.scheme() == "file");
+        self.update_timer();
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(15), move || {
+            let Some(a) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if a.play_id.get() != id || a.now.swaps.get() != n || a.p.borrow().a.state == State::Null
+            {
+                return glib::ControlFlow::Break;
+            }
+            if a.p.borrow().a.arrived(to) {
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+    /// The picture of the video that plays.
+    fn start_picture(self: &Rc<Self>, id: String) {
         let serial = self.now.serial.get();
         let a = self.clone();
-        self.status("Loading video…");
         const FORMAT: &str = concat!(
             "bestvideo[height<=480][protocol=https][vcodec^=vp9]/",
             "bestvideo[height<=480][protocol=https]/best[height<=480][protocol=https]"
         );
         self.services.task(
             async move {
-                match ytm::video(&t.id).await {
+                match ytm::video(&id).await {
                     Some(url) => Some(url),
-                    None => ytm::resolve_format(&t, FORMAT).await,
+                    None => ytm::resolve_format(&catalog::track(YT, &id)?, FORMAT).await,
                 }
             },
             move |uri| {
@@ -241,7 +372,7 @@ impl App {
         let bus = player.bus().unwrap();
         let weak = Rc::downgrade(a);
         let mut ticks = 0u32;
-        let mut synced = false;
+        let (mut synced, mut ended) = (false, false);
         let mut last_frame = None;
         glib::timeout_add_local(Duration::from_millis(40), move || {
             let Some(a) = weak.upgrade() else {
@@ -251,12 +382,15 @@ impl App {
                 return glib::ControlFlow::Break;
             }
             while let Some(msg) = bus.pop() {
-                if matches!(
-                    msg.view(),
-                    gst::MessageView::Error(_) | gst::MessageView::Eos(_)
-                ) {
-                    a.video_error();
-                    return glib::ControlFlow::Break;
+                match msg.view() {
+                    gst::MessageView::Error(err) => {
+                        eprintln!("GStreamer video error: {}", err.error());
+                        a.video_error();
+                        return glib::ControlFlow::Break;
+                    }
+                    // (the picture may end a little before the sound)
+                    gst::MessageView::Eos(_) => ended = true,
+                    _ => {}
                 }
             }
             ticks = ticks.wrapping_add(1);
@@ -280,7 +414,9 @@ impl App {
                 let video = player
                     .query_position::<gst::ClockTime>()
                     .map_or(0, |t| t.nseconds());
-                if pos.abs_diff(video) > 550_000_000 {
+                let off = pos.abs_diff(video) > 550_000_000;
+                if off && !(ended && pos > video) {
+                    ended = false;
                     let _ = player.seek_simple(
                         gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
                         gst::ClockTime::from_nseconds(pos),

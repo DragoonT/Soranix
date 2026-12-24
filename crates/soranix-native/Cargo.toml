@@ -6,15 +6,21 @@ license.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
 soranix-core = { path = "../soranix-core" }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 walkdir = "2"
 gtk = "0.19"
+# OpenGL for MilkDrop
+glow = "0.18.0"
+png = "0.18"
 image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg"] }
 gstreamer = "0.25"
+indexmap = "2"
 zip = { version = "4", default-features = false, features = ["deflate"] }
+flate2 = "1"
 rand = "0.8"
 sha2 = "0.10"
+minisign-verify = "0.3"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,33 +28,56 @@ url = "2"
 urlencoding = "2"
 notify = "8"
 unicode-normalization = "0.1"
+regex = "1"
 
 tempfile = "3"
 global-hotkey = "0.8"
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
 librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
 librespot-playback = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
 
 [target.'cfg(windows)'.dependencies]
+# Signing Spotify's player in (soloist_login.rs)
+aes = "0.8"
+ctr = "0.9"
+hmac = "0.12"
+pbkdf2 = "0.12"
+sha1 = "0.10"
+rand09 = { package = "rand", version = "0.9" }
+windows-core = "0.61"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 windows = { version = "0.61", features = [
     "Foundation",
+    "Foundation_Collections",
     "Media",
+    "Media_Control",
     "Storage_Streams",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
+    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

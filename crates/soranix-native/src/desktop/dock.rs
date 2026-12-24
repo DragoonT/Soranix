@@ -66,17 +66,33 @@ fn snap(v: i32, candidates: &[i32]) -> i32 {
         .unwrap_or(v)
 }
 pub struct Drag {
+    /// The one that was taken.
+    window: gtk::Window,
     origin: (i32, i32),
     members: Vec<(usize, Rect)>,
     xs: Vec<i32>,
     ys: Vec<i32>,
     top: i32,
 }
+/// The comments window and MilkDrop, which dock like the player's own; and a window that only
+/// sticks to them.
+const COMMENTS: usize = 100;
+const MILK: usize = 103;
+const OTHER: usize = 101;
 impl App {
+    /// The window of a number in `rects`.
+    fn docking(&self, i: usize) -> Option<&gtk::Window> {
+        match i {
+            COMMENTS => self.now.comments.get(),
+            MILK => self.milk_window(),
+            modern::SMALL => self.small_window(),
+            _ => self.windows.get(i),
+        }
+    }
     fn rects(&self) -> Vec<(usize, Rect)> {
-        self.windows
-            .iter()
-            .enumerate()
+        (0..self.windows.len())
+            .chain([COMMENTS, MILK, modern::SMALL])
+            .filter_map(|i| Some((i, self.docking(i)?)))
             .filter(|(_, w)| w.is_visible())
             .map(|(i, win)| {
                 let (x, y) = win.position();
@@ -104,19 +120,43 @@ impl App {
                 y + if below { dh } else { 0 },
             );
             if to != (x, y) {
-                self.windows[j].move_(to.0, to.1)
+                if let Some(w) = self.docking(j) {
+                    w.move_(to.0, to.1)
+                }
             }
         }
     }
     pub fn begin_drag(&self, i: usize, e: &gtk::gdk::EventButton) {
+        self.take(i, &self.windows[i], e)
+    }
+    /// The same for a window with a frame of ours (bars.rs): it sticks to the others too.
+    pub(super) fn begin_drag_of(&self, w: &gtk::Window, e: &gtk::gdk::EventButton) {
+        let own = [COMMENTS, MILK].into_iter().find(|i| self.docking(*i) == Some(w));
+        self.take(own.unwrap_or(OTHER), w, e)
+    }
+    pub(super) fn drag_small(&self, e: &gtk::gdk::EventButton) {
+        if let Some(w) = self.small_window() {
+            self.take(modern::SMALL, w, e)
+        }
+    }
+    pub(super) fn end_drag(&self) {
+        self.drag.take();
+    }
+    fn take(&self, i: usize, window: &gtk::Window, e: &gtk::gdk::EventButton) {
         let (rx, ry) = e.root();
-        let d = self.windows[i].display();
+        let d = window.display();
         if d.type_().name().contains("Wayland") {
-            self.windows[i].begin_move_drag(1, rx as i32, ry as i32, e.time());
+            window.begin_move_drag(1, rx as i32, ry as i32, e.time());
             return;
         }
-        let rects = self.rects();
-        let ids = group(i, &rects);
+        let mut rects = self.rects();
+        if i == OTHER {
+            let ((x, y), (w, h)) = (window.position(), window.size());
+            rects.push((i, Rect { x, y, w, h }))
+        }
+        // (a Windows Media Player skin has its own shape: that player moves alone)
+        let alone = i == 0 && self.is_wmz();
+        let ids = if alone { vec![0] } else { group(i, &rects) };
         let members: Vec<_> = rects
             .iter()
             .copied()
@@ -144,6 +184,7 @@ impl App {
             }
         }
         self.drag.replace(Some(Drag {
+            window: window.clone(),
             origin: (rx as i32, ry as i32),
             members,
             xs: xs.iter().map(|v| v - x).collect(),
@@ -157,21 +198,27 @@ impl App {
         let dx = snap(root.0 as i32 - d.origin.0, &d.xs);
         let dy = snap(root.1 as i32 - d.origin.1, &d.ys).max(d.top);
         for (i, r) in &d.members {
-            self.windows[*i].move_(r.x + dx, r.y + dy);
+            let own = Some(&d.window).filter(|_| *i == OTHER);
+            if let Some(w) = own.or_else(|| self.docking(*i)) {
+                w.move_(r.x + dx, r.y + dy)
+            }
         }
         true
     }
     pub fn snap_size(&self, i: usize, w: i32, h: i32) -> (i32, i32) {
-        let (x, y) = self.windows[i].position();
+        self.snap_size_of(&self.windows[i], w, h)
+    }
+    pub(super) fn snap_size_of(&self, window: &gtk::Window, w: i32, h: i32) -> (i32, i32) {
+        let (x, y) = window.position();
         let mut xs = vec![];
         let mut ys = vec![];
         for (j, r) in self.rects() {
-            if j != i {
+            if self.docking(j) != Some(window) {
                 xs.extend([r.x, r.x + r.w]);
                 ys.extend([r.y, r.y + r.h]);
             }
         }
-        let d = self.windows[i].display();
+        let d = window.display();
         for n in 0..d.n_monitors() {
             if let Some(m) = d.monitor(n) {
                 let r = m.workarea();
@@ -209,21 +256,62 @@ impl App {
             }
             states.insert(i, (view.height_request(), widgets));
             if i == 0 {
-                width * 28 / 550
+                self.strip_height(width)
             } else {
-                [28, 40, 30, 26, 28, 26, 26][i]
+                self.bar_height(i)
             }
         };
         if i == 0 {
             self.p.borrow_mut().shaded = states.contains_key(&0);
         }
         drop(states);
+        if matches!(i, 0 | 4) && self.is_modern() {
+            // (rolled up it has the classic strip, open the skin's own size)
+            return self.fit_modern();
+        }
         view.set_size_request(width, height);
         win.resize(width, height);
         self.follow(&docked, 0, height - before);
         view.queue_draw();
         if matches!(i, 0 | 4) {
             self.apply_window_shapes();
+        }
+        if i == 2 && !self.rolls.borrow().contains_key(&2) {
+            // (the skin may have changed in the meantime)
+            self.resize_panel(2, width, height)
+        }
+    }
+    /// The windows of the player that stick to it.
+    pub(super) fn stuck_to_player(&self) -> Vec<usize> {
+        let mut all = group(0, &self.rects());
+        all.retain(|i| (1..self.windows.len()).contains(i));
+        all
+    }
+    /// How high the rolled-up player is.
+    pub(super) fn strip_height(&self, width: i32) -> i32 {
+        let high = if self.p.borrow().small_look() { super::classic::MINI } else { 14 };
+        width * high / 275
+    }
+    /// The rolled-up player got another look.
+    pub(super) fn fit_strip(&self) {
+        if self.is_modern() || !self.p.borrow().shaded {
+            return;
+        }
+        let view = &self.views[0];
+        let (w, h) = (view.width_request(), self.strip_height(view.width_request()));
+        if view.height_request() != h {
+            view.set_size_request(w, h);
+            self.windows[0].resize(w, h)
+        }
+        view.queue_draw();
+        self.apply_window_shapes()
+    }
+    /// How high a rolled-up window is. On a skin all have the player's height.
+    fn bar_height(&self, i: usize) -> i32 {
+        if self.p.borrow().classic {
+            ui::BARS[i]
+        } else {
+            28
         }
     }
 }

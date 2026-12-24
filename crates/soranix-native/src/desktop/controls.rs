@@ -16,10 +16,116 @@ pub(super) enum Grab {
     Balance,
     Seek,
     Band(usize),
+    /// The volume and the balance in a rolled-up equalizer.
+    BarVolume,
+    BarBalance,
+    /// The volume in mini mode.
+    MiniVolume,
+}
+
+/// The buttons drawn with the skin.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Button {
+    #[default]
+    None,
+    /// Previous, play, pause, stop, next and eject.
+    Key(i32),
+    Shuffle,
+    Repeat,
+    Eq,
+    List,
+    Menu,
+    /// Mini mode and back.
+    Mini,
+    Minimize,
+    Shade,
+    Close,
+    EqOn,
+    EqAuto,
+    Presets,
+    /// O A I D V, at the left of the display.
+    Letter(i32),
+    Logo,
+}
+/// A button held down: the window, the button, and where it was hit.
+#[derive(Clone, Copy)]
+pub(super) struct Down {
+    window: usize,
+    button: Button,
+    at: (i32, i32),
+    since: Instant,
+}
+/// Even the shortest click is seen.
+const SEEN: Duration = Duration::from_millis(90);
+
+/// The button at a place of the player or the equalizer, in the skin's own pixels.
+pub(super) fn button_at(window: usize, classic: bool, x: i32, y: i32) -> Button {
+    use Button::*;
+    match (window, x, y) {
+        (0, ..=17, ..=13) => Menu,
+        (0, 227..=237, ..=13) if classic => Mini,
+        (0, 238..=248, ..=13) if classic => Minimize,
+        (0, 249..=259, ..=13) if classic => Shade,
+        (0, 260.., ..=13) if classic => Close,
+        (0, 243..=252, ..=13) => Minimize,
+        (0, 253..=262, ..=13) => Shade,
+        (0, 263.., ..=13) => Close,
+        (0, 10..=18, 24..=61) if classic => Letter((y - 24) * 5 / 38),
+        (0, 10..=17, 25..=61) => Letter(match y {
+            ..=32 => 0,
+            33..=39 => 1,
+            40..=46 => 2,
+            47..=54 => 3,
+            _ => 4,
+        }),
+        (0, 17..=130, 89..=106) if classic => Key((x - 17) / 23),
+        (0, 16..=130, 88..=106) => Key((x - 16) / 23),
+        (0, 136..=158, 88..=106) => Key(5),
+        (0, 164..=209, 89..=104) => Shuffle,
+        (0, 210..=238, 89..=104) => Repeat,
+        (0, 219..=241, 58..=70) => Eq,
+        (0, 242..=264, 58..=70) => List,
+        (0, x, y) if logo::at(x, y) => Logo,
+        (4, 14..=39, 17..=31) => EqOn,
+        (4, 40..=72, 17..=31) => EqAuto,
+        (4, 215.., 17..=31) => Presets,
+        _ => None,
+    }
+}
+
+/// The same in mini mode, which has the same title bar.
+pub(super) fn mini_button_at(x: i32, y: i32) -> Button {
+    match (x, y) {
+        (_, ..=13) => button_at(0, true, x, y),
+        (147..=211, 17..=29) => Button::Key((x - 147) / 13),
+        _ => Button::None,
+    }
+}
+/// What can be pulled there: the volume, and the line at the bottom.
+fn mini_grab_at(x: i32, y: i32) -> Grab {
+    match (x, y) {
+        (3..=272, 30..) => Grab::Seek,
+        (214..=271, 17..=29) => Grab::MiniVolume,
+        _ => Grab::None,
+    }
+}
+#[test]
+fn mini_mode_answers_where_it_is_drawn() {
+    use Button::*;
+    for n in 0..5 {
+        assert_eq!([147, 159].map(|x| mini_button_at(x + n * 13, 23)), [Key(n); 2]);
+    }
+    let bar = [10, 232, 243, 254, 265].map(|x| mini_button_at(x, 7));
+    assert_eq!(bar, [Menu, Mini, Minimize, Shade, Close]);
+    // the time, the song and the volume are no buttons
+    assert_eq!([20, 90, 240].map(|x| mini_button_at(x, 23)), [None; 3]);
+    assert!(mini_grab_at(240, 23) == Grab::MiniVolume && mini_grab_at(100, 32) == Grab::Seek);
+    assert!(mini_grab_at(160, 23) == Grab::None && mini_grab_at(90, 23) == Grab::None);
 }
 
 #[derive(Default)]
 pub(super) struct Controls {
+    pub down: Cell<Option<Down>>,
     pub message: Message,
     pub grab: Cell<Grab>,
     /// Counts volume changes, so only the last of a movement is sent on.
@@ -96,6 +202,15 @@ impl App {
     // ---- sliders ------------------------------------------------------------------------
     /// Which slider is under a point of the player (in its own 275 × 116 pixels).
     pub(super) fn grab_at(&self, i: usize, x: i32, y: i32) -> Grab {
+        if i == 4 && self.rolls.borrow().contains_key(&4) {
+            let p = self.p.borrow();
+            let there = !p.classic && p.art.look.has.eq_shade && (3..=11).contains(&y);
+            return match x {
+                61..=157 if there => Grab::BarVolume,
+                164..=206 if there => Grab::BarBalance,
+                _ => Grab::None,
+            };
+        }
         if i == 4 {
             return skin::sliders()
                 .position(|xx| (xx..xx + 14).contains(&x))
@@ -105,8 +220,12 @@ impl App {
         if i != 0 {
             return Grab::None;
         }
+        if self.p.borrow().mini_bar() {
+            return mini_grab_at(x, y);
+        }
         if self.p.borrow().shaded {
-            return if (226..=244).contains(&x) && (2..=12).contains(&y) {
+            let own = self.p.borrow().classic;
+            return if !own && (226..=244).contains(&x) && (2..=12).contains(&y) {
                 Grab::Seek
             } else {
                 Grab::None
@@ -119,47 +238,179 @@ impl App {
             _ => Grab::None,
         }
     }
+    /// A button goes down. What it does happens when it is let go, as in Winamp.
+    pub(super) fn button_down(&self, window: usize, button: Button, at: (i32, i32)) {
+        self.controls.down.set(Some(Down {
+            window,
+            button,
+            at,
+            since: Instant::now(),
+        }));
+        self.look_pressed(window, button)
+    }
+    /// The button in the bar of a window that isn't the player.
+    pub(super) fn bar_at(&self, window: usize, x: i32, y: i32) -> Button {
+        let w = self.windows[window].size().0 / 2;
+        match window {
+            0 => Button::None,
+            _ if y < 0 || y >= ui::BARS[window] / 2 => Button::None,
+            _ if x > w - 12 => Button::Close,
+            2 | 4 if x > w - 25 => Button::Shade,
+            _ => Button::None,
+        }
+    }
+    pub(super) fn look_pressed(&self, window: usize, button: Button) {
+        if window != 0 {
+            let now = matches!(button, Button::Close | Button::Shade).then_some((window, button));
+            if std::mem::replace(&mut self.p.borrow_mut().bar, now) != now {
+                self.views[window].queue_draw()
+            }
+            if now.is_some() {
+                return;
+            }
+        }
+        let was = std::mem::replace(&mut self.p.borrow_mut().pressed, button);
+        if was != button {
+            self.views[0].queue_draw();
+            self.views[4].queue_draw()
+        }
+    }
+    /// The button at a place of a window, as the player looks now.
+    pub(super) fn button_here(&self, window: usize, x: i32, y: i32) -> Button {
+        let p = self.p.borrow();
+        if window == 0 && p.mini_bar() {
+            mini_button_at(x, y)
+        } else {
+            button_at(window, p.classic, x, y)
+        }
+    }
+    /// The pointer moves with the button held. False: none is.
+    pub(super) fn button_drag(&self, window: usize, x: i32, y: i32) -> bool {
+        let Some(down) = self.controls.down.get() else {
+            return false;
+        };
+        let bar = window != 0 && matches!(down.button, Button::Close | Button::Shade);
+        let over = if bar {
+            self.bar_at(window, x, y)
+        } else {
+            self.button_here(window, x, y)
+        };
+        let on = window == down.window && over == down.button;
+        self.look_pressed(down.window, if on { down.button } else { Button::None });
+        true
+    }
+    /// Let go: only on the button itself it counts.
+    pub(super) fn button_up(self: &Rc<Self>) {
+        let Some(down) = self.controls.down.take() else {
+            return;
+        };
+        let on = {
+            let p = self.p.borrow();
+            p.pressed == down.button || p.bar == Some((down.window, down.button))
+        };
+        self.come_up(down.window, down.button, SEEN.saturating_sub(down.since.elapsed()));
+        if !on {
+            return;
+        }
+        match down.button {
+            Button::Close if down.window != 0 => self.toggle(down.window),
+            Button::Shade if down.window == 0 && self.mini.borrow().is_some() => self.mini_mode(),
+            Button::Shade => self.shade(down.window),
+            Button::Mini => self.mini_mode(),
+            Button::Key(n) if self.p.borrow().mini_bar() => self.transport(n),
+            Button::Minimize if self.p.borrow().classic => self.minimize_group(),
+            Button::Letter(n) => self.player_option(n),
+            Button::Menu => self.menu(),
+            Button::Logo => self.logo_switch(down.since),
+            Button::Minimize => self.mini_mode(),
+            Button::Close => self.close_player(),
+            _ => self.press(down.window, down.at.0, down.at.1),
+        }
+    }
+    fn come_up(self: &Rc<Self>, window: usize, button: Button, after: Duration) {
+        let a = self.clone();
+        glib::timeout_add_local_once(after, move || {
+            // (it may be held down again by now)
+            let same = {
+                let p = a.p.borrow();
+                p.pressed == button || p.bar == Some((window, button))
+            };
+            if a.controls.down.get().is_none() && same {
+                a.look_pressed(window, Button::None)
+            }
+        });
+    }
+    /// A key of the keyboard: its button moves too.
+    fn tap(self: &Rc<Self>, n: i32) {
+        self.look_pressed(0, Button::Key(n));
+        self.come_up(0, Button::Key(n), SEEN);
+        self.transport(n)
+    }
     pub(super) fn slide(self: &Rc<Self>, x: i32, y: i32) {
+        self.p.borrow_mut().held = self.controls.grab.get();
         match self.controls.grab.get() {
             Grab::None => return,
             Grab::Volume => {
-                self.set_volume((x - 114) as f64 / 54.);
+                self.set_volume((x - 115) as f64 / 54.);
                 return;
             }
-            Grab::Balance => self.set_balance((x - 196) as f32 / 12.),
+            Grab::MiniVolume => {
+                self.set_volume((x - 217) as f64 / 51.);
+                return;
+            }
+            Grab::BarVolume => {
+                self.set_volume((x as f64 - 62.5) / 94.);
+                return;
+            }
+            Grab::BarBalance => {
+                let v = (x as f32 - 165.5) / 20. - 1.;
+                self.set_balance(if v.abs() < 0.12 { 0. } else { v })
+            }
+            Grab::Balance => self.set_balance((x - 197) as f32 / 12.),
             Grab::Seek => {
                 let mut p = self.p.borrow_mut();
-                let len = p.time().1;
+                let len = p.shown_time().1;
                 if len <= 1 || p.queue.current().is_none() {
                     return;
                 }
-                let f = if p.shaded {
+                let f = if p.mini_bar() {
+                    (x - 4) as f64 / 267.
+                } else if p.shaded {
                     (x - 228) as f64 / 14.
                 } else {
-                    (x - 30) as f64 / 219.
+                    (x - 32) as f64 / 217.
                 }
                 .clamp(0., 1.);
                 p.seek = Some(f);
                 drop(p);
-                self.flash(
-                    &format!(
-                        "SEEK TO: {}/{} ({:.0}%)",
-                        clock((len as f64 * f) as u64),
-                        clock(len),
-                        f * 100.
-                    ),
-                    1200,
-                );
+                self.seek_says(f, len);
             }
             Grab::Band(n) => self.set_band(n, (69 - y) as f64 * 12. / 26.),
         }
         self.redraw()
     }
+    pub(super) fn seek_says(&self, f: f64, len: u64) {
+        let to = clock((len as f64 * f) as u64);
+        self.flash(&format!("SEEK TO: {to}/{} ({:.0}%)", clock(len), f * 100.), 1200)
+    }
     /// The mouse button is up: only now does the song jump.
     pub(super) fn slide_end(self: &Rc<Self>) {
         self.controls.grab.set(Grab::None);
-        let to = self.p.borrow_mut().seek.take();
-        if let Some(f) = to {
+        let held = std::mem::take(&mut self.p.borrow_mut().held);
+        if held != Grab::None {
+            self.redraw()
+        }
+        let (to, idle, len) = {
+            let mut p = self.p.borrow_mut();
+            let len = p.shown_time().1;
+            (p.seek.take(), p.state() == State::Null, len)
+        };
+        if let Some(f) = to.filter(|_| idle) {
+            // Nothing plays: the song starts from there.
+            self.failures.set(0);
+            self.resume_at.set(Some((len as f64 * f / 1e6) as u64));
+            self.play();
+        } else if let Some(f) = to {
             self.seek_to(f);
             self.redraw()
         }
@@ -194,6 +445,7 @@ impl App {
             n => format!("{} HZ", equalizer::LABELS[n - 1]),
         };
         self.flash(&format!("EQ {name}: {db:+.1} DB"), 1200);
+        self.eq_note();
         self.redraw()
     }
     pub(super) fn toggle_mute(self: &Rc<Self>) {
@@ -249,7 +501,7 @@ impl App {
         self.redraw()
     }
     pub(super) fn toggle_double(&self) {
-        let double = self.views[0].width_request() >= 550;
+        let double = self.player_width() >= 550;
         self.size(if double { 275 } else { 550 });
         self.flash(
             if double {
@@ -324,14 +576,14 @@ impl App {
 
     // ---- the playlist's own menus -------------------------------------------------------
     fn arrange(self: &Rc<Self>, change: impl FnOnce(&mut Queue)) {
-        change(self.p.borrow_mut().list_mut());
+        change(&mut self.p.borrow_mut().queue);
         self.playlist.tree.selection().unselect_all();
         self.refresh_queue()
     }
     pub(super) fn clear_playlist(self: &Rc<Self>) {
         self.arrange(|q| q.arrange(&[]));
         if self.p.borrow().state() == State::Null {
-            self.p.borrow_mut().list_mut().settle();
+            self.p.borrow_mut().queue.settle();
             self.redraw()
         }
     }
@@ -376,6 +628,13 @@ impl App {
     }
     pub(super) fn list_menu(self: &Rc<Self>) {
         let m = popup();
+        let own = self.p.borrow().own.as_ref().map_or(0, |q| q.tracks.len());
+        if own > 0 {
+            let s = if own == 1 { "" } else { "s" };
+            self.item(&m, &format!("Back to my playlist ({own} song{s})"), |a| a.back_to_playlist());
+            sep(&m)
+        }
+        self.item(&m, "Queue window", |a| a.queue_window());
         let names: Vec<String> = self
             .cfg
             .borrow()
@@ -406,6 +665,11 @@ impl App {
         self.item(&m, "Save playlist...", |a| a.save_list());
         self.item(&m, "Open playlist...", |a| a.open_list());
         self.item(&m, "Import playlist...", |a| a.import_list(None));
+        self.item(&m, "Download playlist...", |a| {
+            let songs = a.p.borrow().queue.tracks.clone();
+            a.download_songs(songs, Some("Soranix playlist".into()))
+        });
+        self.item(&m, "Download a YouTube link...", |a| a.download_link());
         sep(&m);
         self.item(&m, "Open library...", |a| a.windows[3].present());
         self.item(&m, "Select none", |a| {
@@ -414,20 +678,14 @@ impl App {
         self.item(&m, "Clear playlist", |a| a.clear_playlist());
         self.show_menu(m);
     }
-    /// The menu on a song: `rows` are places in the playlist, or in what plays (`next`).
+    /// The menu on a song: `rows` are places in the playlist. With `next` (in the queue window and
+    /// on the player's title) the songs that come after it stay in their order.
     pub(super) fn song_menu(self: &Rc<Self>, rows: Vec<usize>, next: bool) {
-        // (one and the same list, unless a list from the library plays)
-        let (playing, next) = {
+        let (playing, songs) = {
             let p = self.p.borrow();
             let playing = next && rows.len() == 1 && p.queue.index() == rows.first().copied();
-            (playing, next && p.own.is_some())
-        };
-        let songs: Vec<Track> = {
-            let p = self.p.borrow();
-            let list = if next { &p.queue } else { p.list() };
-            rows.iter()
-                .filter_map(|&i| list.tracks.get(i).cloned())
-                .collect()
+            let songs = rows.iter().filter_map(|&i| p.queue.tracks.get(i).cloned());
+            (playing, songs.collect::<Vec<Track>>())
         };
         let Some(first) = songs.first().cloned() else {
             return;
@@ -449,19 +707,14 @@ impl App {
         {
             self.item(&m, "Show in folder", move |a| a.show_in_folder(&path));
         }
-        let remove = match next {
-            true => "Remove from what plays next",
-            false => "Remove from playlist   (Del)",
-        };
-        self.item(&m, remove, move |a| a.remove_rows(&rows, next));
+        self.item(&m, "Remove from playlist   (Del)", move |a| a.remove_rows(&rows));
         let mut more: Actions = vec![];
+        self.download_item(&mut more, &songs);
         self.keep_items(&mut more, &songs);
         if let [one] = &songs[..] {
             self.places_of(&mut more, one)
         }
-        for (label, f) in more {
-            popup::add(&m, &label, f)
-        }
+        popup::fill(&m, more);
         let keep = match (songs.len(), playing) {
             (1, true) => self.playing_from(),
             (1, _) => kept::Kept::of(&first),
@@ -555,7 +808,6 @@ impl App {
             if keep {
                 p.queue.jump(row)
             } else {
-                p.back_to_list();
                 p.queue.select(row)
             }
         }
@@ -583,6 +835,10 @@ impl App {
         }
         let code = e.keyval();
         let c = letter(e);
+        if code == key::F1 && !ctrl && !alt {
+            self.guide(None);
+            return Stop;
+        }
         // These two only move to the search box, so they also work while typing.
         if ctrl && !alt && !shift {
             if let Some(k @ ('k' | 'l' | 'f')) = c {
@@ -623,7 +879,7 @@ impl App {
                     }
                     Some('d') => self.toggle_double(),
                     Some('n') => self.new_playlist(),
-                    Some('p') => self.settings_menu(),
+                    Some('p') => self.settings(None),
                     Some('m') => self.mini_mode(),
                     Some('e') => self.toggle(4),
                     Some('v') => self.paste_link(),
@@ -638,6 +894,7 @@ impl App {
                 key::Left => self.back(),
                 key::Right => self.forward(),
                 _ if c == Some('g') => self.toggle(4),
+                _ if c == Some('s') => self.skin_browser(None),
                 _ => return Proceed,
             }
             return Stop;
@@ -649,7 +906,7 @@ impl App {
             key::space if !shift => {
                 // (and never "clicks" the button that happens to have the focus)
                 let idle = self.p.borrow().state() == State::Null;
-                self.transport(if idle { 1 } else { 2 });
+                self.tap(if idle { 1 } else { 2 });
                 return Stop;
             }
             key::Delete | key::BackSpace if i == 2 => {
@@ -677,12 +934,12 @@ impl App {
             _ => {}
         }
         match c {
-            Some('z') => self.transport(0),
-            Some('x') => self.transport(1),
-            Some('c') => self.transport(2),
-            Some('v') => self.transport(3),
-            Some('b') => self.transport(4),
-            Some('l') => self.transport(5),
+            Some('z') => self.tap(0),
+            Some('x') => self.tap(1),
+            Some('c') => self.tap(2),
+            Some('v') => self.tap(3),
+            Some('b') => self.tap(4),
+            Some('l') => self.tap(5),
             Some('s') => {
                 let on = self.p.borrow().queue.shuffle;
                 self.set_shuffle(!on)
@@ -757,4 +1014,38 @@ fn songs_have_links_only_where_there_is_a_page() {
     let page = page_of(&song).unwrap();
     assert_eq!(catalog::link(&page).unwrap().id, song.id);
     assert!(page_of(&Track::empty()).is_none());
+}
+#[test]
+fn every_drawn_button_answers_where_it_is_drawn() {
+    use Button::*;
+    for classic in [false, true] {
+        for n in 0..5 {
+            let x = if classic { 18 } else { 16 } + n * 23;
+            for x in [x, x + 20] {
+                assert_eq!(button_at(0, classic, x, 97), Key(n), "{classic} {x}");
+            }
+        }
+        for (x, y, b) in [
+            (147, 97, Key(5)),
+            (186, 97, Shuffle),
+            (224, 97, Repeat),
+            (230, 64, Eq),
+            (253, 64, List),
+            (10, 7, Menu),
+            (248, 7, Minimize),
+            (258, 7, Shade),
+            (268, 7, Close),
+            // the sliders, the title and the space between are no buttons
+            (140, 63, None),
+            (100, 77, None),
+            (137, 7, None),
+            (133, 97, None),
+        ] {
+            assert_eq!(button_at(0, classic, x, y), b, "{classic} {x} {y}");
+        }
+        assert_eq!(button_at(4, classic, 20, 24), EqOn);
+        assert_eq!(button_at(4, classic, 50, 24), EqAuto);
+        assert_eq!(button_at(4, classic, 235, 24), Presets);
+        assert_eq!(button_at(2, classic, 20, 97), None);
+    }
 }

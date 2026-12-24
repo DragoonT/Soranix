@@ -1,14 +1,42 @@
-use super::{font, services, Player};
+mod colors;
+#[cfg(test)]
+mod export;
+mod frame;
+mod gif;
+mod js;
+mod look;
+mod parts;
+mod picture;
+mod read;
+mod shot;
+#[cfg(test)]
+mod tests;
+mod tint;
+pub(super) mod wal;
+pub(super) mod wmz;
+mod windows;
+pub(super) mod paint;
+use look::Look;
+pub use paint::{Hold, Seen};
+pub use parts::STRIPS;
+use picture::{mix, Pic, Rgb};
+const NAME: &str = "Soranix";
+fn classic_file() -> &'static [u8] {
+    SKINS[0].1
+}
+use super::{
+    controls::{Button, Grab},
+    font, services, Player,
+};
 use gstreamer::State;
 use gtk::{
     cairo,
-    gdk::prelude::{GdkContextExt, GdkPixbufExt},
+    gdk::prelude::GdkContextExt,
     gdk_pixbuf::Pixbuf,
 };
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
-    io::Read,
     sync::OnceLock,
 };
 pub const SKINS: &[(&str, &[u8])] = &[
@@ -34,240 +62,67 @@ pub const SKINS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/skins/Nucleo NLog.wsz"),
     ),
 ];
-/// One skin bitmap. Its pixels and its cairo surface are prepared once: converting the
-/// whole sheet for every blit and every sampled pixel made each redraw copy megabytes.
+/// One picture of a skin. Its cairo surface is made once, when it is first drawn.
 pub struct Sheet {
-    pix: Pixbuf,
-    bytes: OnceCell<gtk::glib::Bytes>,
-    surface: OnceCell<Option<cairo::Surface>>,
+    pic: Pic,
+    surface: OnceCell<Option<cairo::ImageSurface>>,
 }
 impl std::ops::Deref for Sheet {
-    type Target = Pixbuf;
-    fn deref(&self) -> &Pixbuf {
-        &self.pix
+    type Target = Pic;
+    fn deref(&self) -> &Pic {
+        &self.pic
     }
 }
 impl Sheet {
-    fn new(pix: Pixbuf) -> Self {
+    fn new(pic: Pic) -> Self {
         Self {
-            pix,
-            bytes: OnceCell::new(),
+            pic,
             surface: OnceCell::new(),
         }
     }
-    fn surface(&self) -> Option<&cairo::Surface> {
+    fn surface(&self) -> Option<&cairo::ImageSurface> {
         self.surface
-            .get_or_init(|| self.pix.create_surface(1, None::<&gtk::gdk::Window>))
+            .get_or_init(|| {
+                let (w, h) = (self.pic.w, self.pic.h);
+                let mut out = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
+                let stride = out.stride() as usize;
+                let mut data = out.data().ok()?;
+                let rows = self.pic.px.chunks_exact((w as usize * 4).max(4));
+                for (row, to) in rows.zip(data.chunks_exact_mut(stride.max(4))) {
+                    for (p, to) in row.chunks_exact(4).zip(to.chunks_exact_mut(4)) {
+                        // (cairo's colours are multiplied by their opacity)
+                        let [r, g, b, a] = [p[0], p[1], p[2], p[3]].map(u32::from);
+                        let by = |v: u32| (v * a + 127) / 255;
+                        let all = a << 24 | by(r) << 16 | by(g) << 8 | by(b);
+                        to.copy_from_slice(&all.to_ne_bytes())
+                    }
+                }
+                drop(data);
+                Some(out)
+            })
             .as_ref()
     }
-    fn rgb(&self, x: i32, y: i32) -> Option<[u8; 3]> {
-        if x < 0 || y < 0 || self.pix.width() <= x || self.pix.height() <= y {
-            return None;
-        }
-        let i = (self.pix.rowstride() * y + self.pix.n_channels() * x) as usize;
-        self.bytes
-            .get_or_init(|| self.pix.read_pixel_bytes())
-            .get(i..i + 3)?
-            .try_into()
-            .ok()
-    }
 }
-/// A loaded skin: its sheets and everything derived from them that every frame needs.
+/// A loaded skin: its pictures, the pieces made from them, and everything else that is worked
+/// out once.
 #[derive(Default)]
 pub struct Sheets {
     map: HashMap<String, Sheet>,
-    palette: OnceCell<SkinPalette>,
+    pub look: Look,
+    palette: SkinPalette,
     logo: RefCell<Option<(usize, Pixbuf)>>,
-    ink: OnceCell<[u8; 3]>,
-    /// The playlist's colours (pledit.txt), when the skin has that file.
-    list: Option<ListColors>,
-    /// The 24 colours of the small visualizer (viscolor.txt).
-    pub vis: Option<VisColors>,
+    /// What a modern skin has beside the classic pictures: whoever puts the skin on takes it.
+    pub modern: RefCell<Option<Modern>>,
 }
-/// The colours of the playlist: its text, the song that plays, the background, the selection.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ListColors {
-    pub normal: [u8; 3],
-    pub current: [u8; 3],
-    pub back: [u8; 3],
-    pub selected: [u8; 3],
+/// A modern skin of either kind.
+pub enum Modern {
+    Wal(Box<wal::Wal>),
+    Wmz(Box<wmz::Wmz>),
 }
-/// 0 the background, 1 its dots, 2-17 the bars from the top row down, 18-22 the oscilloscope,
-/// brightest in the middle, 23 the peaks.
-pub type VisColors = [[u8; 3]; 24];
+pub use colors::VisColors;
 /// The colour of a row of the oscilloscope, counted down from the top of 16.
 const SCOPE_ROW: [usize; 16] = [3, 3, 2, 2, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4];
 
-/// `Normal=#00FF00` and the like, from pledit.txt.
-fn list_colors(text: &str) -> ListColors {
-    let mut c = ListColors {
-        normal: [0, 255, 0],
-        current: [255, 255, 255],
-        back: [0, 0, 0],
-        selected: [0, 0, 0xc6],
-    };
-    for line in text.lines() {
-        let Some((name, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim().trim_start_matches('#');
-        let Some(n) = value
-            .get(..6)
-            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-        else {
-            continue;
-        };
-        let rgb = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
-        match name.trim().to_ascii_lowercase().as_str() {
-            "normal" => c.normal = rgb,
-            "current" => c.current = rgb,
-            "normalbg" => c.back = rgb,
-            "selectedbg" => c.selected = rgb,
-            _ => {}
-        }
-    }
-    c
-}
-/// The lines "r,g,b" of viscolor.txt.
-fn vis_colors(text: &str) -> Option<VisColors> {
-    let rows: Vec<[u8; 3]> = text
-        .lines()
-        .filter_map(|line| {
-            let mut n = line.split(',').map(|part| {
-                let digits = part.trim();
-                let end = digits
-                    .find(|c: char| !c.is_ascii_digit())
-                    .unwrap_or(digits.len());
-                digits[..end].parse::<u32>().ok().map(|n| n.min(255) as u8)
-            });
-            Some([n.next()??, n.next()??, n.next()??])
-        })
-        .take(24)
-        .collect();
-    rows.try_into().ok()
-}
-/// How well two colours stand apart: 1 the same, 21 black on white.
-fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
-    let light = |c: [u8; 3]| {
-        let [r, g, b] = c.map(|v| {
-            let v = v as f64 / 255.;
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        0.2126 * r + 0.7152 * g + 0.0722 * b
-    };
-    let (a, b) = (light(a), light(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-/// A general window frame (laid out like gen.bmp) made from the playlist's own frame, for
-/// skins without one: the playlist without its buttons and its scrollbar.
-fn frame_from_playlist(p: &Pixbuf) -> Option<Pixbuf> {
-    if p.width() < 276 || p.height() < 110 {
-        return None;
-    }
-    let out = Pixbuf::new(p.colorspace(), p.has_alpha(), 8, 194, 86)?;
-    out.fill(0x000000ff);
-    let put = |sx: i32, sy: i32, w: i32, h: i32, x: i32, y: i32| {
-        p.copy_area(sx, sy, w, h, &out, x, y);
-    };
-    // The title bars: the one in front, and the one behind other windows.
-    for y in [0, 21] {
-        put(0, y, 25, 20, 0, y);
-        for x in [26, 52, 78, 104] {
-            put(127, y, 25, 20, x, y)
-        }
-        put(153, y, 25, 20, 130, y);
-    }
-    // The sides, the right one without the 8 columns of the scrollbar.
-    put(0, 42, 10, 29, 127, 42);
-    put(11, 42, 1, 29, 137, 42);
-    put(31, 42, 3, 29, 139, 42);
-    put(46, 42, 5, 29, 142, 42);
-    // The bottom: the line under the content, then the lowest rows of the playlist's bar.
-    for (row, from) in (0..4).chain(28..38).enumerate() {
-        let row = row as i32;
-        for x in (0..125).step_by(25) {
-            put(179, from, 25, 1, x, 42 + row);
-            put(179, from, 25, 1, x, 57 + row);
-        }
-        put(179, from, 25, 1, 127, 72 + row);
-        put(0, 72 + from, 11, 1, 0, 42 + row);
-        put(256, 72 + from, 20, 1, 105, 57 + row);
-    }
-    put(52, 42, 9, 9, 148, 42);
-    Some(out)
-}
-impl Sheets {
-    /// Take the pictures this skin does not have from `other`. Its general window frame is
-    /// left out: a skin without one gets a frame drawn in its own colours.
-    pub fn fill_missing(&mut self, other: Sheets) {
-        for (key, sheet) in other.map {
-            if !matches!(key.as_str(), "gen" | "genex") {
-                self.map.entry(key).or_insert(sheet);
-            }
-        }
-        self.palette = OnceCell::new();
-        self.ink = OnceCell::new();
-        self.logo.take();
-    }
-    /// The playlist's colours; Winamp's own for a skin without pledit.txt.
-    pub fn list(&self) -> ListColors {
-        self.list.unwrap_or_else(|| list_colors(""))
-    }
-    /// The colour of the skin's own display letters (text.bmp), one that reads on its display.
-    pub fn ink(&self) -> [u8; 3] {
-        *self.ink.get_or_init(|| {
-            const GREEN: [u8; 3] = [0, 0xe0, 0];
-            // The letters' background is the most common colour of their top row.
-            let own = self.colors("text", 0, 0, 155, 6);
-            let rest = own.get(1..).unwrap_or_default();
-            let mut ink = rest
-                .iter()
-                .find(|c| contrast(**c, own[0]) >= 2.)
-                .or(rest.first())
-                .copied()
-                .unwrap_or(GREEN);
-            if let Some(&under) = self.colors("main", 111, 27, 154, 6).first() {
-                if contrast(ink, under) < 2. {
-                    let other = [GREEN, [255; 3], [0; 3]];
-                    ink = rest
-                        .iter()
-                        .chain(&other)
-                        .find(|c| contrast(**c, under) >= 3.)
-                        .copied()
-                        .unwrap_or(ink)
-                }
-            }
-            ink
-        })
-    }
-    /// The colours in a part of a sheet, the most common first.
-    fn colors(&self, key: &str, x: i32, y: i32, w: i32, h: i32) -> Vec<[u8; 3]> {
-        let mut n: Vec<([u8; 3], usize)> = vec![];
-        for (x, y) in (y..y + h).flat_map(|y| (x..x + w).map(move |x| (x, y))) {
-            if let Some(rgb) = pixel(self, key, x, y) {
-                match n.iter_mut().find(|(c, _)| *c == rgb) {
-                    Some((_, count)) => *count += 1,
-                    None => n.push((rgb, 1)),
-                }
-            }
-        }
-        n.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        n.into_iter().map(|(c, _)| c).collect()
-    }
-    /// The text, background and selection of the other windows' lists.
-    pub fn items(&self) -> [[u8; 3]; 3] {
-        let (l, at) = (self.list(), |x| pixel(self, "genex", x, 0));
-        [
-            at(50).unwrap_or(l.normal),
-            at(48).unwrap_or(l.back),
-            at(60).unwrap_or(l.selected),
-        ]
-    }
-}
 impl std::ops::Deref for Sheets {
     type Target = HashMap<String, Sheet>;
     fn deref(&self) -> &Self::Target {
@@ -275,23 +130,15 @@ impl std::ops::Deref for Sheets {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct SkinRegion {
-    pub normal: Vec<Vec<(i32, i32)>>,
-    pub windowshade: Vec<Vec<(i32, i32)>>,
-    pub equalizer: Vec<Vec<(i32, i32)>>,
-    pub equalizer_ws: Vec<Vec<(i32, i32)>>,
-}
-
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct SkinPalette {
-    pub panel: [u8; 3],
-    pub head: [u8; 3],
-    pub field: [u8; 3],
-    pub label: [u8; 3],
-    pub selected: [u8; 3],
-    pub border_hi: [u8; 3],
-    pub border_lo: [u8; 3],
+    pub panel: Rgb,
+    pub head: Rgb,
+    pub field: Rgb,
+    pub label: Rgb,
+    pub selected: Rgb,
+    pub border_hi: Rgb,
+    pub border_lo: Rgb,
 }
 
 fn shift_rgb([r, g, b]: [u8; 3], delta: i16) -> [u8; 3] {
@@ -300,11 +147,6 @@ fn shift_rgb([r, g, b]: [u8; 3], delta: i16) -> [u8; 3] {
         (g as i16 + delta).clamp(0, 255) as u8,
         (b as i16 + delta).clamp(0, 255) as u8,
     ]
-}
-
-fn blend_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
-    let mix = |x: u8, y: u8| ((x as f32 * (1. - t) + y as f32 * t).round().clamp(0., 255.)) as u8;
-    [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
 }
 
 fn rgb_to_hsl([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
@@ -435,11 +277,11 @@ fn logo_pixels(service: usize, art: Option<&Sheets>, pal: Option<SkinPalette>) -
             px[2] = b;
         } else if let Some(p) = pal {
             let target = if l > 0.25 {
-                blend_rgb(p.border_hi, p.label, 0.35)
+                mix(p.border_hi, p.label, 0.35)
             } else {
                 p.border_lo
             };
-            let tinted = blend_rgb([px[0], px[1], px[2]], target, 0.65);
+            let tinted = mix([px[0], px[1], px[2]], target, 0.65);
             px[0] = tinted[0];
             px[1] = tinted[1];
             px[2] = tinted[2];
@@ -461,6 +303,7 @@ pub fn draw_pixel_logo(
     service: usize,
     art: Option<&Sheets>,
     pal: Option<SkinPalette>,
+    (lit, down): (bool, bool),
 ) {
     let Some((w, h, _)) = badge_rgba() else {
         return;
@@ -485,6 +328,9 @@ pub fn draw_pixel_logo(
         (248., 86.)
     };
     let _ = c.save();
+    if down {
+        c.translate(1., 1.)
+    }
     if let Some(p) = pal {
         let bg = art
             .and_then(|sheets| pixel(sheets, "main", 244, 98))
@@ -501,10 +347,28 @@ pub fn draw_pixel_logo(
         c.close_path();
         let _ = c.fill();
     }
+    if pal.is_none() {
+        // (its shadow, as in Electron Soranix)
+        c.set_source_pixbuf(&pix, bx + 1., by + 1.);
+        c.source().set_filter(cairo::Filter::Nearest);
+        let shape = c.source();
+        c.set_source_rgba(0., 0., 0., 0.53);
+        let _ = c.mask(&shape);
+    }
     c.set_source_pixbuf(&pix, bx, by);
     c.source().set_filter(cairo::Filter::Nearest);
     c.rectangle(bx, by, *w as f64, *h as f64);
-    let _ = c.fill();
+    let _ = c.fill_preserve();
+    if down {
+        let shape = c.source();
+        c.set_source_rgba(0., 0., 0., 0.1);
+        let _ = c.mask(&shape);
+    } else if lit {
+        c.clip();
+        c.set_operator(cairo::Operator::Add);
+        let _ = c.paint_with_alpha(0.25);
+    }
+    c.new_path();
     let _ = c.restore();
 }
 
@@ -512,362 +376,87 @@ pub fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn parse_nums(s: &str) -> Vec<i32> {
-    s.split(|c: char| !c.is_ascii_digit() && c != '-')
-        .filter(|tok| !tok.is_empty())
-        .filter_map(|tok| tok.parse::<i32>().ok())
-        .collect()
-}
-
-pub fn parse_region_txt(text: &str) -> SkinRegion {
-    let mut out = SkinRegion::default();
-    let mut section = String::new();
-    let mut counts: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut points: HashMap<String, Vec<i32>> = HashMap::new();
-    for raw in text.lines() {
-        let line = raw.split([';', '#']).next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let key = k.trim().to_ascii_lowercase();
-        let vals = parse_nums(v);
-        if key == "numpoints" {
-            counts
-                .entry(section.clone())
-                .or_default()
-                .extend(vals.into_iter().filter(|&n| n >= 3).map(|n| n as usize));
-        } else if key == "pointlist" {
-            points.entry(section.clone()).or_default().extend(vals);
-        }
-    }
-    let build = |sec: &str| -> Vec<Vec<(i32, i32)>> {
-        let Some(ns) = counts.get(sec) else {
-            return vec![];
-        };
-        let Some(pts) = points.get(sec) else {
-            return vec![];
-        };
-        let mut polys = vec![];
-        let mut idx = 0usize;
-        for &n in ns {
-            if idx + n * 2 > pts.len() {
-                break;
-            }
-            let mut poly = Vec::with_capacity(n);
-            for k in 0..n {
-                poly.push((pts[idx + k * 2], pts[idx + k * 2 + 1]));
-            }
-            idx += n * 2;
-            polys.push(poly);
-        }
-        polys
-    };
-    out.normal = build("normal");
-    out.windowshade = build("windowshade");
-    out.equalizer = build("equalizer");
-    out.equalizer_ws = build("equalizerws");
-    out
-}
-
-pub fn region_from_bytes(bytes: &[u8]) -> SkinRegion {
-    let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
-        return SkinRegion::default();
-    };
-    for i in 0..z.len() {
-        let Ok(f) = z.by_index(i) else {
-            continue;
-        };
-        let name = f
-            .name()
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if name == "region.txt" {
-            let mut text = String::new();
-            if f.take(512 * 1024).read_to_string(&mut text).is_ok() {
-                return parse_region_txt(&text);
-            }
-        }
-    }
-    SkinRegion::default()
-}
-
-pub fn load_regions(name: &str) -> SkinRegion {
-    if name == "Soranix" {
-        return SkinRegion::default();
-    }
-    if let Some((_, data)) = SKINS.iter().find(|(n, _)| *n == name) {
-        return region_from_bytes(data);
-    }
-    if !name.to_lowercase().ends_with(".wsz") || name.contains(['/', '\\']) {
-        return SkinRegion::default();
-    }
-    let path = super::root().join("skins").join(name);
-    if let Ok(bytes) = std::fs::read(path) {
-        return region_from_bytes(&bytes);
-    }
-    SkinRegion::default()
-}
-
-pub fn build_shape_region(
-    polys: &[Vec<(i32, i32)>],
-    base_w: i32,
-    base_h: i32,
-    w: i32,
-    h: i32,
-) -> Option<cairo::Region> {
-    if polys.is_empty() || w <= 0 || h <= 0 || base_w <= 0 || base_h <= 0 {
-        return None;
-    }
-    let mut surface = cairo::ImageSurface::create(cairo::Format::A8, w, h).ok()?;
-    {
-        let c = cairo::Context::new(&surface).ok()?;
-        let sx = w as f64 / base_w as f64;
-        let sy = h as f64 / base_h as f64;
-        c.set_source_rgba(1., 1., 1., 1.);
-        for poly in polys {
-            if let Some(&(x0, y0)) = poly.first() {
-                c.move_to(x0 as f64 * sx, y0 as f64 * sy);
-                for &(x, y) in &poly[1..] {
-                    c.line_to(x as f64 * sx, y as f64 * sy);
-                }
-                c.close_path();
-            }
-        }
-        let _ = c.fill();
-    }
-    surface.flush();
-    let stride = surface.stride() as usize;
-    let data = surface.data().ok()?;
+/// A window's shape in its own size: `rects` are pieces of `base`. `None`: a plain rectangle.
+pub fn shape(rects: Option<&Vec<parts::Rect>>, base: (i32, i32), size: (i32, i32)) -> Option<cairo::Region> {
     let region = cairo::Region::create();
-    let mut any = false;
-    for y in 0..h {
-        let row = &data[y as usize * stride..y as usize * stride + w as usize];
-        let mut x = 0i32;
-        while x < w {
-            while x < w && row[x as usize] < 128 {
-                x += 1;
-            }
-            let start = x;
-            while x < w && row[x as usize] >= 128 {
-                x += 1;
-            }
-            if x > start {
-                any = true;
-                let _ = region.union_rectangle(&cairo::RectangleInt::new(start, y, x - start, 1));
-            }
-        }
+    let to = |v: i32, base: i32, size: i32| (v * size + base / 2) / base;
+    for [x, y, w, h] in rects? {
+        let (left, right) = (to(*x, base.0, size.0), to(x + w, base.0, size.0));
+        let (top, bottom) = (to(*y, base.1, size.1), to(y + h, base.1, size.1));
+        let piece = cairo::RectangleInt::new(left, top, right - left, bottom - top);
+        let _ = region.union_rectangle(&piece);
     }
-    any.then_some(region)
+    Some(region)
 }
 
 pub fn palette(art: &Sheets) -> SkinPalette {
-    *art.palette.get_or_init(|| sample_palette(art))
+    art.palette
 }
-fn sample_palette(art: &Sheets) -> SkinPalette {
-    if art.contains_key("genex") {
-        let panel = pixel(art, "genex", 52, 0).unwrap_or([0x39, 0x39, 0x52]);
-        let field = pixel(art, "genex", 48, 0).unwrap_or([0x00, 0x00, 0x00]);
-        let head = pixel(art, "genex", 62, 0).unwrap_or([0x49, 0x49, 0x72]);
-        let label = pixel(art, "genex", 64, 0).unwrap_or([0xff, 0xff, 0xff]);
-        let selected = pixel(art, "genex", 60, 0).unwrap_or([0x00, 0x00, 0xc6]);
-        return SkinPalette {
+impl SkinPalette {
+    /// Of a skin that is worn.
+    fn of(col: &colors::Colors) -> Self {
+        Self {
+            panel: col["winBg"],
+            head: col["headBg"],
+            field: col["itemBg"],
+            label: col["winText"],
+            selected: col["selBg"],
+            border_hi: col["edgeLight"],
+            border_lo: col["edgeDark"],
+        }
+    }
+    /// Of Soranix's own look: the Classic skin's colours just as they are.
+    fn own(genex: Option<&Pic>) -> Self {
+        let at = |x: i32, or: Rgb| genex.and_then(|g| g.get(x, 0)).unwrap_or(or);
+        let panel = at(52, [0x39, 0x39, 0x52]);
+        Self {
             panel,
-            head,
-            field,
-            label,
-            selected,
+            head: at(62, [0x49, 0x49, 0x72]),
+            field: at(48, [0; 3]),
+            label: at(64, [0xff; 3]),
+            selected: at(60, [0, 0, 0xc6]),
             border_hi: shift_rgb(panel, 44),
             border_lo: shift_rgb(panel, -44),
-        };
-    }
-    // Without genex.bmp the playlist's colours stand in, as in Winamp.
-    if let Some(l) = art.list {
-        return SkinPalette {
-            panel: l.back,
-            head: l.back,
-            field: l.back,
-            label: l.normal,
-            selected: l.selected,
-            border_hi: shift_rgb(l.back, 64),
-            border_lo: shift_rgb(l.back, -48),
-        };
-    }
-    // Sample frame colors from the skin's own pledit/main bitmaps when both are absent.
-    let mut sum = [0u64; 3];
-    let mut count = 0u64;
-    let mut best_sat = (0u16, [0x4a, 0x42, 0x38]);
-    let sample_from = |key: &str,
-                       coords: &[(i32, i32)],
-                       sum: &mut [u64; 3],
-                       count: &mut u64,
-                       best: &mut (u16, [u8; 3])| {
-        for &(x, y) in coords {
-            if let Some(rgb) = pixel(art, key, x, y) {
-                let lum = (rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) / 3;
-                if (24..=225).contains(&lum) {
-                    sum[0] += rgb[0] as u64;
-                    sum[1] += rgb[1] as u64;
-                    sum[2] += rgb[2] as u64;
-                    *count += 1;
-                }
-                let maxc = rgb[0].max(rgb[1]).max(rgb[2]) as u16;
-                let minc = rgb[0].min(rgb[1]).min(rgb[2]) as u16;
-                let sat = maxc - minc;
-                if sat > best.0 && maxc > 60 {
-                    *best = (sat, rgb);
-                }
-            }
         }
-    };
-    sample_from(
-        "pledit",
-        &[
-            (6, 45),
-            (6, 55),
-            (14, 10),
-            (30, 10),
-            (130, 10),
-            (60, 75),
-            (100, 80),
-        ],
-        &mut sum,
-        &mut count,
-        &mut best_sat,
-    );
-    sample_from(
-        "main",
-        &[
-            (10, 72),
-            (100, 72),
-            (180, 72),
-            (240, 72),
-            (150, 20),
-            (200, 40),
-            (12, 100),
-            (250, 100),
-        ],
-        &mut sum,
-        &mut count,
-        &mut best_sat,
-    );
-    let panel = if count > 0 {
-        [
-            (sum[0] / count) as u8,
-            (sum[1] / count) as u8,
-            (sum[2] / count) as u8,
-        ]
-    } else {
-        [0x39, 0x39, 0x52]
-    };
-    let lum = (panel[0] as u16 * 3 + panel[1] as u16 * 6 + panel[2] as u16) / 10;
-    let head = shift_rgb(panel, if lum > 140 { -22 } else { 22 });
-    let field = [
-        (panel[0] / 7).min(24),
-        (panel[1] / 7).min(24),
-        (panel[2] / 7).min(24),
-    ];
-    let label = if lum > 165 {
-        [0x18, 0x18, 0x18]
-    } else {
-        [0xf2, 0xf2, 0xf2]
-    };
-    let selected = if best_sat.0 >= 30 {
-        shift_rgb(best_sat.1, -24)
-    } else {
-        shift_rgb(panel, 36)
-    };
-    SkinPalette {
-        panel,
-        head,
-        field,
-        label,
-        selected,
-        border_hi: shift_rgb(panel, 48),
-        border_lo: shift_rgb(panel, -48),
     }
 }
-pub fn skin(bytes: &[u8]) -> Result<Sheets, String> {
-    if bytes.len() > 20_000_000 {
-        return Err("Skin exceeds 20 MB".into());
-    }
-    let mut z =
-        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| "Invalid WSZ archive")?;
-    if z.len() > 512 {
-        return Err("Too many skin entries".into());
-    }
-    let mut map = HashMap::new();
-    let (mut list, mut vis) = (None, None);
-    for i in 0..z.len() {
-        let f = z.by_index(i).map_err(|_| "Invalid skin file")?;
-        let name = f
-            .name()
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if matches!(name.as_str(), "pledit.txt" | "viscolor.txt") {
-            let mut text = vec![];
-            if f.take(64 * 1024).read_to_end(&mut text).is_ok() {
-                let text = String::from_utf8_lossy(&text);
-                if name == "pledit.txt" {
-                    list = Some(list_colors(&text))
-                } else {
-                    vis = vis_colors(&text)
-                }
+/// A skin out of its file, ready to wear. `framed`: one without a frame for the other windows
+/// gets it from its playlist.
+fn dress(bytes: &[u8], framed: bool) -> Result<Sheets, String> {
+    let (mut own, modern) = read::read_any(bytes, classic_file(), false)?;
+    let mut look = Look::of(&own, framed);
+    let modern = match modern {
+        read::Modern::No => None,
+        read::Modern::Wal(_, worn) | read::Modern::Wmz(_, worn) => {
+            if let (Some(title), Some(metal)) = (worn.title, worn.metal) {
+                look.titles[0].ink = colors::readable(metal, 2.5, &[title])
             }
-            continue;
+            match modern {
+                read::Modern::Wal(w, _) => Some(Modern::Wal(w)),
+                read::Modern::Wmz(w, _) => Some(Modern::Wmz(w)),
+                read::Modern::No => None,
+            }
         }
-        let Some(key) = name
-            .strip_suffix(".bmp")
-            .or_else(|| name.strip_suffix(".png"))
-        else {
-            continue;
-        };
-        // The digits with a minus sign win over the older ones, whichever comes first.
-        let extended = key == "nums_ex";
-        let key = if extended { "numbers" } else { key };
-        if ![
-            "main", "titlebar", "numbers", "volume", "posbar", "balance", "cbuttons", "shufrep",
-            "monoster", "playpaus", "text", "gen", "genex", "pledit", "eqmain",
-        ]
-        .contains(&key)
-            || (map.contains_key(key) && !extended)
-        {
-            continue;
-        }
-        let mut buf = vec![];
-        f.take(4_000_001)
-            .read_to_end(&mut buf)
-            .map_err(|_| "Unreadable skin")?;
-        if buf.len() > 4_000_000 {
-            return Err("Oversized skin sheet".into());
-        }
-        // One damaged picture should not lose the whole skin: the player works without
-        // any sheet but main.bmp, which is checked below.
-        if let Some(pix) = decode(&buf, 1024) {
-            map.insert(key.to_owned(), Sheet::new(pix));
-        }
-    }
-    if !map
-        .get("main")
-        .is_some_and(|p| p.width() >= 275 && p.height() >= 116)
-    {
-        return Err("Expected a classic Winamp skin".into());
-    }
+    };
+    let palette = SkinPalette::of(&look.colors);
+    let pics = own.pics.drain();
+    let pieces = look.pieces.iter().map(|(k, p)| (k.clone(), p.clone()));
+    let map = pics.chain(pieces).map(|(k, p)| (k, Sheet::new(p)));
     Ok(Sheets {
-        map,
-        list,
-        vis,
-        ..Default::default()
+        map: map.collect(),
+        look,
+        palette,
+        logo: RefCell::default(),
+        modern: RefCell::new(modern),
+    })
+}
+/// Can this file be worn, and as what is it kept? If not: why.
+pub fn check(bytes: &[u8]) -> Result<&'static str, String> {
+    let (_, modern) = read::read_any(bytes, classic_file(), false)?;
+    Ok(match modern {
+        read::Modern::No => ".wsz",
+        read::Modern::Wal(..) => ".wal",
+        read::Modern::Wmz(..) => ".wmz",
     })
 }
 pub fn decode_pixbuf_fallback(data: &[u8], max_size: i32) -> Option<Pixbuf> {
@@ -935,6 +524,24 @@ fn decode_square_fallback(data: &[u8], side: i32) -> Option<Pixbuf> {
     let pix = loader.pixbuf()?;
     pix.scale_simple(side, side, gtk::gdk_pixbuf::InterpType::Bilinear)
 }
+/// Soranix's own icon, with nothing around it. (`decode` is for covers: it knows no transparency.)
+pub fn icon() -> Option<Pixbuf> {
+    let img = image::load_from_memory(include_bytes!("../../assets/icons/icon-64.png")).ok()?.into_rgba8();
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    Some(Pixbuf::from_mut_slice(img.into_raw(), gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, w, h, 4 * w))
+}
+#[test]
+fn the_icon_has_nothing_around_it() {
+    let own = icon().unwrap();
+    assert!(own.has_alpha() && own.read_pixel_bytes()[3] == 0);
+    // Windows draws a frame around a program's icon that has no large picture.
+    let ico = include_bytes!("../../assets/icons/soranix.ico");
+    let sizes: Vec<u8> = (0..ico[4] as usize).map(|i| ico[6 + 16 * i]).collect();
+    // (0 is 256)
+    for side in [0, 128, 64, 48, 32, 16] {
+        assert!(sizes.contains(&side), "{sizes:?}")
+    }
+}
 pub fn decode(data: &[u8], size: u32) -> Option<Pixbuf> {
     if let Ok(mut reader) =
         image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()
@@ -961,7 +568,7 @@ pub fn decode(data: &[u8], size: u32) -> Option<Pixbuf> {
     decode_pixbuf_fallback(data, size as i32)
 }
 pub fn pixel(art: &Sheets, key: &str, x: i32, y: i32) -> Option<[u8; 3]> {
-    art.get(key)?.rgb(x, y)
+    art.get(key)?.get(x, y)
 }
 pub fn accent(c: &cairo::Context, service: usize) {
     let v = u32::from_str_radix(&services::COLORS[service][1..], 16).unwrap();
@@ -971,14 +578,54 @@ pub fn accent(c: &cairo::Context, service: usize) {
         (v & 255) as f64 / 255.,
     );
 }
+/// Text in any language: what one font doesn't have, like Japanese or emoji, comes from another.
+/// (cairo's own text knows only one font, and draws squares then)
+pub(super) struct Words {
+    pub layout: gtk::pango::Layout,
+    pub width: f64,
+}
+impl Words {
+    pub fn new(c: &cairo::Context, text: &str, size: f64, bold: bool) -> Self {
+        use gtk::pango;
+        let mut font = pango::FontDescription::from_string("Arial");
+        font.set_absolute_size(size * pango::SCALE as f64);
+        if bold {
+            font.set_weight(pango::Weight::Bold)
+        }
+        Self::of(c, text, &font)
+    }
+    pub fn of(c: &cairo::Context, text: &str, font: &gtk::pango::FontDescription) -> Self {
+        use gtk::{glib::translate::from_glib_full, pango};
+        // GTK draws its own text with this library, but its Rust half isn't one of ours.
+        extern "C" {
+            fn pango_cairo_create_layout(c: *mut cairo::ffi::cairo_t) -> *mut pango::ffi::PangoLayout;
+        }
+        // SAFETY: `c` is alive, and the new layout is ours alone.
+        let layout: pango::Layout =
+            unsafe { from_glib_full(pango_cairo_create_layout(c.to_raw_none())) };
+        layout.set_font_description(Some(font));
+        layout.set_single_paragraph_mode(true);
+        layout.set_text(&text.replace(['\n', '\r', '\0'], " "));
+        let width = layout.size().0 as f64 / pango::SCALE as f64;
+        Self { layout, width }
+    }
+    /// `y`: the line that the letters stand on.
+    pub fn show(&self, c: &cairo::Context, x: f64, y: f64) {
+        use gtk::{glib::translate::ToGlibPtr, pango};
+        extern "C" {
+            fn pango_cairo_show_layout(c: *mut cairo::ffi::cairo_t, l: *mut pango::ffi::PangoLayout);
+        }
+        c.move_to(x, y - self.layout.baseline() as f64 / pango::SCALE as f64);
+        // SAFETY: both are alive, and the layout was made for this context.
+        unsafe { pango_cairo_show_layout(c.to_raw_none(), self.layout.to_glib_none().0) }
+    }
+}
 pub(super) fn display(c: &cairo::Context, text: &str, mut x: i32, y: i32) {
     if text
         .chars()
         .any(|ch| font::glyph(ch.to_ascii_uppercase()).is_none())
     {
-        c.set_font_size(8.);
-        c.move_to(x as f64, y as f64 + 5.);
-        let _ = c.show_text(text);
+        Words::new(c, text, 8., false).show(c, x as f64, y as f64 + 5.);
         return;
     }
     for ch in text.chars() {
@@ -1019,364 +666,166 @@ pub(super) fn played(pos: u64, len: u64) -> f64 {
         0.
     }
 }
+/// Does the skin's sheet reach this far? Some leave out the pictures of pressed buttons.
+fn has(art: &Sheets, key: &str, x: i32, y: i32, w: i32, h: i32) -> bool {
+    art.get(key)
+        .is_some_and(|s| s.reaches(x + w, y + h))
+}
+/// Where the picture of a button is: with `down` the one of it pressed, if there is one.
+fn face(art: &Sheets, key: &str, up: (i32, i32), down: (i32, i32), size: (i32, i32), on: bool) -> (i32, i32) {
+    if on && has(art, key, down.0, down.1, size.0, size.1) {
+        down
+    } else {
+        up
+    }
+}
 impl Player {
-    pub fn draw(&self, c: &cairo::Context) {
+    pub fn draw(&self, c: &cairo::Context, seen: Seen) {
         c.scale(2., 2.);
-        let blit = blitter(&self.art, c);
-        if self.shaded {
-            blit("titlebar", 27, 29, 275, 14, 0, 0);
-            self.ink(c);
-            // The strip as in Winamp: title, time, its own small buttons and seek bar.
-            self.marquee(c, 79, 4, 38);
-            let (pos, len) = self.shown_time();
-            if self.state() != State::Null {
-                let left = self.remaining && len > 1;
-                let s = if left { len.saturating_sub(pos) } else { pos } / 1_000_000_000;
-                let text = format!("{}{}:{:02}", if left { "-" } else { "" }, s / 60, s % 60);
-                display(c, &text, 157 - glyph_width(&text), 4);
-                if len > 1 {
-                    blit("titlebar", 0, 36, 17, 7, 226, 4);
-                    let x = (14. * played(pos, len)) as i32;
-                    blit("titlebar", 17, 36, 3, 7, 226 + x, 4);
-                }
-            }
-            return;
+        if self.mini_bar() {
+            return super::classic::mini(self, c, seen.front);
         }
-        if self.classic {
-            return super::classic::player(self, c);
+        match (self.shaded, self.classic) {
+            (false, true) => super::classic::player(self, c, seen.front),
+            (false, false) => self.skinned(c, seen),
+            (true, false) => self.skinned_strip(c, seen),
+            (true, true) => super::classic::strip(self, c, seen.front),
         }
-        blit("main", 0, 0, 275, 116, 0, 0);
-        blit("titlebar", 27, 0, 275, 14, 0, 0);
-
-        blit("cbuttons", 0, 0, 114, 18, 16, 88);
-        blit("cbuttons", 114, 0, 22, 16, 136, 89);
-        blit(
-            "shufrep",
-            28,
-            if self.queue.shuffle { 30 } else { 0 },
-            46,
-            15,
-            164,
-            89,
-        );
-        blit(
-            "shufrep",
-            0,
-            if self.queue.repeat { 30 } else { 0 },
-            28,
-            15,
-            210,
-            89,
-        );
-        blit(
-            "shufrep",
-            0,
-            if self.eq_visible { 73 } else { 61 },
-            23,
-            12,
-            219,
-            58,
-        );
-        blit(
-            "shufrep",
-            23,
-            if self.list_visible { 73 } else { 61 },
-            23,
-            12,
-            242,
-            58,
-        );
-        blit(
-            "monoster",
-            29,
-            if self.mono && self.state() != State::Null {
-                0
-            } else {
-                12
-            },
-            27,
-            12,
-            212,
-            41,
-        );
-        blit(
-            "monoster",
-            0,
-            if !self.mono && self.state() != State::Null {
-                0
-            } else {
-                12
-            },
-            29,
-            12,
-            239,
-            41,
-        );
-        if self.state() != State::Null {
-            let x = if self.mono { 225. } else { 253. };
-            let glow = cairo::RadialGradient::new(0., 0., 0., 0., 0., 1.);
-            glow.add_color_stop_rgba(0., 0.3, 1., 0.2, 0.24);
-            glow.add_color_stop_rgba(1., 0., 1., 0., 0.);
-            let _ = c.save();
-            c.translate(x, 47.);
-            c.scale(17., 7.);
-            let _ = c.set_source(&glow);
-            c.rectangle(-1., -1., 2., 2.);
-            let _ = c.fill();
-            let _ = c.restore();
-        }
-        blit(
-            "volume",
-            0,
-            (self.vol * 27.).round() as i32 * 15,
-            68,
-            13,
-            107,
-            57,
-        );
-        blit("volume", 15, 422, 14, 11, 107 + (self.vol * 54.) as i32, 58);
-        blit(
-            "balance",
-            9,
-            (self.balance.abs() * 27.) as i32 * 15,
-            38,
-            13,
-            177,
-            57,
-        );
-        blit(
-            "balance",
-            15,
-            422,
-            14,
-            11,
-            189 + (12. * self.balance) as i32,
-            58,
-        );
-        if self.logo {
-            draw_pixel_logo(c, self.service, Some(&self.art), Some(palette(&self.art)));
-        }
-        if self.queue.one {
-            // The sheet has no picture for "one song": its number on the button.
-            c.set_source_rgb(0.08, 0.1, 0.2);
-            display(c, "1", 230, 94);
-            display(c, "1", 231, 94);
-        }
-        let (pos, len) = self.shown_time();
-        let left = self.remaining && len > 1;
-        // The clock has two digits for the minutes: past 99:59 it shows hours and minutes.
-        let s = ((if left { len.saturating_sub(pos) } else { pos }) / 1000000000) as i32;
-        let s = if s >= 6000 { s / 60 } else { s };
-        if self.queue.current().is_some() {
-            blit("posbar", 0, 0, 248, 10, 16, 72);
-            blit(
-                "posbar",
-                248,
-                0,
-                29,
-                10,
-                16 + (219. * played(pos, len)) as i32,
-                72,
-            );
-        }
-        blit(
-            "playpaus",
-            match self.state() {
-                State::Playing => 0,
-                State::Paused => 9,
-                _ => 18,
-            },
-            0,
-            9,
-            9,
-            24,
-            28,
-        );
-        if self.shows_time() {
-            if left {
-                // The minus sign: its own digit in nums_ex.bmp, the middle of the 2 otherwise.
-                if self.art.get("numbers").is_some_and(|n| n.width() >= 108) {
-                    blit("numbers", 99, 0, 9, 13, 36, 26)
-                } else {
-                    blit("numbers", 20, 6, 5, 1, 38, 32)
-                }
-            }
-            for (x, d) in [
-                (48, s / 600 % 10),
-                (60, s / 60 % 10),
-                (78, s / 10 % 6),
-                (90, s % 10),
-            ] {
-                blit("numbers", d * 9, 0, 9, 13, x, 26);
-            }
-        }
-        self.ink(c);
-        if self.kbps > 0 {
-            display(c, &self.kbps.to_string(), 112, 44)
-        }
-        if self.khz > 0 {
-            display(c, &self.khz.to_string(), 157, 44)
-        }
-        self.mini_spectrum(c);
-        self.marquee(c, 112, 27, 150);
+    }
+    /// Mini mode in Soranix's own look.
+    pub(super) fn small_look(&self) -> bool {
+        self.small && self.classic
+    }
+    pub(super) fn mini_bar(&self) -> bool {
+        self.small_look() && self.shaded
     }
 }
-#[test]
-fn embedded_skins_have_a_face_clock_and_controls() {
-    for (name, data) in SKINS {
-        let art = skin(data).unwrap();
-        for key in ["main", "cbuttons", "numbers", "shufrep", "volume", "posbar"] {
-            assert!(art.contains_key(key), "{name}: {key}");
-        }
-        assert_eq!((art["main"].width(), art["main"].height()), (275, 116));
-        assert!(art.contains_key("eqmain"));
-    }
-}
-
-pub fn playlist(p: &Player, c: &cairo::Context, width: i32, footer: i32) {
+pub fn playlist(p: &Player, c: &cairo::Context, width: i32, footer: i32, seen: Seen) {
     c.scale(2., 2.);
     if p.classic {
-        return super::classic::playlist(p, c, width, footer);
+        super::classic::playlist(p, c, width, footer, seen.front, seen.picked)
+    } else {
+        paint::playlist(p, c, width, footer, seen)
     }
-    let b = blitter(&p.art, c);
-    for x in (0..width).step_by(25) {
-        b("pledit", 127, 0, 25, 20, x, 0)
-    }
-    b("pledit", 0, 0, 25, 20, 0, 0);
-    b("pledit", 153, 0, 25, 20, width - 25, 0);
-    b("pledit", 26, 0, 100, 20, (width - 100) / 2, 0);
-
-    for y in (20..footer).step_by(29) {
-        b("pledit", 0, 42, 12, 29, 0, y);
-        b("pledit", 31, 42, 20, 29, width - 20, y)
-    }
-    b("pledit", 0, 72, 125, 38, 0, footer);
-    b("pledit", 126, 72, 150, 38, width - 150, footer);
-    p.ink(c);
-    let seconds = p.list().tracks.iter().map(|t| t.dur / 1000).sum::<u64>();
-    center_display(
-        c,
-        &format!(
-            "{} / {}:{:02}",
-            p.list().tracks.len(),
-            seconds / 60,
-            seconds % 60
-        ),
-        width - 145,
-        footer + 8,
-        92,
-        10,
-    );
-    let now = p.time().0 / 1_000_000_000;
-    // The skin embeds its own colon. Clear it before drawing the complete clock.
-    c.set_source_rgb(0., 0., 0.);
-    c.rectangle((width - 87) as f64, (footer + 22) as f64, 34., 8.);
-    let _ = c.fill();
-    p.ink(c);
-    center_display(
-        c,
-        &format!("{:02}:{:02}", now / 60, now % 60),
-        width - 87,
-        footer + 22,
-        34,
-        8,
-    );
 }
-pub fn equalizer(p: &Player, c: &cairo::Context) {
+pub fn equalizer(p: &Player, c: &cairo::Context, seen: Seen) {
     c.scale(2., 2.);
     if p.classic {
-        return super::classic::equalizer(p, c);
+        super::classic::equalizer(p, c, seen.front)
+    } else {
+        paint::equalizer(p, c, seen)
     }
-    let b = blitter(&p.art, c);
-    b("eqmain", 0, 0, 275, 116, 0, 0);
-    b("eqmain", 0, 134, 275, 14, 0, 0);
-
-    b(
-        "eqmain",
-        if p.enabled { 69 } else { 10 },
-        119,
-        26,
-        12,
-        14,
-        18,
-    );
-    b("eqmain", if p.auto { 95 } else { 36 }, 119, 32, 12, 40, 18);
-    b("eqmain", 224, 164, 44, 12, 217, 18);
-    b("eqmain", 0, 294, 113, 19, 86, 17);
-    for (i, x) in sliders().enumerate() {
-        let v = p.gains[i];
-        let slot = ((12. - v) * 27. / 24.).round() as i32;
-        b(
-            "eqmain",
-            13 + 15 * (slot % 14),
-            164 + 65 * (slot / 14),
-            14,
-            63,
-            x,
-            38,
-        );
-        b(
-            "eqmain",
-            0,
-            164,
-            11,
-            11,
-            x + 1,
-            38 + ((12. - v) * 52. / 24.) as i32,
-        );
-    }
-    match pixel(&p.art, "eqmain", 115, 303).filter(|_| !p.classic) {
-        Some([r, g, b]) => c.set_source_rgb(r as f64 / 255., g as f64 / 255., b as f64 / 255.),
-        None => accent(c, p.service),
-    }
-    c.set_line_width(1.);
-    for i in 1..11 {
-        c.line_to(86. + (i - 1) as f64 * 12.4, 26. - p.gains[i] * 0.7)
-    }
-    let _ = c.stroke();
 }
 pub fn sliders() -> impl Iterator<Item = i32> {
     std::iter::once(21).chain((0..10).map(|i| 78 + i * 18))
 }
-/// A skin ready to wear: pictures it does not have come from the classic one, and its general
-/// window frame from its playlist (`framed`).
+/// A skin by its name: one of Soranix's own, or a file in the skins folder.
 pub fn wear(name: &str, framed: bool) -> Result<Sheets, String> {
-    let mut art = load(name)?;
-    if framed && !art.contains_key("gen") {
-        if let Some(pix) = art.get("pledit").and_then(|p| frame_from_playlist(p)) {
-            art.map.insert("gen".into(), Sheet::new(pix));
-        }
-    }
-    if !art.contains_key("eqmain") || !art.contains_key("pledit") {
-        if let Ok(classic) = skin(SKINS[0].1) {
-            art.fill_missing(classic)
-        }
-    }
-    Ok(art)
-}
-fn load(name: &str) -> Result<Sheets, String> {
     if name == "Soranix" {
-        return skin(SKINS[0].1);
+        let mut art = dress(classic_file(), framed)?;
+        art.palette = SkinPalette::own(art.get("genex").map(|g| &g.pic));
+        art.look.shapes = Default::default();
+        return Ok(art);
     }
+    dress(&file(name)?, framed)
+}
+/// What is in the file of a skin.
+fn file(name: &str) -> Result<std::borrow::Cow<'static, [u8]>, String> {
     if let Some((_, data)) = SKINS.iter().find(|(n, _)| *n == name) {
-        return skin(data);
+        return Ok((*data).into());
     }
-    if !name.to_lowercase().ends_with(".wsz") || name.contains(['/', '\\']) {
+    if kind(name).is_none() || name.contains(['/', '\\']) {
         return Err("Invalid skin name".into());
     }
     let path = super::root().join("skins").join(name);
     if !path
         .symlink_metadata()
-        .is_ok_and(|m| m.is_file() && m.len() <= 20_000_000)
+        .is_ok_and(|m| m.is_file() && m.len() <= LARGEST)
     {
-        return Err("Choose a skin up to 20 MB".into());
+        return Err("Choose a skin up to 60 MB".into());
     }
-    let bytes = std::fs::read(path).map_err(|_| "Cannot read skin")?;
-    skin(&bytes)
+    Ok(std::fs::read(path).map_err(|_| "Cannot read skin")?.into())
 }
+/// The skins somebody wants to add, in a file.
+pub use read::{skins_in, Found};
+/// A skin's picture for the skin browser. (made on a thread of its own, drawn on the window's)
+pub struct Shot {
+    pic: Pic,
+    /// The letters of the playlist: their font, their colour, and the one of the song that plays.
+    list: Option<(String, [Rgb; 2])>,
+}
+/// Looking at a skin doesn't put it on.
+pub fn shot(name: &str) -> Result<Shot, String> {
+    if name == "Soranix" {
+        let pic = Pic::read(include_bytes!("../../assets/icons/skin-none.png"));
+        return Ok(Shot { pic: pic.ok_or("Cannot read skin")?, list: None });
+    }
+    let (skin, modern) = read::read_any(&file(name)?, classic_file(), false)?;
+    let pic = shot::twice(&shot::shot(&skin));
+    let ini = colors::ini(&skin.text("pledit.txt"));
+    let color = |k: &str, or| ini.get(k).copied().unwrap_or(or);
+    let list = skin.pic("pledit").map(|_| {
+        let text = skin.text("pledit.txt");
+        let font = text.lines().find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            let v = v.trim();
+            let plain = |c: char| c.is_alphanumeric() || " -_".contains(c);
+            (k.trim().eq_ignore_ascii_case("font") && !v.is_empty() && v.chars().all(plain)).then(|| v.to_owned())
+        });
+        let now = color("current", [255; 3]);
+        let ink = colors::readable(color("normalbg", colors::BLACK), 2., &[color("normal", [0, 255, 0]), now]);
+        (font.unwrap_or_else(|| "Arial".into()), [ink, now])
+    });
+    let pic = match modern {
+        read::Modern::No => pic,
+        read::Modern::Wal(mut w, _) => w.shot(&pic),
+        read::Modern::Wmz(mut w, _) => w.shot(&pic).ok_or("There is nothing to see in it")?,
+    };
+    Ok(Shot { pic, list })
+}
+impl Shot {
+    pub fn surface(self) -> Option<cairo::ImageSurface> {
+        let sheet = Sheet::new(self.pic);
+        sheet.surface()?;
+        let out = sheet.surface.into_inner()??;
+        if let Some((family, inks)) = self.list {
+            let c = cairo::Context::new(&out).ok()?;
+            let mut font = gtk::pango::FontDescription::from_string(&format!("{family}, Arial"));
+            font.set_absolute_size(18. * gtk::pango::SCALE as f64);
+            let songs = [
+                ("1. Some Artist - First song", "3:45"),
+                ("2. Some Artist - Second song", "4:12"),
+                ("3. Some Artist - Third song", "2:58"),
+                ("4. Another Band - Last one", "5:20"),
+            ];
+            for (i, (song, long)) in songs.into_iter().enumerate() {
+                let [r, g, b] = inks[usize::from(i == 0)].map(|v| v as f64 / 255.);
+                c.set_source_rgb(r, g, b);
+                // (the middle of a row, from the top of the playlist)
+                let y = 2. * (232. + 23. + 13. * i as f64 + 7.);
+                for (text, right) in [(song, false), (long, true)] {
+                    let w = Words::of(&c, text, &font);
+                    let base = w.layout.baseline() as f64 / gtk::pango::SCALE as f64;
+                    let high = w.layout.size().1 as f64 / gtk::pango::SCALE as f64;
+                    let x = if right { 502. - w.width } else { 30. };
+                    w.show(&c, x, y - high / 2. + base)
+                }
+            }
+        }
+        Some(out)
+    }
+}
+/// Which kind of skin file it is, by its name.
+pub fn kind(name: &str) -> Option<&'static str> {
+    let low = name.to_lowercase();
+    [".wsz", ".wal", ".wmz"].into_iter().find(|end| low.ends_with(end) && low.len() > end.len())
+}
+/// No skin is bigger than this.
+pub const LARGEST: u64 = 60_000_000;
 
 impl Player {
-    pub fn marquee(&self, c: &cairo::Context, x: i32, y: i32, width: i32) {
+    /// What the player's display says: the song, or a message for a moment.
+    fn song_line(&self) -> String {
         let message = self
             .message
             .borrow()
@@ -1395,17 +844,52 @@ impl Player {
                 title.push_str(&format!(" ({})", super::ui::duration(dur)))
             }
         }
+        title
+    }
+    /// The song's name in the text font, when one is chosen. Messages keep the pixel letters.
+    fn own_title(&self, c: &cairo::Context, [x, y, width]: [i32; 3]) -> bool {
+        let now = std::time::Instant::now();
+        let message = self.message.borrow();
+        let Some(f) = font::text_font().filter(|_| !message.as_ref().is_some_and(|m| m.1 > now))
+        else {
+            return false;
+        };
+        drop(message);
+        let look = f.at(if f.name == "8-bit" { 6. } else { 8. });
+        let mut title = self.song_line();
+        let mut words = Words::of(c, &title, &look);
         let _ = c.save();
         c.rectangle(x as f64, (y - 2) as f64, width as f64, 10.);
         c.clip();
-        c.set_font_size(8.);
+        if words.width.ceil() as i32 <= width {
+            words.show(c, x as f64, y as f64 + 5.)
+        } else {
+            title.push_str("  ***  ");
+            words = Words::of(c, &title, &look);
+            let len = words.width.ceil().max(1.) as i32;
+            let start = x - (self.scroll_start.elapsed().as_millis() / 140 % len as u128) as i32;
+            for pos in [start, start + len] {
+                words.show(c, pos as f64, y as f64 + 5.)
+            }
+        }
+        let _ = c.restore();
+        true
+    }
+    pub fn marquee(&self, c: &cairo::Context, x: i32, y: i32, width: i32) {
+        if self.own_title(c, [x, y, width]) {
+            return;
+        }
+        let mut title = self.song_line();
+        let _ = c.save();
+        c.rectangle(x as f64, (y - 2) as f64, width as f64, 10.);
+        c.clip();
         let measure = |s: &str| -> i32 {
             if s.chars().all(|ch| font::glyph(ch).is_some()) {
                 s.chars()
                     .map(|ch| font::glyph(ch).unwrap().find('|').unwrap_or(3) as i32 + 1)
                     .sum()
             } else {
-                c.text_extents(s).map_or(1, |e| e.x_advance().ceil() as i32)
+                Words::new(c, s, 8., false).width.ceil() as i32
             }
         };
         if measure(&title) > width {
@@ -1420,14 +904,23 @@ impl Player {
         }
         let _ = c.restore();
     }
-    /// Text on the displays: in the service's colour, or on a skin in the skin's own.
-    fn ink(&self, c: &cairo::Context) {
-        if self.classic {
-            accent(c, self.service)
-        } else {
-            let [r, g, b] = self.art.ink().map(|v| v as f64 / 255.);
-            c.set_source_rgb(r, g, b)
+    /// What a modern skin shows: the song as the player's display has it, in its own letters.
+    pub(super) fn song_words(&self) -> String {
+        let Some(t) = self.shown() else { return NAME.into() };
+        let mut s = t.label();
+        if let Some(i) = self.queue.index() {
+            s = format!("{}. {s}", i + 1)
         }
+        if t.dur > 0 {
+            s.push_str(&format!(" ({})", super::ui::duration(t.dur)))
+        }
+        s
+    }
+    /// The small visualizer on a modern skin: only what moves, from the corner.
+    pub(super) fn modern_spectrum(&self, c: &cairo::Context) {
+        let Some(v) = self.art.look.vis.filter(|_| self.mini_vis != 2) else { return };
+        c.translate(-24., -43.);
+        self.skin_dance(c, &v)
     }
     /// The small visualizer in the skin's own colours: 76 x 16, as in Winamp.
     fn skin_spectrum(&self, c: &cairo::Context, v: &VisColors) {
@@ -1445,15 +938,19 @@ impl Player {
             }
         }
         let _ = c.fill();
+        self.skin_dance(c, v)
+    }
+    fn skin_dance(&self, c: &cairo::Context, v: &VisColors) {
+        let ink = |i: usize| {
+            let [r, g, b] = v[i].map(|n| n as f64 / 255.);
+            c.set_source_rgb(r, g, b)
+        };
         if self.mini_vis == 1 {
-            let wave = self.a.wave.lock().unwrap();
-            for x in 0..76 {
-                let v = wave.get(x * wave.len() / 76).copied().unwrap_or_default();
-                let row = (8. - v * 13.).round().clamp(0., 15.) as usize;
-                ink(18 + SCOPE_ROW[row.saturating_sub(1)]);
+            self.line(7.5, 7., |x, row| {
+                ink(18 + SCOPE_ROW[(row as usize).saturating_sub(1)]);
                 c.rectangle((24 + x) as f64, (43 + row) as f64, 1., 1.);
                 let _ = c.fill();
-            }
+            });
             return;
         }
         // One colour for each row, from the top down.
@@ -1475,24 +972,37 @@ impl Player {
         }
         let _ = c.fill();
     }
+    /// The pixels of the line, each column joined to the one before it.
+    pub(super) fn line(&self, middle: f32, high: f32, mut dot: impl FnMut(i32, i32)) {
+        let mut before = None;
+        for (x, v) in self.meter.line.iter().enumerate() {
+            let row = (middle - v * high).round() as i32;
+            let (from, to) = match before {
+                Some(b) if b < row => (b + 1, row),
+                Some(b) if b > row => (row, b - 1),
+                _ => (row, row),
+            };
+            (from..=to).for_each(|row| dot(x as i32, row));
+            before = Some(row)
+        }
+    }
     pub fn mini_spectrum(&self, c: &cairo::Context) {
-        if self.mini_vis == 2 || self.state() == State::Null {
+        // (after the song it sinks first)
+        if self.mini_vis == 2 || (self.state() == State::Null && self.meter.still()) {
             return;
         }
         let _ = c.save();
         c.rectangle(24., 43., 76., 18.);
         c.clip();
-        if let Some(v) = self.art.vis.filter(|_| !self.classic) {
+        if let Some(v) = self.art.look.vis.filter(|_| !self.classic) {
             self.skin_spectrum(c, &v);
             let _ = c.restore();
             return;
         }
         if self.mini_vis == 1 {
-            let wave = self.a.wave.lock().unwrap();
-            for x in 0..75 {
-                let v = wave.get(x * wave.len() / 75).copied().unwrap_or_default();
-                c.rectangle((24 + x) as f64, 52. - (v * 13.).round() as f64, 1., 1.);
-            }
+            self.line(9., 7.5, |x, row| {
+                c.rectangle((24 + x) as f64, (43 + row) as f64, 1., 1.)
+            });
             let _ = c.fill();
         } else {
             let grad = cairo::LinearGradient::new(0., 44., 0., 61.);
@@ -1526,35 +1036,6 @@ impl Player {
     }
 }
 
-pub(super) fn center_display(
-    c: &cairo::Context,
-    text: &str,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-) {
-    let len = glyph_width(text);
-    let _ = c.save();
-    c.rectangle(x as f64, y as f64, width as f64, height as f64);
-    c.clip();
-    display(c, text, x + (width - len) / 2, y + (height - 5) / 2);
-    let _ = c.restore();
-}
-pub(super) fn options(c: &cairo::Context, top: bool, double: bool) {
-    c.set_source_rgb(0.18, 0.19, 0.26);
-    c.rectangle(10., 24., 9., 38.);
-    let _ = c.fill();
-    for (i, letter) in ["O", "A", "I", "D", "V"].iter().enumerate() {
-        if (i == 1 && top) || (i == 3 && double) {
-            c.set_source_rgb(0.3, 1., 0.25)
-        } else {
-            c.set_source_rgb(0.74, 0.76, 0.87)
-        }
-        center_display(c, letter, 10, 24 + i as i32 * 38 / 5, 9, 8)
-    }
-}
-
 pub(super) fn glyph_width(text: &str) -> i32 {
     text.chars()
         .filter_map(font::glyph)
@@ -1565,24 +1046,64 @@ pub(super) fn glyph_width(text: &str) -> i32 {
 }
 
 #[test]
-fn region_txt_parses_normal_and_equalizer_polygons() {
-    let reg = parse_region_txt(
-        "; sample\n[Normal]\nNumPoints=4\nPointList=0,0, 275,0, 275,116, 0,116\n[Equalizer]\nNumPoints=3\nPointList=0,0, 100,0, 50,50\n",
-    );
-    assert_eq!(reg.normal.len(), 1);
-    assert_eq!(reg.normal[0].len(), 4);
-    assert_eq!(reg.equalizer.len(), 1);
-    assert_eq!(reg.equalizer[0], vec![(0, 0), (100, 0), (50, 50)]);
-    let shape = build_shape_region(&reg.normal, 275, 116, 550, 232).unwrap();
-    assert!(shape.contains_point(275, 116));
-    assert!(!shape.contains_point(600, 116));
+fn every_button_of_the_embedded_skins_looks_pressed() {
+    let part = |s: &Sheet, x: i32, y: i32, w: i32, h: i32| -> Vec<_> {
+        (0..w * h).map(|i| s.get(x + i % w, y + i / w)).collect()
+    };
+    for (name, data) in SKINS {
+        let art = dress(data, true).unwrap();
+        let two = |key: &str, up: (i32, i32), down: (i32, i32), w: i32, h: i32| {
+            let s = &art[key];
+            assert!(has(&art, key, down.0, down.1, w, h), "{name}: {key} {down:?}");
+            let same = part(s, up.0, up.1, w, h) == part(s, down.0, down.1, w, h);
+            // (other skins draw some small ones the same)
+            let must = key == "cbuttons" || name.starts_with("Classic");
+            assert!(!(same && must), "{name}: {key} {up:?} looks the same pressed");
+        };
+        for n in 0..5 {
+            two("cbuttons", (n * 23, 0), (n * 23, 18), 22, 18);
+        }
+        two("cbuttons", (114, 0), (114, 16), 22, 16);
+        for (x, w) in [(0, 28), (28, 46)] {
+            two("shufrep", (x, 0), (x, 15), w, 15);
+            two("shufrep", (x, 30), (x, 45), w, 15);
+        }
+        for x in [0, 23] {
+            two("shufrep", (x, 61), (x + 46, 61), 23, 12);
+            two("shufrep", (x, 73), (x + 46, 73), 23, 12);
+        }
+        two("posbar", (248, 0), (278, 0), 29, 10);
+        // (Bento Classified has a volume without a knob)
+        if has(&art, "volume", 15, 422, 14, 11) {
+            two("volume", (15, 422), (0, 422), 14, 11);
+        }
+        for (x, w) in [(10, 26), (69, 26), (36, 32), (95, 32)] {
+            two("eqmain", (x, 119), (x + 118, 119), w, 12);
+        }
+        two("eqmain", (224, 164), (224, 176), 44, 12);
+        two("eqmain", (0, 164), (0, 176), 11, 11);
+    }
 }
+#[test]
+fn embedded_skins_have_a_face_clock_and_controls() {
+    for (name, data) in SKINS {
+        let art = dress(data, true).unwrap();
+        for key in ["main", "cbuttons", "shufrep", "volume", "posbar"] {
+            assert!(art.contains_key(key), "{name}: {key}");
+        }
+        assert_eq!((art["main"].w, art["main"].h), (275, 116));
+        assert!(art.contains_key("eqmain"));
+        // (the digits are in one of two files)
+        assert!(art.contains_key("numbers") || art.contains_key("nums_ex"), "{name}");
+    }
+}
+
 #[test]
 fn pixel_badge_asset_decodes_cleanly() {
     let (w, h, data) = badge_rgba().expect("embedded badge.png");
     assert_eq!((*w, *h), (22, 22));
     assert_eq!(data.len(), 22 * 22 * 4);
-    let classic = skin(SKINS[0].1).unwrap();
+    let classic = wear("Soranix", true).unwrap();
     let bolt = sample_bolt_rgb(Some(&classic), palette(&classic));
     // Classic default skin should produce a warm golden-yellow bolt (R > B, G > B).
     assert!(
@@ -1597,37 +1118,3 @@ fn bitmap_width_uses_variable_glyphs_and_excludes_trailing_spacing() {
     assert!(glyph_width("COMMENTS") > glyph_width("LYRICS"));
 }
 
-#[test]
-fn colour_files_of_a_skin() {
-    let nucleo = SKINS.iter().find(|(n, _)| *n == "Nucleo NLog").unwrap();
-    let art = skin(nucleo.1).unwrap();
-    assert_eq!(art.list().normal, [0xa2, 0x87, 0x57]);
-    assert_eq!(art.list().back, [0xf4, 0xd9, 0xa9]);
-    let vis = art.vis.unwrap();
-    assert_eq!((vis[0], vis[23]), ([244, 217, 169], [190, 163, 115]));
-    // Every skin's letters read on its own display.
-    for (name, data) in SKINS {
-        let art = skin(data).unwrap();
-        let under = art.colors("main", 111, 27, 154, 6)[0];
-        assert!(contrast(art.ink(), under) >= 2., "{name}");
-    }
-    // Comments, missing lines and wrong values.
-    let l = list_colors(
-        "[Text]\r\n normal = #102030 ; x\r\nCurrent=zz\r\nSelectedBG=\u{e9}\u{e9}\u{e9}\u{e9}\r\n",
-    );
-    assert_eq!((l.normal, l.current), ([16, 32, 48], [255, 255, 255]));
-    assert!(vis_colors("1,2,3 // one line").is_none());
-    let text = "0,0,0, // background\n".to_owned() + &"300, 5 ,6\n".repeat(23);
-    assert_eq!(vis_colors(&text).unwrap()[1], [255, 5, 6]);
-}
-#[test]
-fn a_frame_from_the_playlist() {
-    let art = skin(SKINS[0].1).unwrap();
-    let pl = art.get("pledit").unwrap();
-    let gen = Sheet::new(frame_from_playlist(pl).unwrap());
-    // The title's corner, the outermost column of the right side, the lowest row.
-    assert_eq!(gen.rgb(3, 3), pl.rgb(3, 3));
-    assert_eq!(gen.rgb(146, 50), pl.rgb(50, 50));
-    assert_eq!(gen.rgb(0, 55), pl.rgb(0, 109));
-    assert_eq!(gen.rgb(124, 70), pl.rgb(275, 109));
-}

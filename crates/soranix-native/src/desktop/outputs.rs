@@ -13,12 +13,13 @@ const DRIVERS: [&str; 7] = [
     "wasapisink",
     "directsoundsink",
 ];
+pub(super) type Found = Vec<(String, gst::Device)>;
 /// Asks the system, which can take a moment: not for the UI thread.
-fn list() -> Vec<(String, gst::Device)> {
+fn list() -> Found {
     let monitor = gst::DeviceMonitor::new();
     monitor.add_filter(Some("Audio/Sink"), None);
     let _ = monitor.start();
-    let mut found: Vec<(String, gst::Device)> = vec![];
+    let mut found: Found = vec![];
     for d in monitor.devices() {
         // The entry that follows the system's own choice is "System default" here.
         let follows = d
@@ -32,7 +33,7 @@ fn list() -> Vec<(String, gst::Device)> {
     monitor.stop();
     found
 }
-/// The name for the menu.
+/// The name in Settings.
 pub(super) fn label(sink: &str) -> String {
     match sink.strip_prefix(PREFIX) {
         Some(name) => name.into(),
@@ -41,33 +42,27 @@ pub(super) fn label(sink: &str) -> String {
     }
 }
 impl App {
-    pub(super) fn output_menu(self: &Rc<Self>) {
-        let a = self.clone();
-        self.services.task(
-            async { tokio::task::spawn_blocking(list).await.unwrap_or_default() },
-            move |devices| {
-                let m = popup::popup();
-                let now = a.cfg.borrow().sink.clone();
-                a.tick(&m, "System default", now.is_empty(), |a| {
-                    a.set_output(String::new(), None)
-                });
-                for (name, device) in devices {
-                    let id = format!("{PREFIX}{name}");
-                    a.tick(&m, &name, now == id, move |a| {
-                        a.set_output(id.clone(), Some(device.clone()))
-                    });
-                }
-                a.translate_menu(&m);
-                popup::show(m)
-            },
-        );
+    pub(super) fn look_for_outputs(&self, then: impl FnOnce(Found) + 'static) {
+        self.services
+            .task(async { tokio::task::spawn_blocking(list).await.unwrap_or_default() }, then);
+    }
+    /// The outputs to choose from. `None`: they are being looked for.
+    pub(super) fn output_items(self: &Rc<Self>, found: Option<&Found>) -> gtk::Menu {
+        let m = popup::popup();
+        let now = self.cfg.borrow().sink.clone();
+        self.tick(&m, "System default", now.is_empty(), |a| a.set_output(String::new(), None));
+        for (name, device) in found.into_iter().flatten() {
+            let (id, device) = (format!("{PREFIX}{name}"), device.clone());
+            self.tick(&m, name, now == id, move |a| a.set_output(id.clone(), Some(device.clone())));
+        }
+        m
     }
     /// At the start: find the chosen device again.
     pub(super) fn restore_output(self: &Rc<Self>) {
         let sink = self.cfg.borrow().sink.clone();
         if DRIVERS.contains(&sink.as_str()) {
             let element = gst::ElementFactory::make(&sink).build().ok();
-            self.p.borrow().a.player.set_property("audio-sink", element);
+            self.p.borrow_mut().a.choose_sink(element);
             return;
         }
         let Some(name) = sink.strip_prefix(PREFIX).map(String::from) else {
@@ -121,27 +116,39 @@ impl App {
     /// The song goes on from the same second on the new output.
     fn use_output(self: &Rc<Self>, device: Option<&gst::Device>) {
         let element = device.and_then(|d| d.create_element(None).ok());
-        let p = self.p.borrow();
+        let mut p = self.p.borrow_mut();
+        #[cfg(windows)]
+        if p.a.is_live() {
+            let state = p.a.state;
+            let _ = p.a.set(State::Null);
+            p.a.choose_sink(element);
+            if p.a.load_live().is_err() || p.a.set(state).is_err() {
+                drop(p);
+                self.song_failed("Cannot open the sound output.")
+            }
+            return;
+        }
         if p.librespot_clock.is_some() && p.a.state != State::Null {
             // Spotify's own stream can't be started again from the middle.
             self.desktop.sink.replace(Some(element));
+            drop(p);
             self.status("Sound output changes with the next song");
             return;
         }
-        let player = &p.a.player;
         let state = p.a.state;
+        if state == State::Null {
+            p.a.choose_sink(element);
+            return;
+        }
+        let player = p.a.player.clone();
         let at = player.query_position::<gst::ClockTime>();
         let live = p
             .queue
             .current()
             .is_some_and(|t| t.dur == 0 && t.service != 0);
-        if state == State::Null {
-            player.set_property("audio-sink", element);
-            return;
-        }
         // A sink can be changed only while the player rests.
         let _ = player.set_state(State::Null);
-        player.set_property("audio-sink", element);
+        p.a.choose_sink(element);
         let _ = player.set_state(state);
         if let Some(at) = at.filter(|_| !live) {
             let _ = player.state(gst::ClockTime::from_seconds(3));

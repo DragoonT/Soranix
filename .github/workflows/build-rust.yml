@@ -1,0 +1,312 @@
+name: Build Soranix Rust
+
+# Builds the Rust version for Windows, Linux and Mac on GitHub's computers. The packages appear
+# at the bottom of the run's page, under "Artifacts". Nothing is released and no secret is used.
+#
+# It runs by itself when something is pushed to a branch whose name starts with "rust-". The
+# "Run workflow" button only shows once this file is on the repository's main branch, too.
+# "[skip ci]" in the last commit's message skips it.
+on:
+  push:
+    branches: ["rust-*", "rust-*/**"]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: Windows (installer and portable zip)
+        type: boolean
+        default: true
+      linux:
+        description: Linux (AppImage)
+        type: boolean
+        default: true
+      mac:
+        description: Mac with an Apple chip (DMG)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# A newer push makes the build of the one before pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
+      MSYS2_UCRT64: /ucrt64
+      # (short, because some Windows tools fail on long paths)
+      OUT: /c/s/Soranix-Rust
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: msys2/setup-msys2@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk3
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-gst-plugins-ugly
+
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc --version
+
+      - name: Build and pack
+        run: |
+          mkdir -p /c/s
+          ./scripts/portable-windows.sh
+
+      # Without MSYS2 in reach, as on somebody's PC.
+      - name: Is the package complete?
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:SORANIX_PORTABLE_DIR = "$env:RUNNER_TEMP\check"
+          $p = Start-Process C:\s\Soranix-Rust\bin\Soranix.exe --check-package -PassThru -NoNewWindow `
+            -RedirectStandardOutput check.txt -RedirectStandardError errors.txt
+          $null = $p.Handle # (keeps the exit code)
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Host '::error::the check did not end' ; exit 1 }
+          Get-Content check.txt, errors.txt
+          if ($p.ExitCode -or -not (Select-String 'The package is complete' check.txt -Quiet)) { exit 1 }
+
+      - name: Does it start?
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\cmd.exe" /c '"C:\s\Soranix-Rust\Start Soranix.cmd"'
+          Start-Sleep 25
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $size = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = [Drawing.Bitmap]::new($size.Width, $size.Height)
+          [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+          $picture.Save("$PWD\screen-windows.png")
+          $p = @(Get-Process Soranix -ErrorAction SilentlyContinue)
+          if (-not $p) { Write-Host '::error::Soranix ended by itself'; exit 1 }
+          $p | Format-List Id, MainWindowTitle, Responding, WorkingSet64
+          if (-not ($p | Where-Object MainWindowTitle)) { Write-Host '::error::no window'; exit 1 }
+          $p | Stop-Process -Force
+          Start-Sleep 2
+          # (what this start kept doesn't belong in the package)
+          Remove-Item 'C:\s\Soranix-Rust\Soranix Data' -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          $version = (Select-String '^version = "(.+)"' Cargo.toml | Select-Object -First 1).Matches.Groups[1].Value
+          $zip = "Soranix-Rust-$version-windows-x64.zip"
+          New-Item -ItemType Directory -Force out | Out-Null
+          7z a -tzip -mx=7 "out\$zip" C:\s\Soranix-Rust | Select-Object -Last 3
+          if ($LASTEXITCODE) { exit 1 }
+          $hash = (Get-FileHash "out\$zip" -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD\out\$zip.sha256", "$hash  $zip`n")
+          Get-ChildItem out
+
+      # (WiX 3.14.1 without an installation, checked against its SHA-256)
+      - name: Installer
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\wix314-binaries.zip"
+          Invoke-WebRequest https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31') { throw "unexpected WiX zip, SHA-256 $hash" }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\wix3"
+          .\scripts\build-msi.ps1 C:\s\Soranix-Rust out -Wix "$env:RUNNER_TEMP\wix3"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Soranix-Rust-Windows
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen-windows
+          path: screen-*.png
+          if-no-files-found: ignore
+
+      # After the package, so that it is there to look at when a test fails.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        env:
+          SORANIX_PORTABLE_DIR: C:\s\tests
+        run: cargo test --locked -p soranix-core -p soranix-native --target x86_64-pc-windows-gnu
+
+  linux:
+    if: github.event_name != 'workflow_dispatch' || inputs.linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential pkg-config patchelf file curl \
+            libgtk-3-dev libgdk-pixbuf2.0-bin librsvg2-common adwaita-icon-theme hicolor-icon-theme \
+            glib-networking libsoup-3.0-0 libayatana-appindicator3-1 \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gstreamer1.0-pulseaudio gstreamer1.0-alsa gstreamer1.0-tools \
+            xvfb xauth netpbm dbus
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Build and pack
+        run: ./scripts/build-appimage.sh
+
+      # On another Linux, without GTK and GStreamer: only what every desktop has.
+      - name: Is the package complete, and does it start?
+        run: |
+          mkdir -p check
+          cp target/release/bundle/appimage/*.AppImage check/Soranix.AppImage
+          cat > check/run.sh <<'SH'
+          set -eu
+          dnf -y -q install xorg-x11-server-Xvfb xdotool xwd dbus-daemon ca-certificates \
+              mesa-libGL mesa-libEGL mesa-libgbm mesa-dri-drivers libglvnd-glx libglvnd-egl libglvnd-opengl \
+              libX11-xcb libSM libICE libwayland-client fontconfig freetype harfbuzz fribidi alsa-lib gmp \
+              libuuid libusb1 dejavu-sans-fonts procps-ng >/dev/null
+          if ldconfig -p | grep -E 'libgtk-3|libgstreamer'; then echo "This system has its own"; exit 1; fi
+          export APPIMAGE_EXTRACT_AND_RUN=1 GDK_BACKEND=x11 XDG_RUNTIME_DIR=/tmp/run LIBGL_ALWAYS_SOFTWARE=1
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          Xvfb :9 -screen 0 1600x900x24 >/dev/null 2>&1 &
+          export DISPLAY=:9
+          sleep 2
+          timeout 120 dbus-run-session -- ./Soranix.AppImage --check-package | tee check.txt
+          grep -q 'The package is complete' check.txt
+          dbus-run-session -- ./Soranix.AppImage &
+          sleep 25
+          xwd -root -silent -out screen.xwd
+          pgrep -f soranix-native >/dev/null || { echo '::error::Soranix ended by itself'; exit 1; }
+          xdotool search --onlyvisible --name Soranix getwindowname %@ || { echo '::error::no window'; exit 1; }
+          SH
+          docker run --rm -v "$PWD/check:/check" -w /check fedora:latest bash run.sh
+
+      - name: Picture of it
+        if: always()
+        run: if [ -f check/screen.xwd ]; then xwdtopnm check/screen.xwd | pnmtopng > screen-linux.png; fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Soranix-Rust-Linux
+          path: |
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/appimage/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen-linux
+          path: screen-*.png
+          if-no-files-found: ignore
+
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: xvfb-run -a -s '-screen 0 1600x900x24' dbus-run-session -- cargo test --locked -p soranix-core -p soranix-native
+
+  mac:
+    if: github.event_name != 'workflow_dispatch' || inputs.mac
+    # The oldest one Homebrew still has its libraries for: the app needs this macOS or a newer one.
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Libraries
+        run: |
+          brew update --quiet
+          brew install --quiet pkgconf gtk+3 gstreamer librsvg adwaita-icon-theme glib-networking libsoup ca-certificates
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Build and pack
+        run: ./scripts/build-mac.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Soranix-Rust-Mac
+          path: |
+            target/release/bundle/macos/*.dmg
+            target/release/bundle/macos/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Tests
+        run: cargo test --locked -p soranix-core -p soranix-native
+
+      # Last, because Homebrew is put out of reach for it, as on somebody's Mac.
+      - name: Is the package complete, and does it start?
+        if: ${{ !cancelled() }}
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/dmg target/release/bundle/macos/*.dmg
+          cp -R /tmp/dmg/Soranix.app /tmp/Soranix.app
+          hdiutil detach /tmp/dmg
+          codesign --verify --deep --strict /tmp/Soranix.app
+          sudo mv /opt/homebrew /opt/homebrew-away
+          trap 'sudo mv /opt/homebrew-away /opt/homebrew' EXIT
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          SORANIX=/tmp/Soranix.app/Contents/MacOS/soranix-native
+          "$SORANIX" --check-package > check.txt & P=$!
+          for _ in $(seq 120); do kill -0 $P 2>/dev/null || break; sleep 1; done
+          kill $P 2>/dev/null && echo '::error::the check did not end'
+          cat check.txt
+          grep -q 'The package is complete' check.txt
+          "$SORANIX" & P=$!
+          sleep 25
+          screencapture -x screen-mac.png || true
+          kill -0 $P || { echo '::error::Soranix ended by itself'; exit 1; }
+          cat > windows.swift <<'SWIFT'
+          import CoreGraphics
+          let all = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as! [[String: Any]]
+          let own = all.filter { ($0["kCGWindowOwnerPID"] as? Int) == Int(CommandLine.arguments[1]) }
+          print("windows of Soranix: \(own.count)")
+          SWIFT
+          swift windows.swift $P | tee windows.txt
+          grep -q 'Soranix: [1-9]' windows.txt || { echo '::error::no window'; exit 1; }
+          kill $P
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen-mac
+          path: screen-*.png
+          if-no-files-found: ignore

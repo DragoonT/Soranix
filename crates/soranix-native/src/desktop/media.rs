@@ -13,6 +13,62 @@ pub struct External {
     pos: u64,
     len: u64,
 }
+/// What a button just asked another program to do. It shows right away, and what the program
+/// still says from before doesn't turn it back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Asked {
+    state: State,
+    pos: u64,
+    at: std::time::Instant,
+}
+impl Asked {
+    /// Longer than the way there and back, short enough for a change made over there.
+    const HOLD: Duration = Duration::from_millis(2500);
+    fn new(action: &str, seek: Option<f64>, now: &External, at: std::time::Instant) -> Option<Self> {
+        let (state, pos) = match action {
+            "PlayPause" if now.state == State::Playing => (State::Paused, now.pos),
+            "PlayPause" | "Play" => (State::Playing, now.pos),
+            "Pause" => (State::Paused, now.pos),
+            "Seek" => (now.state, (now.len as f64 * seek?.clamp(0., 1.)) as u64),
+            _ => return None,
+        };
+        Some(Self { state, pos, at })
+    }
+    /// What to show while the program says `state` and `pos`. None: it agrees, or had its time.
+    fn over(&self, state: State, pos: u64, now: std::time::Instant) -> Option<(State, u64)> {
+        let since = now.saturating_duration_since(self.at);
+        let here = if self.state == State::Playing {
+            self.pos + since.as_nanos() as u64
+        } else {
+            self.pos
+        };
+        let agrees = state == self.state && pos.abs_diff(here) < 2_000_000_000;
+        (since < Self::HOLD && !agrees).then_some((self.state, here))
+    }
+}
+#[test]
+fn a_button_shows_at_once_and_an_old_report_does_not_undo_it() {
+    let start = std::time::Instant::now();
+    let after = |ms| start + Duration::from_millis(ms);
+    let now = External {
+        track: Track::empty(),
+        bus: String::new(),
+        state: State::Playing,
+        pos: 10_000_000_000,
+        len: 100_000_000_000,
+    };
+    let pause = Asked::new("PlayPause", None, &now, start).unwrap();
+    let held = pause.over(State::Playing, 10_700_000_000, after(700));
+    assert_eq!(held, Some((State::Paused, 10_000_000_000)));
+    assert_eq!(pause.over(State::Paused, 10_100_000_000, after(900)), None);
+    // Nobody followed: what is really so shows again.
+    assert_eq!(pause.over(State::Playing, 12_600_000_000, after(2600)), None);
+    let seek = Asked::new("Seek", Some(0.5), &now, start).unwrap();
+    let held = seek.over(State::Playing, 11_000_000_000, after(1000));
+    assert_eq!(held, Some((State::Playing, 51_000_000_000)));
+    assert_eq!(seek.over(State::Playing, 51_100_000_000, after(1100)), None);
+    assert_eq!(Asked::new("Next", None, &now, start), None);
+}
 impl Player {
     pub fn time(&self) -> (u64, u64) {
         if let Some(clock) = &self.librespot_clock {
@@ -26,10 +82,11 @@ impl Player {
             .map(|e| (e.pos, e.len.max(1)))
             .unwrap_or_else(|| self.a.time())
     }
-    /// The clock is lit: something plays, or is paused and in the bright half of its blinking.
+    /// The clock is lit: there is a song, unless it is paused and in the dark half of its
+    /// blinking.
     pub fn shows_time(&self) -> bool {
         match self.state() {
-            State::Null => false,
+            State::Null => self.queue.current().is_some(),
             State::Paused => self.scroll_start.elapsed().as_millis() / 500 % 2 == 0,
             _ => true,
         }
@@ -201,6 +258,17 @@ impl App {
         let Some(player) = self.p.borrow().external.clone() else {
             return false;
         };
+        // (Windows can't change how loud another app is: that one goes through Spotify)
+        if cfg!(windows) && action == "Volume" {
+            return false;
+        }
+        if let Some(asked) = Asked::new(action, seek, &player, std::time::Instant::now()) {
+            self.media_asked.set(Some(asked));
+            if let Some(e) = self.p.borrow_mut().external.as_mut() {
+                (e.state, e.pos) = (asked.state, asked.pos)
+            }
+            self.redraw()
+        }
         let a = self.clone();
         let id = self.play_id.get();
         let serial = seek.map(|_| {
@@ -215,12 +283,92 @@ impl App {
                     return;
                 }
             }
-            if !send(player, action, seek).await && a.play_id.get() == id {
+            #[cfg(windows)]
+            let done = {
+                let job = a
+                    .services
+                    .rt
+                    .spawn_blocking(move || win::tell_spotify(&player.track, action, seek));
+                job.await.unwrap_or(false)
+            };
+            #[cfg(not(windows))]
+            let done = send(player, action, seek).await;
+            if !done && a.play_id.get() == id {
+                a.media_asked.take();
                 a.status("Control unavailable in the external player");
             }
         });
         true
     }
+    /// Follows the song in the Spotify app through what Windows knows about it (the same as in
+    /// its volume flyout), so it takes no requests to Spotify. Goes on with the next song at
+    /// the end.
+    #[cfg(windows)]
+    pub fn attach_external_mpris(self: &Rc<Self>, track: Track) {
+        let (a, id) = (self.clone(), self.play_id.get());
+        glib::MainContext::default().spawn_local(async move {
+            let (mut seen, mut ending, mut missed) = (false, false, 0);
+            a.media_asked.take();
+            loop {
+                let now = a.services.rt.spawn_blocking(win::spotify_plays).await;
+                if a.play_id.get() != id {
+                    return;
+                }
+                let now = now.ok().flatten().filter(|n| n.is(&track));
+                // Over: another song, nothing, or this one from its start again.
+                if ending && now.as_ref().is_none_or(|n| n.pos < 5_000_000_000) {
+                    a.p.borrow_mut().external = None;
+                    a.advance(false, true);
+                    return;
+                }
+                if let Some(n) = now {
+                    (seen, missed) = (true, 0);
+                    ending = n.ends();
+                    let asked = a.media_asked.get();
+                    let over = asked.and_then(|h| h.over(n.state, n.pos, std::time::Instant::now()));
+                    if over.is_none() {
+                        a.media_asked.take();
+                    }
+                    let (state, pos) = over.unwrap_or((n.state, n.pos));
+                    a.p.borrow_mut().external = Some(External {
+                        track: track.clone(),
+                        bus: String::new(),
+                        state,
+                        pos,
+                        len: n.len,
+                    });
+                    a.tick_lyrics();
+                    a.views[0].queue_draw();
+                    a.views[2].queue_draw();
+                } else {
+                    missed += 1;
+                    // Taken, but not heard: an app that just started may lose the first one.
+                    if !seen && missed == 10 && a.catalog.send_again(id) {
+                        a.play_in_spotify_app(track, None);
+                        return;
+                    }
+                    // Somebody chose another song in the Spotify app, or closed it.
+                    if missed >= if seen { 4 } else { 20 } {
+                        // Without this, play would go on talking to an app that is gone.
+                        a.p.borrow_mut().external = None;
+                        a.catalog.clear_connect_device();
+                        a.say(
+                            if seen {
+                                "The Spotify app stopped playing this song. Press play to start it again."
+                            } else {
+                                "The Spotify app doesn't play this song. Press play to try again."
+                            },
+                            8000,
+                        );
+                        a.redraw();
+                        return;
+                    }
+                }
+                glib::timeout_future(Duration::from_millis(700)).await;
+            }
+        });
+    }
+    #[cfg(not(windows))]
     pub fn attach_external_mpris(self: &Rc<Self>, track: Track) {
         let a = self.clone();
         let id = self.play_id.get();

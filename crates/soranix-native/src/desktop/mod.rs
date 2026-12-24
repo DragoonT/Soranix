@@ -2,6 +2,7 @@ mod about;
 mod artist;
 mod artwork;
 mod audio;
+mod bars;
 mod cache;
 mod catalog;
 mod choose;
@@ -9,51 +10,75 @@ mod classic;
 mod comments;
 mod controls;
 mod dock;
+mod download;
 mod drag;
 mod equalizer;
 mod extras;
 mod font;
 mod group;
+mod guide;
 mod import;
 mod integration;
 mod items;
 mod jingle;
 mod kept;
 mod library;
+mod limit;
 mod librespot_player;
+#[cfg(windows)]
+mod soloist;
+#[cfg(windows)]
+mod soloist_login;
+mod song_info;
+mod songs;
+#[cfg(windows)]
+mod tap;
 mod links;
 mod lists;
+mod logo;
 mod local;
 mod lyrics;
 mod media;
+mod milk;
 mod mixes;
+mod modern;
 mod now;
+mod now_button;
 mod osd;
 mod outputs;
+mod package;
 mod popup;
 mod queue;
+mod reorder;
 mod resize;
+mod sc_login;
+mod scope;
 mod searchcmd;
 mod services;
+mod settings;
 mod similar;
 mod skin;
+mod skin_browser;
 mod social;
 mod sp_browser;
 mod spotify;
+mod spotify_auth;
 mod ui;
+mod update;
 mod vault;
 mod visual;
 #[cfg(windows)]
 mod win;
+mod yt_login;
 mod ytm;
-use catalog::{SP, YT};
+use catalog::{Flow, SP, YT};
 use gstreamer::{self as gst, prelude::*, State};
 use gtk::{glib, prelude::*};
 use queue::{Queue, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use services::{Services, COLORS, JF, NAMES, ORDER, SHORT_NAMES};
-use skin::{skin, SKINS};
+use skin::SKINS;
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
@@ -76,6 +101,8 @@ pub(super) struct SavedTrack {
     pub uri: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub station: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<(String, String)>,
 }
 impl SavedTrack {
     pub fn from_track(t: &Track) -> Self {
@@ -95,6 +122,7 @@ impl SavedTrack {
                 "about:blank".into()
             },
             station: t.station.clone(),
+            artists: t.artists.clone(),
         }
     }
     pub fn to_track(&self) -> Option<Track> {
@@ -114,6 +142,7 @@ impl SavedTrack {
             title: self.title.clone(),
             cover: self.cover.clone(),
             station: self.station.clone(),
+            artists: self.artists.clone(),
             uri,
             ..Track::empty()
         })
@@ -146,14 +175,25 @@ struct Settings {
     /// "Not now" to a new version: which one, and when (Unix time in seconds).
     update_later: Option<(String, u64)>,
     comments_geometry: Option<(i32, i32, i32, i32)>,
+    comments_theme: String,
+    /// Leaves spam out of the comments.
+    comments_filter: bool,
+    milk: milk::Kept,
+    /// Songs of YouTube Music and SoundCloud are kept once they were played.
+    keep_songs: bool,
     mini_vis: u8,
     hide_art: bool,
     hide_lyrics: bool,
     lyrics_theme: String,
+    text_font: String,
+    /// Lyrics are looked up in more places, and lined up with the version that plays.
+    smart_lyrics: bool,
     covers: bool,
     hide_logo: bool,
     plain_frames: bool,
     language: usize,
+    /// The group that was open in the Settings window.
+    settings_group: usize,
     on_top: bool,
     taskbar: bool,
     notify: bool,
@@ -182,10 +222,13 @@ struct Settings {
     hotkeys: bool,
     visual: usize,
     visual_auto: bool,
+    visual_skin: bool,
     allowed: Vec<usize>,
     base_eq: [f64; 11],
     base_on: Option<bool>,
     song_eq: std::collections::HashMap<String, equalizer::SongEq>,
+    /// The equalizer of each kind of service (`equalizer::home`).
+    service_eq: std::collections::BTreeMap<String, equalizer::SongEq>,
     /// Equalizer settings saved under a name.
     my_eq: std::collections::BTreeMap<String, [f64; 11]>,
     mini: bool,
@@ -207,7 +250,12 @@ struct Settings {
     repeat: bool,
     service: usize,
     spotify_client_id: String,
+    spotify_refused_builtin: String,
     spotify_free: bool,
+    /// Where downloads go, as MP3 or as they come, and whether a playlist file is made.
+    download_folder: Option<PathBuf>,
+    download_mp3: bool,
+    download_m3u: bool,
     folders: Vec<PathBuf>,
     files: Vec<PathBuf>,
     favorites: Vec<PathBuf>,
@@ -220,6 +268,11 @@ struct Settings {
     kept_filled: bool,
     mixed_playlists: Vec<MixedPlaylist>,
     rolled: Vec<usize>,
+    /// What modern skins wanted to be remembered, each by its name; the newest last.
+    modern_kept: Vec<(String, std::collections::BTreeMap<String, Value>)>,
+    /// The small window that some of them have.
+    small_hidden: bool,
+    small_place: Option<(i32, i32)>,
     sizes: Vec<(i32, i32)>,
     positions: Vec<(i32, i32)>,
     visible: Vec<bool>,
@@ -227,6 +280,12 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            modern_kept: vec![],
+            download_folder: None,
+            download_mp3: false,
+            download_m3u: true,
+            small_hidden: false,
+            small_place: None,
             place: None,
             repeat_one: false,
             seen_version: String::new(),
@@ -239,6 +298,7 @@ impl Default for Settings {
             hide_logo: false,
             plain_frames: false,
             language: popup::system_language(),
+            settings_group: 0,
             on_top: false,
             taskbar: false,
             notify: false,
@@ -256,10 +316,16 @@ impl Default for Settings {
             local_sort: (0, false),
             radio: true,
             comments_geometry: None,
+            comments_theme: "Player".into(),
+            comments_filter: true,
+            milk: Default::default(),
+            keep_songs: true,
             mini_vis: 0,
             hide_art: false,
             hide_lyrics: false,
             lyrics_theme: "Default".into(),
+            text_font: "Classic".into(),
+            smart_lyrics: false,
             overlay_lyrics: false,
             overlay_comments: false,
             duck: 0,
@@ -267,13 +333,15 @@ impl Default for Settings {
             hotkeys: false,
             visual: 0,
             visual_auto: false,
+            visual_skin: true,
             allowed: vec![],
             base_eq: [0.; 11],
             base_on: None,
             song_eq: Default::default(),
+            service_eq: Default::default(),
             my_eq: Default::default(),
             mini: false,
-            skin: "Classic".into(),
+            skin: "Soranix".into(),
             volume: 0.7,
             balance: 0.,
             bands: [0.; 10],
@@ -285,6 +353,7 @@ impl Default for Settings {
             repeat: false,
             service: 0,
             spotify_client_id: String::new(),
+            spotify_refused_builtin: String::new(),
             spotify_free: true,
             folders: vec![],
             files: vec![],
@@ -333,11 +402,28 @@ fn root() -> PathBuf {
         None => glib::user_config_dir().join("soranix-native"),
     }
 }
+/// Keeps a line about playback that went wrong, to find out why. Never what was playing.
+fn diary(line: &str) {
+    if cfg!(test) {
+        return;
+    }
+    let path = root().join("playback.log");
+    let now = glib::DateTime::now_local().and_then(|t| t.format("%F %T"));
+    let kept = std::fs::read_to_string(&path).unwrap_or_default();
+    let line = format!("{} {line}", now.unwrap_or_default());
+    let mut lines: Vec<_> = kept.lines().rev().take(199).collect();
+    lines.reverse();
+    lines.push(&line);
+    let _ = std::fs::write(path, lines.join("\n") + "\n");
+}
 /// Covers that were already fetched. Safe to delete at any time.
 fn cover_dir() -> PathBuf {
+    cache_place("covers")
+}
+fn cache_place(name: &str) -> PathBuf {
     match portable() {
-        Some(dir) => dir.join("covers"),
-        None => glib::user_cache_dir().join("soranix-native").join("covers"),
+        Some(dir) => dir.join(name),
+        None => glib::user_cache_dir().join("soranix-native").join(name),
     }
 }
 fn queue_file() -> PathBuf {
@@ -351,53 +437,124 @@ struct Player {
     message: controls::Message,
     /// Where the seek slider is held, while it is.
     seek: Option<f64>,
+    /// The button and the slider that are held down right now.
+    pressed: controls::Button,
+    held: controls::Grab,
     mini_vis: u8,
     mono: bool,
     scroll_start: std::time::Instant,
     /// The song a radio station has on air, in place of the station.
     on_air: Option<Track>,
     logo: bool,
+    /// The mouse is over the logo.
+    lit: bool,
     external: Option<media::External>,
     librespot_clock: Option<Arc<std::sync::Mutex<librespot_player::LibrespotClock>>>,
     classic: bool,
     art: skin::Sheets,
     /// Changes with the skin.
     look: i32,
-    regions: skin::SkinRegion,
+    /// The other title bar that some skins have (Alt+click on the title).
+    egg: bool,
+    /// The button that is held down in another window's bar.
+    bar: Option<(usize, controls::Button)>,
     a: audio::Audio,
-    /// What plays: the playlist, or a list from the library while `own` keeps the playlist.
+    /// What plays, and what the playlist window shows.
     queue: Queue,
+    /// The user's own playlist, put aside while something from the library plays.
     own: Option<Queue>,
     vol: f64,
     attenuation: f64,
     balance: f32,
+    /// The service that the library shows.
     service: usize,
+    /// The service whose colour the player has: the song's (`Player::home`).
+    color: usize,
+    /// When a song was asked for that is not heard yet.
+    starting: Option<std::time::Instant>,
     remaining: bool,
     shaded: bool,
+    /// Mini mode: Soranix's own look is a slim bar then, not only a title.
+    small: bool,
     eq_visible: bool,
     list_visible: bool,
     enabled: bool,
     auto: bool,
     gains: [f64; 11],
+    /// Whose equalizer is set now (`equalizer::home`).
+    eq_of: &'static str,
     meter: audio::MiniMeter,
-    spectrum: [f32; 36],
     kbps: u32,
     khz: u32,
 }
 impl Player {
-    /// What the playlist window shows.
-    fn list(&self) -> &Queue {
-        self.own.as_ref().unwrap_or(&self.queue)
-    }
-    fn list_mut(&mut self) -> &mut Queue {
-        self.own.as_mut().unwrap_or(&mut self.queue)
-    }
-    /// The playlist window's list is the one that plays from now on.
-    fn back_to_list(&mut self) {
-        if let Some(mut own) = self.own.take() {
-            own.like(&self.queue);
-            self.queue = own
+    /// The service the player's song comes from; without one, the service that the library shows.
+    /// Only for Soranix's own look: other skins have colours of their own.
+    fn home(&self) -> usize {
+        if !self.classic {
+            return self.service;
         }
+        // (a song that never came doesn't keep its colour for good)
+        let starts = self.starting.is_some_and(|t| t.elapsed().as_secs() < 20);
+        let song = self.queue.current();
+        song.filter(|_| starts || self.state() != State::Null)
+            .map_or(self.service, |t| t.service)
+    }
+    #[cfg(test)]
+    fn for_tests() -> Self {
+        Self {
+            message: Default::default(),
+            seek: None,
+            pressed: Default::default(),
+            held: Default::default(),
+            mini_vis: 0,
+            mono: false,
+            scroll_start: std::time::Instant::now(),
+            on_air: None,
+            own: None,
+            external: None,
+            librespot_clock: None,
+            logo: true,
+            lit: false,
+            classic: true,
+            art: skin::wear("Classic", true).unwrap(),
+            look: 0,
+            egg: false,
+            bar: None,
+            a: audio::Audio::new(false).unwrap(),
+            queue: Default::default(),
+            attenuation: 1.,
+            vol: 1.,
+            balance: 0.,
+            eq_visible: false,
+            list_visible: true,
+            service: YT,
+            color: YT,
+            starting: None,
+            remaining: false,
+            shaded: false,
+            small: false,
+            enabled: false,
+            eq_of: "",
+            auto: false,
+            gains: [0.; 11],
+            meter: Default::default(),
+            kbps: 0,
+            khz: 0,
+        }
+    }
+    /// The user's own playlist takes its place again. A song that plays goes on to its end.
+    fn back_to_own(&mut self) {
+        let Some(mut own) = self.own.take() else {
+            return;
+        };
+        own.like(&self.queue);
+        if self.state() != State::Null {
+            if let Some(now) = self.queue.current() {
+                own.hold(now.clone())
+            }
+        }
+        self.queue = own
     }
     fn lists_version(&self) -> u64 {
         let own = self.own.as_ref().map_or(0, |q| q.version);
@@ -422,7 +579,11 @@ impl Player {
     }
     /// The position to show: the one the seek slider is held at, or the song's.
     fn shown_time(&self) -> (u64, u64) {
-        let (pos, len) = self.time();
+        let (pos, len) = match (self.state(), self.queue.current()) {
+            // Stopped: the song is known already.
+            (State::Null, Some(t)) => (0, (t.dur * 1_000_000).max(1)),
+            _ => self.time(),
+        };
         match self.seek {
             Some(f) => ((len as f64 * f) as u64, len),
             None => (pos, len),
@@ -434,9 +595,13 @@ struct App {
     corner: osd::Corner,
     group: group::WindowGroup,
     now: now::Now,
+    modern: modern::Modern,
     hidden_pos: RefCell<std::collections::HashMap<usize, (i32, i32)>>,
-    mini_click: Cell<u32>,
+    /// When the small visualizer was clicked.
+    /// When a click changed the small visualizer, and what it was before.
+    mini_click: Cell<Option<(std::time::Instant, u8)>>,
     comments_feed: RefCell<Vec<String>>,
+    milk: milk::Milk,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     duck_check: Cell<bool>,
     /// Similar music after a searched song, and that the player waits for more of it.
@@ -457,8 +622,12 @@ struct App {
     counted: Cell<u8>,
     desktop: integration::Desktop,
     mini: RefCell<Option<(Vec<bool>, bool)>>,
+    /// Where the player was when mini mode began, and the windows that stuck to it.
+    mini_from: RefCell<((i32, i32), Vec<usize>)>,
     rpc: Arc<soranix_core::discord_rpc::DiscordRpcClient>,
     pulled: RefCell<Option<drag::Drag>>,
+    pulled_label: drag::Label,
+    moves: reorder::Moves,
     /// What watches the music folders.
     watch: RefCell<Option<local::Watch>>,
     shown: RefCell<social::Shown>,
@@ -478,6 +647,7 @@ struct App {
     fm_left: RefCell<Vec<Value>>,
     catalog: catalog::Catalog,
     drag: RefCell<Option<dock::Drag>>,
+    logo: logo::Logo,
     rolls: RefCell<std::collections::HashMap<usize, (i32, Vec<gtk::Widget>)>>,
     panels: RefCell<std::collections::HashMap<usize, resize::Panel>>,
     library_width: i32,
@@ -489,6 +659,12 @@ struct App {
     lyrics_text: gtk::Label,
     visual: Cell<usize>,
     fx: RefCell<visual::Visual>,
+    /// When the visualizer last got sound, and whether its pictures are running.
+    visual_fed: Cell<Option<std::time::Instant>>,
+    /// The small visualizer in the player moves.
+    mini_runs: Cell<bool>,
+    now_bars: now_button::NowButton,
+    visual_runs: Cell<bool>,
     p: RefCell<Player>,
     cfg: RefCell<Settings>,
     services: Arc<Services>,
@@ -497,10 +673,14 @@ struct App {
     css: gtk::CssProvider,
     lib: library::Library,
     playlist: Table,
-    next: Table,
     media_serial: Cell<u64>,
+    media_asked: Cell<Option<media::Asked>>,
+    limit_says: RefCell<Option<String>>,
+    limit_saved: Cell<bool>,
     play_id: Cell<u64>,
     play_retry: Cell<u8>,
+    /// What plays is a song that was kept.
+    from_disk: Cell<bool>,
     /// Songs in a row that would not play: after a few the player stops instead of running
     /// through the whole list.
     failures: Cell<u32>,
@@ -518,7 +698,11 @@ impl App {
         }
         self.lib.status.set_text(text);
         self.lib.status.set_tooltip_text(Some(text));
-        self.views[0].set_tooltip_text(Some(text))
+    }
+    /// A status that also shows on the player itself: the answer to one of its buttons.
+    fn say(&self, text: &str, ms: u64) {
+        self.status(text);
+        self.flash(text, ms)
     }
     fn redraw(&self) {
         for v in &self.views {
@@ -532,10 +716,8 @@ impl App {
         let picked = self.playlist.selected();
         let before = self.playlist.current();
         let follow = picked.is_empty() || before.is_some_and(|b| picked == [b]);
-        self.playlist.fill(&p.list().tracks);
-        self.next.fill_indices(&p.queue.tracks, p.queue.upcoming());
-        // The playing song is marked while the playlist is what plays.
-        let now = p.queue.index().filter(|_| p.own.is_none());
+        self.playlist.fill(&p.queue.tracks);
+        let now = p.queue.index();
         self.playlist.set_current(now);
         if let Some(i) = now.filter(|_| follow && now != before) {
             self.playlist.select(i)
@@ -557,7 +739,8 @@ impl App {
         drop(p);
         self.redraw()
     }
-    /// Play a list from the library (or a link, a mix...) and leave the playlist as it is.
+    /// Play a list from the library (or a link, a mix...). The playlist window shows it, and
+    /// the user's own playlist waits for "Back to my playlist".
     fn play_apart(self: &Rc<Self>, tracks: Vec<Track>, index: Option<usize>) {
         if tracks.is_empty() {
             return;
@@ -567,10 +750,7 @@ impl App {
             let next = Queue::beside(&p.queue, vec![]);
             let was = std::mem::replace(&mut p.queue, next);
             if p.own.is_none() {
-                p.own = Some(was);
-                p.list_mut().settle();
-                // What is picked in the playlist from now on was picked to be played.
-                self.playlist.tree.selection().unselect_all()
+                p.own.insert(was).settle()
             }
         }
         self.play_list(tracks, index)
@@ -580,8 +760,16 @@ impl App {
         if tracks.is_empty() {
             return;
         }
-        self.p.borrow_mut().back_to_list();
+        self.p.borrow_mut().own = None;
         self.play_list(tracks, index)
+    }
+    pub(super) fn back_to_playlist(self: &Rc<Self>) {
+        self.mix.take();
+        self.mix_waits.set(false);
+        self.p.borrow_mut().back_to_own();
+        self.playlist.tree.selection().unselect_all();
+        self.refresh_queue();
+        self.prepare_next()
     }
     fn play_list(self: &Rc<Self>, tracks: Vec<Track>, index: Option<usize>) {
         let mut p = self.p.borrow_mut();
@@ -593,13 +781,28 @@ impl App {
             p.queue.select(i)
         }
         drop(p);
+        // (what was picked in the list before says nothing about this one)
+        self.playlist.tree.selection().unselect_all();
         self.play();
         self.learn_files()
     }
     fn advance(self: &Rc<Self>, back: bool, automatic: bool) {
+        if automatic {
+            let p = self.p.borrow();
+            let (at, len) = p.time();
+            if at < 10_000_000_000 && len > 20_000_000_000 {
+                diary(&format!(
+                    "a song of service {} was over after {} of {} s",
+                    p.queue.current().map_or(0, |t| t.service),
+                    at / 1_000_000_000,
+                    len / 1_000_000_000
+                ))
+            }
+        }
         // Where the song from last time was left says nothing about the next one.
         self.resume_at.set(None);
         if automatic && self.sleep_now() {
+            self.catalog.sp_flow.take();
             self.p.borrow_mut().queue.advance(false, true);
             self.stop();
             self.refresh_queue();
@@ -613,6 +816,7 @@ impl App {
         if more {
             self.play()
         } else {
+            self.catalog.sp_flow.take();
             self.stop();
             if automatic && self.mix.borrow().is_some() {
                 self.mix_waits.set(true);
@@ -620,9 +824,28 @@ impl App {
             }
         }
     }
+    /// The player gets the colour of the service its song comes from. A moment later, so that
+    /// nothing flickers between two songs.
+    fn recolor(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(a) = weak.upgrade() else { return };
+            let stale = {
+                let p = a.p.borrow();
+                p.home() != p.color
+            };
+            if stale {
+                a.theme()
+            }
+        });
+    }
     fn stop(self: &Rc<Self>) {
-        self.stop_librespot();
+        let flow = self.catalog.sp_flow.get();
+        if flow != Flow::Song {
+            self.stop_librespot();
+        }
         self.now.stop_video();
+        self.now.movie.take();
         self.fm_now.set(false);
         self.fm_sent.set(false);
         self.fm_heard.set(0);
@@ -636,11 +859,12 @@ impl App {
         p.external = None;
         p.on_air = None;
         p.librespot_clock = None;
-        let _ = p.a.set(State::Null);
-        p.meter = Default::default();
-        p.spectrum.fill(0.);
-        p.a.wave.lock().unwrap().clear();
+        if flow == Flow::None || !p.a.is_live() {
+            let _ = p.a.set(State::Null);
+        }
+        p.a.forget_sound();
         p.scroll_start = std::time::Instant::now();
+        p.starting = None;
         p.mono = false;
         p.kbps = 0;
         p.khz = 0;
@@ -650,16 +874,25 @@ impl App {
         if let Some(timer) = self.progress.borrow_mut().take() {
             timer.remove()
         }
-        self.redraw()
+        self.redraw();
+        self.recolor();
+        self.run_now_button()
     }
     /// Once a song really plays: go to where it was left, and forget earlier failures.
     fn settle(self: &Rc<Self>) {
+        #[cfg(windows)]
+        self.soloist_line_up();
         let (pos, len) = self.p.borrow().time();
         if pos > 1_000_000_000 && self.live_from.get().is_none() {
             self.live_from.set(Some(std::time::Instant::now()));
             self.failures.set(0)
         }
-        if len <= 1 {
+        // (Spotify's song has its length before it has begun)
+        let waits = self.p.borrow().librespot_clock.as_ref().is_some_and(|c| {
+            let c = c.lock().unwrap();
+            c.active && !c.playing
+        });
+        if len <= 1 || waits {
             return;
         }
         if let Some(ms) = self.resume_at.take() {
@@ -687,6 +920,7 @@ impl App {
             self.status(why);
             return;
         }
+        self.p.borrow_mut().starting = Some(std::time::Instant::now());
         self.status(&format!("{why} Going on with the next song…"));
         let id = self.play_id.get();
         let a = self.clone();
@@ -701,11 +935,14 @@ impl App {
             timer.remove()
         }
         self.discord_update();
+        self.recolor();
+        self.run_now_button();
         if self.p.borrow().state() == State::Paused {
             self.blink()
         }
         if self.p.borrow().a.state == State::Playing {
             let weak = Rc::downgrade(self);
+            let shown = Cell::new(u64::MAX);
             self.progress.replace(Some(glib::timeout_add_local(
                 Duration::from_millis(250),
                 move || {
@@ -717,13 +954,17 @@ impl App {
                     app.listen();
                     app.discord_update();
                     app.settle();
-                    if app.views[6].is_mapped() || app.cfg.borrow().overlay_lyrics {
+                    app.comments_tick();
+                    if app.views[6].is_mapped() || app.lyrics_on_top() {
                         app.tick_lyrics();
                     }
-                    for i in [0, 2] {
-                        if app.views[i].is_mapped() {
-                            app.views[i].queue_draw()
-                        }
+                    if app.on_show(0) {
+                        app.views[0].queue_draw()
+                    }
+                    // (all that goes on in the playlist is the time)
+                    let second = app.p.borrow().time().0 / 1_000_000_000;
+                    if second != shown.replace(second) && app.on_show(2) {
+                        app.views[2].queue_draw()
                     }
                     glib::ControlFlow::Continue
                 },
@@ -782,27 +1023,23 @@ impl App {
         }
         self.external_command("Pause", None);
         self.stop_jingle();
+        #[cfg(windows)]
+        self.keep_flowing();
         self.stop();
         self.refresh_queue();
         let Some(t) = self.p.borrow().queue.current().cloned() else {
+            self.song_comments(false);
             return;
         };
+        self.p.borrow_mut().starting = Some(std::time::Instant::now());
+        self.recolor();
         self.comments_feed.borrow_mut().clear();
         self.mix_step();
         self.sync_now();
-        self.resume_video();
-        if self.now.comments.get().is_some_and(|w| w.is_visible()) {
-            self.comments(false);
-        }
-        if matches!(t.service, 5 | YT)
-            && self.cfg.borrow().overlay_comments
-            && !self.now.comments.get().is_some_and(|w| w.is_visible())
-        {
-            self.comments(true)
-        }
+        self.song_comments(false);
         // These servers send the song's tags and cover along with the stream.
         if !matches!(t.service, 1 | JF)
-            && (self.windows[6].is_visible() || self.cfg.borrow().overlay_lyrics)
+            && (self.windows[6].is_visible() || self.lyrics_on_top())
         {
             self.update_song(&t);
         }
@@ -818,29 +1055,45 @@ impl App {
         let id = self.play_id.get();
         let app = self.clone();
         let s = self.services.clone();
+        let video = t.service == YT && self.wants_video();
+        let asked = t.id.clone();
+        let kept = self.kept_song(&t);
         self.services.task(
             async move {
+                if video {
+                    if let Some((movie, url)) = ytm::movie_sound(&t).await {
+                        return (t, Ok(url), Some(movie));
+                    }
+                }
+                if let Some((t, file)) = kept {
+                    return (t, Ok(file), None);
+                }
                 let mut t = t;
                 let uri = s.resolve(&mut t).await;
-                (t, uri)
+                (t, uri, None)
             },
-            move |(mut t, uri)| {
+            move |(mut t, uri, movie)| {
                 if app.play_id.get() != id {
                     return;
                 }
-                if matches!(t.service, 1 | JF) {
+                app.now.movie.replace(movie);
+                if matches!(t.service, 1 | JF) || t.service == YT && t.id != asked {
                     if let Some(now) = app.p.borrow_mut().queue.current_mut() {
                         *now = t.clone();
                     }
                     app.refresh_queue();
-                    if app.windows[6].is_visible() || app.cfg.borrow().overlay_lyrics {
+                    if app.windows[6].is_visible() || app.lyrics_on_top() {
                         app.update_song(&t);
                     }
                 }
                 match uri {
                     Ok(url) => {
                         t.uri = url;
-                        app.start(t)
+                        let yt = t.service == YT;
+                        app.start(t);
+                        if yt {
+                            app.right_version()
+                        }
                     }
                     Err(why) if why == services::EXPIRED => app.pandora_fresh(&t),
                     Err(why) => app.song_failed(&why),
@@ -850,6 +1103,12 @@ impl App {
     }
     fn remember_eq(&self, p: &Player) {
         if !p.auto {
+            // Without AUTO each service has its own.
+            let of = p.queue.current().map_or(p.service, |t| t.service);
+            self.cfg.borrow_mut().service_eq.insert(
+                equalizer::home(of).0.into(),
+                equalizer::SongEq::new(p.enabled, p.gains),
+            );
             return;
         }
         if let Some(key) = p.queue.current().and_then(Track::key) {
@@ -857,15 +1116,41 @@ impl App {
             equalizer::remember(&mut self.cfg.borrow_mut().song_eq, key, own)
         }
     }
-    /// With AUTO on, a song gets the equalizer settings that were made for it.
+    /// Every service has its own equalizer. With AUTO on, a song gets the settings that were
+    /// made for it.
     pub(super) fn recall_eq(&self, t: &Track) {
         let mut p = self.p.borrow_mut();
+        let (home, name) = equalizer::home(t.service);
+        let moved = std::mem::replace(&mut p.eq_of, home) != home;
+        let known = self.cfg.borrow().service_eq.get(home).copied();
         if !p.auto {
+            let Some((on, gains)) = known.map(|e| e.parts()) else {
+                // The first time it begins with what is set, and goes its own way from there.
+                self.cfg
+                    .borrow_mut()
+                    .service_eq
+                    .insert(home.into(), equalizer::SongEq::new(p.enabled, p.gains));
+                return;
+            };
+            let gains = gains.map(|v| v.clamp(-12., 12.));
+            let on = on.unwrap_or(p.enabled);
+            if on == p.enabled && gains == p.gains {
+                return;
+            }
+            (p.enabled, p.gains) = (on, gains);
+            p.apply();
+            drop(p);
+            if moved {
+                self.flash(&format!("EQ: {name}"), 1500)
+            }
+            self.redraw();
             return;
         }
         let cfg = self.cfg.borrow();
         let own = t.key().and_then(|k| cfg.song_eq.get(&k).copied());
-        let (on, gains) = own.map_or((None, cfg.base_eq), |e| e.parts());
+        let (on, gains) = own
+            .or(known)
+            .map_or((None, cfg.base_eq), |e| e.parts());
         p.enabled = on.or(cfg.base_on).unwrap_or(p.enabled);
         p.gains = gains.map(|v| v.clamp(-12., 12.));
         p.apply();
@@ -874,10 +1159,21 @@ impl App {
             self.flash("EQ: THIS SONG'S SETTINGS", 1500)
         }
     }
+    /// The sound of the Spotify app doesn't pass through Soranix: say so instead of nothing.
+    pub(super) fn eq_note(&self) {
+        if cfg!(windows) && self.p.borrow().external.is_some() {
+            self.say(
+                "The equalizer can't reach the Spotify app. Set it up in Settings > Sound and playback.",
+                6000,
+            )
+        }
+    }
     fn start(self: &Rc<Self>, t: Track) {
         self.recall_eq(&t);
         if let Some(sink) = self.desktop.sink.take() {
-            self.p.borrow().a.player.set_property("audio-sink", sink);
+            let mut p = self.p.borrow_mut();
+            let _ = p.a.set(State::Null);
+            p.a.choose_sink(sink)
         }
         if self.p.borrow_mut().a.load(&t).is_err() {
             self.song_failed("Cannot start playback.");
@@ -901,13 +1197,21 @@ impl App {
                 .first()
                 .and_then(|&i| p.queue.tracks.get(i))
                 .filter(|next| next.service == YT && !next.id.is_empty())
-                .map(|next| next.id.clone())
+                .cloned()
         };
-        if let Some(next_id) = next_yt {
-            self.services.rt.spawn(ytm::prefetch(next_id));
+        if let Some(next) = next_yt.clone().filter(|_| self.wants_video()) {
+            self.services.rt.spawn(async move {
+                if let Some((id, _)) = ytm::movie_sound(&next).await {
+                    ytm::video(&id).await;
+                }
+            });
+        } else if let Some(next) = next_yt.filter(|n| self.kept_song(n).is_none()) {
+            self.services.rt.spawn(ytm::prefetch(next));
         }
         self.prepare_next();
-        if let Ok(path) = t.uri.to_file_path() {
+        self.keep_songs(&t);
+        self.from_disk.set(t.service != 0 && t.uri.scheme() == "file");
+        if let Some(path) = t.uri.to_file_path().ok().filter(|_| t.service == 0) {
             let mut cfg = self.cfg.borrow_mut();
             cfg.recent.retain(|p| p != &path);
             cfg.recent.insert(0, path.clone());
@@ -961,7 +1265,6 @@ impl App {
         self.song_cover(&t);
         self.controls.message.take();
         self.lib.status.set_text(&t.label());
-        self.views[0].set_tooltip_text(Some(&t.label()));
         self.update_timer()
     }
     /// Find the Spotify song that comes next, when its sound comes from YouTube Music.
@@ -1019,7 +1322,7 @@ impl App {
             if version != p.lists_version() {
                 let kept = |q: &Queue| q.tracks.iter().map(SavedTrack::from_track).collect();
                 let list = SavedQueue {
-                    tracks: kept(p.list()),
+                    tracks: kept(p.own.as_ref().unwrap_or(&p.queue)),
                     apart: p.own.as_ref().map_or(vec![], |_| kept(&p.queue)),
                 };
                 match serde_json::to_vec(&list)
@@ -1077,6 +1380,12 @@ impl App {
                 )
             })
             .collect();
+        if self.is_modern() {
+            // (a modern skin's windows have sizes of their own; these are the player's)
+            let base = self.modern.base.get();
+            cfg.sizes[0] = (base, base * 116 / 275);
+            cfg.sizes[4] = (550, 232)
+        }
         cfg.positions = self
             .windows
             .iter()
@@ -1101,6 +1410,13 @@ impl App {
             if !rolled {
                 cfg.rolled.retain(|i| *i != 0);
             }
+            // (the hidden windows that stick to the player come along)
+            let (by, stuck) = self.mini_moved();
+            for i in stuck {
+                if let Some(at) = cfg.positions.get_mut(i) {
+                    *at = (at.0 + by.0, at.1 + by.1)
+                }
+            }
         }
         if let Ok(data) = serde_json::to_vec(&*cfg) {
             use std::hash::{Hash, Hasher};
@@ -1124,7 +1440,16 @@ impl App {
         gtk::main_quit()
     }
 }
+/// Names the copy of Soranix with these settings.
+#[cfg(windows)]
+fn copy_id() -> String {
+    use sha2::Digest;
+    let id = sha2::Sha256::digest(root().to_string_lossy().to_lowercase().as_bytes());
+    id[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    package::prepare();
     #[cfg(target_os = "linux")]
     if std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
         std::env::set_var("GDK_BACKEND", "x11,wayland");
@@ -1133,7 +1458,24 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .skip(1)
         .filter_map(|a| a.into_string().ok())
         .collect();
-    let mut waits = false;
+    #[cfg(windows)]
+    if let Some(id) = args.iter().find_map(|a| a.strip_prefix(win::FOR_COPY)) {
+        // The browser opened a link for the copy that waits for it.
+        if let Some(link) = args.iter().find(|a| a.starts_with(sc_login::LINKS)) {
+            win::hand_over(id, link)
+        }
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if milk::run_apart(&args).is_some() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if update::finish(&args) {
+        return Ok(());
+    }
+    let checks = args.iter().any(|a| a == "--check-package");
+    let (mut waits, mut bare) = (false, false);
     args.retain(|a| match a.strip_prefix("--after=") {
         Some(pid) => {
             #[cfg(windows)]
@@ -1147,6 +1489,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             waits = true;
             false
         }
+        None if a == "--no-skin" => {
+            bare = true;
+            false
+        }
         None => true,
     });
     // Another copy may run in another folder.
@@ -1158,28 +1504,33 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     #[cfg(windows)]
-    let inbox = {
-        use sha2::Digest;
-        let id = sha2::Sha256::digest(root().to_string_lossy().to_lowercase().as_bytes());
-        let id: String = id[..8].iter().map(|b| format!("{b:02x}")).collect();
-        match win::first_copy(&id, &args) {
-            Some(inbox) => inbox,
-            None => return Ok(()), // the copy that runs already does the rest
-        }
+    let inbox = match win::first_copy(&copy_id(), &args) {
+        Some(inbox) => inbox,
+        None => return Ok(()), // the copy that runs already does the rest
     };
+    font::install(&root());
     gtk::init()?;
     gst::init()?;
+    #[cfg(unix)]
+    package::trust();
+    if checks {
+        return package::check(args.iter().any(|a| a == "--offline"));
+    }
     let mut cfg: Settings = std::fs::read(config())
         .ok()
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or_default();
+    if bare || skin_browser::fell(&root(), &cfg.skin) {
+        // (a way out of a skin that can't be used)
+        cfg.skin = "Soranix".into()
+    }
     cfg.allowed.retain(|i| *i < NAMES.len());
+    font::choose_text_font(&cfg.text_font);
     // Earlier versions kept cover addresses with the server login in them.
     for t in cfg.mixed_playlists.iter_mut().flat_map(|m| &mut m.tracks) {
         t.cover = cache::public_cover(t.service, &t.cover);
     }
-    let art = skin::wear(&cfg.skin, !cfg.plain_frames).or_else(|_| skin(SKINS[0].1))?;
-    let regions = skin::load_regions(&cfg.skin);
+    let art = skin::wear(&cfg.skin, !cfg.plain_frames).or_else(|_| skin::wear("Classic", true))?;
     let mut queue = Queue::default();
     queue.shuffle = cfg.shuffle;
     queue.repeat = cfg.repeat;
@@ -1211,6 +1562,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let p = Player {
         message: controls.message.clone(),
         seek: None,
+        pressed: Default::default(),
+        held: Default::default(),
         mini_vis: cfg.mini_vis % 3,
         mono: false,
         scroll_start: std::time::Instant::now(),
@@ -1219,10 +1572,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         external: None,
         librespot_clock: None,
         logo: !cfg.hide_logo,
+        lit: false,
         classic: cfg.skin == "Soranix",
         art,
         look: 0,
-        regions,
+        egg: false,
+        bar: None,
         a: audio::Audio::new(false)?,
         queue,
         attenuation: 1.,
@@ -1230,6 +1585,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         balance: cfg.balance.clamp(-1., 1.),
         eq_visible: false,
         list_visible: true,
+        color: 0,
+        starting: None,
         service: if cfg.service < NAMES.len() {
             cfg.service
         } else {
@@ -1237,11 +1594,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         },
         remaining: cfg.remaining,
         shaded: false,
+        small: false,
         enabled: cfg.enabled,
+        eq_of: "",
         auto: cfg.auto,
         gains,
         meter: Default::default(),
-        spectrum: [0.; 36],
         kbps: 0,
         khz: 0,
     };
@@ -1260,7 +1618,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let playlist_height = ((screen.height() - 496).clamp(260, 408) / 2) * 2;
     for (title, w, h) in [
         ("Soranix", 550, 232),
-        ("Soranix Up Next", 550, 232),
+        // (nothing since the playlist shows what comes next: its place keeps the numbers of
+        // the others, also in the settings people have)
+        ("Soranix", 550, 232),
         ("Soranix Playlist", 550, playlist_height),
         ("Soranix Library", library_width, 470),
         ("Soranix Equalizer", 550, 232),
@@ -1269,26 +1629,33 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         let win = gtk::Window::new(gtk::WindowType::Toplevel);
         win.set_title(title);
-        if let Some(icon) = skin::decode(include_bytes!("../../assets/icons/icon-64.png"), 128) {
+        if let Some(icon) = skin::icon() {
             win.set_icon(Some(&icon));
         }
         win.set_decorated(false);
         win.set_resizable(false);
         win.set_widget_name("native");
+        if windows.len() == 3 {
+            // The library has the colour of what it shows, whatever plays.
+            win.style_context().add_class("library")
+        }
         win.set_skip_taskbar_hint(!windows.is_empty());
         let area = gtk::DrawingArea::new();
         area.set_size_request(w, h);
         windows.push(win);
         views.push(area);
     }
+    yt_login::restore();
     let app = Rc::new(App {
         controls,
         corner: Default::default(),
         group: Default::default(),
         now: Default::default(),
+        modern: Default::default(),
         hidden_pos: Default::default(),
-        mini_click: Cell::new(0),
+        mini_click: Cell::new(None),
         comments_feed: Default::default(),
+        milk: Default::default(),
         duck_check: Cell::new(false),
         mix: Default::default(),
         mix_waits: Default::default(),
@@ -1301,8 +1668,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         counted: Default::default(),
         desktop: integration::Desktop::new(),
         mini: Default::default(),
+        mini_from: Default::default(),
         rpc: Arc::new(soranix_core::discord_rpc::DiscordRpcClient::new()),
         pulled: Default::default(),
+        pulled_label: Default::default(),
+        moves: Default::default(),
         watch: Default::default(),
         shown: Default::default(),
         fm_retry: Default::default(),
@@ -1316,12 +1686,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         fm_sent: Cell::new(false),
         catalog: Default::default(),
         drag: Default::default(),
+        logo: Default::default(),
         rolls: Default::default(),
         panels: Default::default(),
         library_width,
         playlist_height,
         visual: Cell::new(cfg.visual % visual::NAMES.len()),
         fx: Default::default(),
+        visual_fed: Default::default(),
+        mini_runs: Default::default(),
+        now_bars: Default::default(),
+        visual_runs: Default::default(),
         song: gtk::Label::new(Some("Now Playing")),
         artist: gtk::Label::new(None),
         timing: Default::default(),
@@ -1335,21 +1710,27 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         views,
         lib: library::Library::new(),
         playlist: Table::new(false),
-        next: Table::new(false),
         media_serial: Cell::new(0),
+        media_asked: Cell::new(None),
+        limit_says: RefCell::new(None),
+        limit_saved: Cell::new(false),
         play_id: Cell::new(0),
         play_retry: Cell::new(0),
+        from_disk: Default::default(),
         failures: Cell::new(0),
         resume_at: Cell::new(resume_at),
         saved: Cell::new((0, list_version)),
         progress: RefCell::new(None),
     });
+    bars::known(&app);
     for w in &app.windows {
         w.set_keep_above(app.cfg.borrow().on_top);
     }
     app.setup();
     app.theme();
     app.layout(true);
+    app.wear_modern();
+    skin_browser::stands();
     if app.cfg.borrow().mini {
         app.mini_mode()
     }
@@ -1358,6 +1739,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     app.desktop.inbox.replace(Some(inbox));
     app.catalog.load_matches();
+    #[cfg(windows)]
+    app.wake_soloist();
     app.connect_desktop();
     if waits {
         // Started with the computer: out of the way until it's called.
@@ -1373,6 +1756,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(a) => {
             a.save();
             a.fm_flush();
+            glib::ControlFlow::Continue
+        }
+        None => glib::ControlFlow::Break,
+    });
+    let weak = Rc::downgrade(&app);
+    glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
+        Some(a) => {
+            a.limit_tick();
             glib::ControlFlow::Continue
         }
         None => glib::ControlFlow::Break,
@@ -1397,6 +1788,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if a.station_again() {
                     return glib::ControlFlow::Continue;
                 }
+                if a.from_disk.take() {
+                    // The kept file is broken: from the network then.
+                    let now = a.p.borrow().queue.current().cloned();
+                    if let Some(t) = now.filter(|t| t.service != 0) {
+                        let _ = a.p.borrow_mut().a.set(State::Null);
+                        a.services.songs.forget(t.service, &t.id);
+                        a.play();
+                        return glib::ControlFlow::Continue;
+                    }
+                }
                 let retry_track = {
                     let p = a.p.borrow();
                     p.queue
@@ -1404,7 +1805,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         .filter(|_| a.play_retry.get() < 2)
                         .and_then(|t| {
                             if t.service == YT {
-                                Some((t.clone(), t.id.clone()))
+                                let movie = a.now.movie.borrow().clone();
+                                Some((t.clone(), movie.unwrap_or_else(|| t.id.clone())))
                             } else if t.service == SP {
                                 a.catalog.ytm_id(&t.id).map(|vid| (t.clone(), vid))
                             } else {
@@ -1415,6 +1817,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some((mut track, vid)) = retry_track {
                     let attempt = a.play_retry.get() + 1;
                     a.play_retry.set(attempt);
+                    // It goes on where it broke off.
+                    let at = a.p.borrow().time().0 / 1_000_000;
+                    if at > 2000 && a.resume_at.get().is_none() {
+                        a.resume_at.set(Some(at))
+                    }
                     let _ = a.p.borrow_mut().a.set(State::Null);
                     a.status("Retrying stream…");
                     let id = a.play_id.get();
@@ -1428,31 +1835,23 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if let Some(url) = uri {
                                 track.uri = url;
                                 app.start(track);
+                            } else if app.now.movie.borrow().is_some() {
+                                app.video_error()
                             } else {
                                 app.song_failed("Playback failed.");
                             }
                         },
                     );
+                } else if a.now.movie.borrow().is_some() {
+                    a.video_error()
                 } else {
                     a.song_failed("Playback failed.")
                 }
             }
             gst::MessageView::Element(_) => {
                 if let Some(s) = msg.structure().filter(|s| s.name() == "spectrum") {
-                    if let Ok(m) = s.get::<gst::List>("magnitude") {
+                    if s.has_field("magnitude") {
                         let mut p = a.p.borrow_mut();
-                        let mut db = [-100.; 256];
-                        for (v, b) in db.iter_mut().zip(m.iter()) {
-                            *v = b.get::<f32>().unwrap_or(-100.)
-                        }
-                        p.meter.update(&db);
-                        for (i, v) in p.spectrum.iter_mut().enumerate() {
-                            let max = db[i * 256 / 36..(i + 1) * 256 / 36]
-                                .iter()
-                                .copied()
-                                .fold(-100., f32::max);
-                            *v = (max / 60. + 1.).clamp(0., 1.);
-                        }
                         if let Some(caps) =
                             // The song's own sound: the sound card may get another rate.
                             msg
@@ -1468,7 +1867,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 p.mono = s.get::<i32>("channels").ok() == Some(1);
                             }
                         }
+                        if p.kbps == 0 && p.external.is_none() {
+                            p.kbps = p.a.rate_by_size(p.time().1)
+                        }
                         drop(p);
+                        a.visual_fed.set(Some(std::time::Instant::now()));
                         a.draw_bars()
                     }
                 }
@@ -1479,6 +1882,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let svc = app.p.borrow().service;
     app.service(svc);
+    app.after_update(&mut args);
     if !app.open_args(&args) && app.cfg.borrow().allowed.is_empty() {
         let a = app.clone();
         glib::idle_add_local_once(move || a.choose(true));
@@ -1489,7 +1893,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     app.first_minutes(waits);
     gtk::main();
+    skin_browser::ended();
     app.services.clear_session_files();
+    update::hand_over();
     if app.desktop.restart.get() {
         let exe = std::env::var_os("APPIMAGE")
             .map(PathBuf::from)

@@ -1,10 +1,41 @@
 use super::*;
+use std::time::Instant;
+
+mod smart;
+pub(super) mod themes;
+mod upload;
+mod view;
+pub(super) mod window;
+pub(super) use window::tint;
+
+const LRCLIB: &str = "https://lrclib.net/api";
+const AGENT: &str = concat!("Soranix/", env!("CARGO_PKG_VERSION"));
+/// What stands in place of the lyrics of a song that has none to sing.
+const INSTRUMENTAL: &str = "♪ Instrumental ♪";
+
+/// Lyrics for a song, and the timing they need (as in `Kept`).
+#[derive(Clone, Default, Debug, PartialEq)]
+pub(super) struct Found {
+    pub text: String,
+    offset: i32,
+    speed: f64,
+}
+impl From<String> for Found {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Timing {
     lines: RefCell<Vec<(i64, String)>>,
     /// The lines with the times they came with; `lines` has them stretched by `speed`.
     raw: RefCell<Vec<(i64, String)>>,
+    /// The song's lyrics when they have no times.
+    plain: RefCell<String>,
     /// How much longer this version of the song is than the one the lyrics are for (0: the same).
     speed: Cell<f64>,
     /// "Sync" is on: the lines clicked so far, and where the song was then.
@@ -13,29 +44,14 @@ pub struct Timing {
     song: RefCell<Option<PathBuf>>,
     current: Cell<Option<usize>>,
     offset: Cell<i32>,
-    fill: Cell<usize>,
-    transition: Cell<u8>,
-    center: Cell<i32>,
-    previous: Cell<i32>,
+    /// A line was clicked: the place in the song it goes to, until the song is there.
+    goal: Cell<Option<(i64, Instant)>>,
+    view: Rc<view::View>,
     pub(super) revision: Cell<u64>,
-    pub(super) scroll: RefCell<Option<gtk::Adjustment>>,
     timer: RefCell<Option<gtk::TickCallbackId>>,
 
     badge: gtk::Label,
     delay: gtk::Label,
-}
-/// Lines shown above and below the one being sung, and what stands between two of them.
-const ROWS: isize = 6;
-const GAP: &str = "\n \n";
-/// The text of a row: row 0 is the music before the first line.
-fn row_text(lines: &[(i64, String)], row: isize) -> &str {
-    match row {
-        0 => "● ● ●",
-        _ => usize::try_from(row - 1)
-            .ok()
-            .and_then(|i| lines.get(i))
-            .map_or("", |l| l.1.as_str()),
-    }
 }
 fn keep(file: &Path, kept: &Kept) {
     let _ = std::fs::create_dir_all(kept_dir());
@@ -88,8 +104,58 @@ pub(super) struct Kept {
     pub text: String,
     /// Picked by hand: never replaced by a search.
     pub picked: bool,
+    /// The number LRCLIB has for picked ones.
+    id: i64,
     offset: i32,
     speed: f64,
+    /// This timing is a guess of Smart lyrics, not the user's own.
+    smart: bool,
+}
+impl Kept {
+    /// Lined up by hand.
+    fn own_timing(&self) -> bool {
+        !self.smart && (self.offset != 0 || self.speed != 0.)
+    }
+}
+/// What to keep for a song when these lyrics are shown for it. `own_file`: the lyrics of a music
+/// file are with the file already.
+fn kept_now(old: &Kept, found: &Found, picked: Option<i64>, own_file: bool) -> Kept {
+    // The timing goes on while the lyrics are the same.
+    let same = match picked {
+        Some(id) => old.picked && (old.id == id && id != 0 || old.text == found.text),
+        None => old.own_timing() || old.text == found.text,
+    };
+    let guess = found.offset != 0 || found.speed != 0.;
+    let (offset, speed, smart) = match same {
+        true => (old.offset, old.speed, old.smart),
+        false => (found.offset, found.speed, guess),
+    };
+    Kept {
+        text: if picked.is_some() || !own_file {
+            found.text.clone()
+        } else {
+            old.text.clone()
+        },
+        picked: picked.is_some() || old.picked,
+        id: picked.unwrap_or(old.id),
+        offset,
+        speed,
+        smart,
+    }
+}
+/// Lines with their times as an .lrc file has them: "[01:23.45] text".
+fn lrc(lines: &[(i64, String)]) -> String {
+    let line = |(ms, text): &(i64, String)| {
+        let cs = (ms.max(&0) + 5) / 10;
+        let line = format!(
+            "[{:02}:{:02}.{:02}] {text}",
+            cs / 6000,
+            cs / 100 % 60,
+            cs % 100
+        );
+        line.trim_end().to_owned()
+    };
+    lines.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 pub(super) fn is_timed(text: &str) -> bool {
     !parse(text).is_empty()
@@ -126,7 +192,7 @@ pub(super) fn forget_found() {
         let own = std::fs::read(file.path())
             .ok()
             .and_then(|b| serde_json::from_slice::<Kept>(&b).ok())
-            .is_some_and(|k| k.picked || k.offset != 0 || k.speed != 0.);
+            .is_some_and(|k| k.picked || k.own_timing());
         if !own {
             let _ = std::fs::remove_file(file.path());
         }
@@ -157,10 +223,7 @@ fn line_up(taps: &[(i64, i64)], speed: f64) -> (i32, f64) {
     (shift, speed)
 }
 
-const THEMES: [&str; 11] = [
-    "Default", "Player", "Sunset", "Neon", "Paper", "Ocean", "Amber", "Karaoke", "Clean", "Fire",
-    "Skin",
-];
+pub(super) use themes::NAMES as THEMES;
 impl App {
     fn lyrics_theme(&self) -> &'static str {
         let cfg = self.cfg.borrow();
@@ -169,13 +232,41 @@ impl App {
             .find(|name| *name == cfg.lyrics_theme && (*name != "Skin" || !self.p.borrow().classic))
             .unwrap_or("Default")
     }
+    pub(super) fn lyrics_themes(self: &Rc<Self>) -> gtk::Menu {
+        let menu = popup::popup();
+        let selected = self.lyrics_theme();
+        for name in THEMES {
+            if name == "Skin" && self.p.borrow().classic {
+                continue;
+            }
+            self.tick(&menu, name, selected == name, move |a| {
+                a.cfg.borrow_mut().lyrics_theme = name.into();
+                a.apply_lyrics_theme();
+                a.save();
+            });
+        }
+        menu
+    }
     pub(super) fn apply_lyrics_theme(&self) {
         let name = self.lyrics_theme();
-        self.timing.fill.set(usize::MAX);
-        self.lyrics_text
-            .set_widget_name(if name == "Default" { "lyrics" } else { name });
+        window::letters_as_drawn(&self.lyrics_text, name == "Player");
+        self.lyrics_text.set_widget_name(themes::id(name));
+        self.timing.view.set_theme(name);
     }
 
+    /// The lyrics in their scrolling place.
+    pub(super) fn lyrics_view(self: &Rc<Self>, scroll: &gtk::ScrolledWindow) {
+        let a = Rc::downgrade(self);
+        self.timing.view.build(
+            scroll,
+            &self.lyrics_text,
+            move |row| {
+                if let Some(a) = a.upgrade() {
+                    a.line_clicked(row)
+                }
+            },
+        )
+    }
     pub fn timing_controls(self: &Rc<Self>, f: &gtk::Fixed) {
         let t = &self.timing;
         for l in [&t.badge, &t.delay] {
@@ -212,34 +303,12 @@ impl App {
             _ => glib::Propagation::Proceed,
         });
         put(f, &sync, 101, 468, 54, 24);
-        let a = Rc::downgrade(self);
-        self.lyrics_text.connect_button_press_event(move |_, e| {
-            let Some(a) = a.upgrade().filter(|a| a.timing.taps.borrow().is_some()) else {
-                return glib::Propagation::Proceed;
-            };
-            if e.button() == 1 {
-                let (x, y) = e.position();
-                a.tap_line(x, y)
-            }
-            glib::Propagation::Stop
-        });
         let a = self.clone();
         put(
             f,
             &button("Theme", move || {
-                let menu = popup::popup();
-                let selected = a.lyrics_theme();
-                for name in THEMES {
-                    if name == "Skin" && a.p.borrow().classic {
-                        continue;
-                    }
-                    let app = a.clone();
-                    popup::check(&menu, name, selected == name, move || {
-                        app.cfg.borrow_mut().lyrics_theme = name.into();
-                        app.apply_lyrics_theme();
-                        app.save();
-                    });
-                }
+                let menu = a.lyrics_themes();
+                popup::columns(&menu, 2);
                 popup::show(menu);
             }),
             196,
@@ -253,7 +322,7 @@ impl App {
             &button("Search", move || a.search_lyrics()),
             270,
             468,
-            70,
+            74,
             24,
         );
         self.apply_lyrics_theme();
@@ -267,14 +336,17 @@ impl App {
         t.revision.set(t.revision.get().wrapping_add(1));
         let lines = parse(raw);
         t.current.set(None);
+        t.goal.take();
         t.taps.take();
         t.song.take();
         t.offset.set(0);
         t.speed.set(0.);
         t.delay.set_text("0.0s");
         t.raw.replace(lines.clone());
+        t.plain.take();
         if lines.is_empty() {
-            t.badge.set_text(if raw.is_empty() { "—" } else { "PLAIN" });
+            let none = raw.is_empty() || raw == INSTRUMENTAL;
+            t.badge.set_text(if none { "—" } else { "PLAIN" });
             self.lyrics_text.set_text(if raw.is_empty() {
                 "No lyrics found"
             } else {
@@ -283,51 +355,82 @@ impl App {
         } else {
             t.badge.set_text("SYNCED");
             let weak = Rc::downgrade(self);
-            t.timer
-                .replace(Some(self.lyrics_text.add_tick_callback(move |_, _| {
-                    let Some(app) = weak.upgrade() else {
-                        return glib::ControlFlow::Break;
-                    };
-                    if app.lyrics_text.is_mapped() && app.p.borrow().state() == State::Playing {
-                        app.tick_lyrics();
-                    }
-                    glib::ControlFlow::Continue
-                })));
+            t.timer.replace(Some(t.view.each_frame(move || {
+                if let Some(app) = weak.upgrade().filter(|a| a.timing.view.is_seen()) {
+                    app.tick_lyrics()
+                }
+            })));
         }
+        t.view.set(&lines, &self.lyrics_text);
         t.lines.replace(lines);
         self.tick_lyrics();
     }
     /// Show a song's lyrics with its own timing, and keep them with it.
-    pub(super) fn song_lyrics(self: &Rc<Self>, t: &Track, text: &str, picked: bool) {
+    /// `picked`: chosen by hand, with the number LRCLIB has for them.
+    pub(super) fn song_lyrics(self: &Rc<Self>, t: &Track, found: &Found, picked: Option<i64>) {
         let old = kept(t);
-        self.set_lyrics(text);
+        self.set_lyrics(&found.text);
         let time = &self.timing;
-        if !picked && old != Kept::default() {
-            time.offset.set(old.offset);
-            time.speed.set(old.speed);
+        if !is_timed(&found.text) && found.text != INSTRUMENTAL {
+            time.plain.replace(found.text.clone());
         }
         time.song.replace(Some(file_of(t)));
-        let new = Kept {
-            // (a file's own lyrics are with the file already)
-            text: if picked || t.service != 0 {
-                text.into()
-            } else {
-                old.text.clone()
-            },
-            picked: picked || old.picked,
-            offset: time.offset.get(),
-            speed: time.speed.get(),
-        };
+        let new = kept_now(&old, found, picked, t.service == 0);
+        time.offset.set(new.offset);
+        time.speed.set(new.speed);
         if new != old && !new.text.is_empty() {
             keep(&file_of(t), &new)
         }
         self.show_timing()
     }
+    /// Is this the song in the player?
+    fn plays(&self, t: &Track) -> bool {
+        self.p
+            .borrow()
+            .queue
+            .current()
+            .is_some_and(|now| file_of(now) == file_of(t))
+    }
+    fn pick_lyrics(self: &Rc<Self>, t: &Track, row: &smart::Row) {
+        let found = Found::from(row.text().to_owned());
+        if self.plays(t) {
+            self.song_lyrics(t, &found, Some(row.id))
+        } else {
+            keep(
+                &file_of(t),
+                &kept_now(&kept(t), &found, Some(row.id), t.service == 0),
+            )
+        }
+    }
+    /// Forget the picked lyrics, and the timing made for them.
+    fn unpick_lyrics(self: &Rc<Self>, t: &Track) {
+        let _ = std::fs::remove_file(file_of(t));
+        if self.plays(t) {
+            self.load_lyrics(t)
+        }
+    }
+    /// The lyrics that are shown for this song, with the timing they have now.
+    fn lyrics_showing(&self, t: &Track) -> String {
+        let time = &self.timing;
+        if time.song.borrow().as_ref() != Some(&file_of(t)) {
+            return String::new();
+        }
+        let lines = time.lines.borrow();
+        if lines.is_empty() {
+            return time.plain.borrow().clone();
+        }
+        let by = i64::from(time.offset.get());
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|(ms, text)| (ms - by, text.clone()))
+            .collect();
+        lrc(&lines)
+    }
     fn show_timing(&self) {
         let t = &self.timing;
         t.lines.replace(stretched(&t.raw.borrow(), t.speed.get()));
         t.current.set(None);
-        t.fill.set(usize::MAX);
+        t.view.restart();
         t.delay
             .set_text(&format!("{:+.1}s", t.offset.get() as f64 / 1000.));
         self.tick_lyrics();
@@ -341,6 +444,7 @@ impl App {
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
+            kept.smart = false;
             kept.offset = t.offset.get();
             kept.speed = t.speed.get();
             keep(file, &kept)
@@ -357,32 +461,58 @@ impl App {
             self.flash("SYNC: CLICK THE LINE BEING SUNG RIGHT NOW", 4000)
         }
     }
-    /// The line at a place of the lyrics window.
-    fn line_at(&self, x: f64, y: f64) -> Option<usize> {
-        let layout = self.lyrics_text.layout()?;
-        let (dx, dy) = self.lyrics_text.layout_offsets();
-        let scale = gtk::pango::SCALE as f64;
-        let (_, at, _) = layout.xy_to_index(
-            ((x - dx as f64) * scale) as i32,
-            ((y - dy as f64) * scale) as i32,
-        );
-        let (now, lines) = (
-            self.timing.current.get()? as isize,
-            self.timing.lines.borrow(),
-        );
-        let mut end = 0;
-        for line in now - ROWS..=now + ROWS {
-            end += row_text(&lines, line).len() as i32 + GAP.len() as i32;
-            if at < end {
-                return usize::try_from(line - 1).ok().filter(|i| *i < lines.len());
+    /// A line was clicked (0: the music before the first one): go there in the song.
+    fn line_clicked(self: &Rc<Self>, row: usize) {
+        let t = &self.timing;
+        if t.taps.borrow().is_some() {
+            if let Some(line) = row.checked_sub(1) {
+                self.tap_line(line)
             }
-        }
-        None
-    }
-    fn tap_line(&self, x: f64, y: f64) {
-        let Some(line) = self.line_at(x, y) else {
             return;
+        }
+        let (state, len) = {
+            let p = self.p.borrow();
+            (p.state(), p.time().1)
         };
+        if !matches!(state, State::Playing | State::Paused) || len <= 1 {
+            return;
+        }
+        let own = row
+            .checked_sub(1)
+            .and_then(|i| t.lines.borrow().get(i).map(|l| l.0));
+        // (lyrics of a longer version: not past the end, that would start the next song)
+        let end = (len / 1_000_000) as i64 - 1000;
+        let to = own.map_or(0, |ms| (ms - i64::from(t.offset.get())).min(end).max(0));
+        self.seek_to(to as f64 * 1e6 / len as f64);
+        t.goal.set(Some((to, Instant::now())));
+        self.flash(
+            &format!("SEEK: {}:{:02}", to / 60_000, to / 1000 % 60),
+            1200,
+        );
+        t.view.follow();
+        self.tick_lyrics()
+    }
+    /// The song was moved in another way than by a line.
+    pub(super) fn forget_goal(&self) {
+        self.timing.goal.take();
+    }
+    /// Where the song is, in milliseconds. After a click on a line it is there at once, also
+    /// while the player is still on its way.
+    fn lyrics_time(&self) -> i64 {
+        let now = (self.p.borrow().time().0 / 1_000_000) as i64;
+        let t = &self.timing;
+        match t.goal.get() {
+            Some((to, since)) => match on_the_way(now, to, since.elapsed()) {
+                true => to,
+                false => {
+                    t.goal.take();
+                    now
+                }
+            },
+            None => now,
+        }
+    }
+    fn tap_line(&self, line: usize) {
         let now = (self.p.borrow().time().0 / 1_000_000) as i64;
         let t = &self.timing;
         let (offset, speed, two) = {
@@ -422,104 +552,32 @@ impl App {
         if lines.is_empty() {
             return;
         }
-        let ms = (self.p.borrow().time().0 / 1_000_000) as i64 + i64::from(t.offset.get());
+        let ms = self.lyrics_time() + i64::from(t.offset.get());
         let idx = lines.partition_point(|l| l.0 <= ms);
-        let (start, text) = idx
-            .checked_sub(1)
-            .map(|i| (lines[i].0, lines[i].1.as_str()))
-            .unwrap_or((0, "● ● ●"));
-        let elapsed = (ms - start).max(0);
+        let start = idx.checked_sub(1).map_or(0, |i| lines[i].0);
         let gap = lines.get(idx).map(|l| l.0 - start);
-        let fill = fill_index(text, elapsed, gap);
-        let changed = t.current.replace(Some(idx)) != Some(idx);
-        let phase = if idx == 0 {
-            1.0
-        } else {
-            transition(elapsed, gap)
-        };
-        let fade = (phase * 100.).round() as u8;
-        let fading = t.transition.replace(fade) != fade;
-        if t.fill.replace(fill) != fill || changed || fading {
-            let ink = self
-                .lyrics_text
-                .style_context()
-                .color(gtk::StateFlags::NORMAL);
-            let paper = self.lyrics_theme() == "Paper";
-            let highlight = |amount: f64| {
-                let channel = |v: f64| {
-                    let target = if paper { 0.0 } else { 1.0 };
-                    ((v + (target - v) * amount * 0.4) * 255.).round() as u8
-                };
-                format!(
-                    "#{:02x}{:02x}{:02x}",
-                    channel(ink.red()),
-                    channel(ink.green()),
-                    channel(ink.blue())
-                )
-            };
-            let lit_color = highlight(1.);
-            let previous_color = highlight(1. - phase);
-            // Keep a bounded window of lines, including padding at both ends.
-            let mut markup = String::new();
-            let mut bytes = 0;
-            for row in -ROWS..=ROWS {
-                let value = row_text(&lines, idx as isize + row);
-                if row == -1 {
-                    t.previous.set(bytes);
-                }
-                if row == 0 {
-                    t.center.set(bytes);
-                }
-                // Cross-fade both lines while the viewport travels between them.
-                let (alpha, emphasis) = match row {
-                    -1 => (100 - (fade * 2 / 5) * 2, 100 - fade),
-                    0 => (90 + fade / 10, fade),
-                    1 => (50 + fade * 2 / 5, 0),
-                    n if n < 0 => (18, 0),
-                    _ => (48, 0),
-                };
-                let size = 100 + emphasis / 7;
-                let weight = 400 + u16::from(emphasis) * 3;
-                let split = if row == 0 {
-                    fill
-                } else if row == -1 && fade < 100 {
-                    value.len()
-                } else {
-                    0
-                };
-                let lit_color = if row == -1 {
-                    &previous_color
-                } else {
-                    &lit_color
-                };
-                let (lit, rest) = value.split_at(split);
-                markup.push_str(&format!(
-                    r#"<span size="{size}%" weight="{weight}" alpha="{alpha}%"><span foreground="{lit_color}">{}</span>{}</span>"#,
-                    glib::markup_escape_text(lit), glib::markup_escape_text(rest)
-                ));
-                // A shorter spacer keeps the line pitch near the original 28px.
-                markup.push_str("\n<span size=\"65%\"> </span>\n");
-                bytes += value.len() as i32 + GAP.len() as i32;
-            }
-            self.lyrics_text.set_markup(&markup);
-        }
-        if let (Some(adj), Some(layout)) = (t.scroll.borrow().as_ref(), self.lyrics_text.layout()) {
-            let middle = |index| {
-                let pos = layout.index_to_pos(index);
-                (pos.y() + pos.height() / 2) as f64 / gtk::pango::SCALE as f64
-            };
-            // The text window shifts by one row at each timestamp. Start at the
-            // previous line's new location and ease to the current line.
-            let mut y = middle(t.center.get());
-            if phase < 1.0 {
-                y += (middle(t.previous.get()) - y) * (1.0 - phase);
-            }
-            let target = y + self.lyrics_text.layout_offsets().1 as f64 - adj.page_size() / 2.;
-            if (target - adj.value()).abs() > 0.5 {
-                adj.set_value(target);
-            }
-        }
+        let fill = fill_index(&t.view.text(idx), (ms - start).max(0), gap);
+        t.current.set(Some(idx));
+        t.view.step(idx, fill, gap)
     }
+}
+
+/// Is the player still on its way to the line that was clicked?
+fn on_the_way(now: i64, to: i64, since: Duration) -> bool {
+    // (players land a little before the place they are sent to)
+    let near = (to - 250..to).contains(&now);
+    let there = (to..to + 2500).contains(&now);
+    near || !there && since < Duration::from_secs(3)
+}
+#[test]
+fn a_clicked_line_is_shown_until_the_song_is_there() {
+    let secs = Duration::from_secs;
+    // Still at the old place, then a little before the line, then in it.
+    assert!(on_the_way(90_000, 12_300, secs(0)));
+    assert!(on_the_way(12_280, 12_300, secs(60)));
+    assert!(!on_the_way(12_300, 12_300, secs(0)));
+    // It never got there.
+    assert!(!on_the_way(90_000, 12_300, secs(4)));
 }
 
 impl Timing {
@@ -527,21 +585,6 @@ impl Timing {
         let i = self.current.get()?.checked_sub(1)?;
         Some(self.lines.borrow().get(i)?.1.clone())
     }
-}
-
-// Ease in and out, finishing before the next timestamp even in fast passages.
-fn transition(elapsed: i64, gap: Option<i64>) -> f64 {
-    let duration = gap.unwrap_or(560).clamp(1, 560);
-    let x = (elapsed as f64 / duration as f64).clamp(0., 1.);
-    x * x * (3. - 2. * x)
-}
-
-#[test]
-fn transition_is_gentle_and_finishes_before_the_next_line() {
-    assert_eq!(transition(0, None), 0.);
-    assert!(transition(40, None) < 0.02);
-    assert_eq!(transition(280, None), 0.5);
-    assert_eq!(transition(200, Some(200)), 1.);
 }
 
 // Like the original player, estimate progress within a line without stretching
@@ -765,33 +808,42 @@ fn best_match<'a>(rows: &'a [Value], t: &Track, artist_known: bool) -> Option<&'
     best.map(|(_, text)| text)
 }
 
-pub(super) async fn public_lyrics(client: &reqwest::Client, t: &Track) -> String {
-    let found = lyrics_of(client, t).await;
-    if !found.is_empty() {
-        return found;
-    }
-    // An upload's title: look for the song in it.
-    if matches!(t.service, YT | 5) {
-        let mut song = t.clone();
-        (song.title, song.artist) = video_song(&t.title, &t.artist);
-        if song.title != t.title || song.artist != t.artist {
-            let found = lyrics_of(client, &song).await;
-            if !found.is_empty() {
-                return found;
-            }
+/// Lyrics from the public collections. `smart`: Smart lyrics are on.
+pub(super) async fn public_lyrics(client: &reqwest::Client, t: &Track, smart: bool) -> Found {
+    if smart {
+        let found = smart::find(client, t).await;
+        if !found.text.is_empty() {
+            return found;
+        }
+    } else {
+        let found = simple_lyrics(client, t).await;
+        if !found.is_empty() {
+            return found.into();
         }
     }
     if t.service == YT {
-        return ytm::lyrics(&t.id).await.unwrap_or_default();
+        return ytm::lyrics(&t.id).await.unwrap_or_default().into();
     }
-    String::new()
+    Found::default()
+}
+async fn simple_lyrics(client: &reqwest::Client, t: &Track) -> String {
+    let found = lyrics_of(client, t).await;
+    // An upload's title: look for the song in it.
+    if found.is_empty() && matches!(t.service, YT | 5) {
+        let mut song = t.clone();
+        (song.title, song.artist) = video_song(&t.title, &t.artist);
+        if song.title != t.title || song.artist != t.artist {
+            return lyrics_of(client, &song).await;
+        }
+    }
+    found
 }
 async fn lyrics_of(client: &reqwest::Client, t: &Track) -> String {
     let artist_known = !t.artist.trim().is_empty() && !(t.service == YT && ytm::missing_artist(t));
     if !t.title.trim().is_empty() && (artist_known || t.dur > 0) {
         let mut request = client
-            .get("https://lrclib.net/api/search")
-            .header("User-Agent", concat!("Soranix/", env!("CARGO_PKG_VERSION")))
+            .get(format!("{LRCLIB}/search"))
+            .header("User-Agent", AGENT)
             .timeout(Duration::from_secs(8))
             .query(&[("track_name", t.title.trim())]);
         if artist_known {
@@ -841,101 +893,49 @@ fn sync_tags_are_sorted_and_fractional_seconds_preserved() {
     );
 }
 
-impl App {
-    fn search_lyrics(self: &Rc<Self>) {
-        let Some(t) = self.p.borrow().queue.current().cloned() else {
-            return;
-        };
-        let id = self.play_id.get();
-        let (title, artist) = if matches!(t.service, YT | 5) {
-            video_song(&t.title, &t.artist)
-        } else {
-            (t.title.clone(), t.artist.clone())
-        };
-        let Some(args) = self.prompt_with_values(
-            "Search LRCLIB",
-            &["Song title", "Artist"],
-            false,
-            &[&title, &artist],
-        ) else {
-            return;
-        };
-        if id != self.play_id.get() {
-            return;
-        }
-        let a = self.clone();
-        let client = self.services.client.clone();
-        self.status("Searching LRCLIB…");
-        self.services.task(
-            async move {
-                super::catalog::request(
-                    client
-                        .get("https://lrclib.net/api/search")
-                        .timeout(Duration::from_secs(12))
-                        .query(&[("track_name", &args[0]), ("artist_name", &args[1])]),
-                )
-                .await
-            },
-            move |result| {
-                if id != a.play_id.get() {
-                    return;
-                }
-                let Ok(v) = result else {
-                    a.status("Could not reach LRCLIB");
-                    return;
-                };
-                let mut found: Vec<(u64, bool, String, String)> = v
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|r| {
-                        let text = ["syncedLyrics", "plainLyrics"]
-                            .iter()
-                            .filter_map(|key| r[key].as_str())
-                            .find(|s| !s.trim().is_empty())?;
-                        let ms = (r["duration"].as_f64().unwrap_or_default() * 1000.0) as u64;
-                        let far = if t.dur == 0 { 0 } else { ms.abs_diff(t.dur) };
-                        let plain = parse(text).is_empty();
-                        let name = |k: &str| r[k].as_str().unwrap_or("").to_owned();
-                        let mut label = format!(
-                            "{} – {}   {}",
-                            name("artistName"),
-                            name("trackName"),
-                            duration(ms)
-                        );
-                        if !name("albumName").is_empty() {
-                            label.push_str(&format!("   ({})", name("albumName")))
-                        }
-                        label.push_str(if plain { "   plain" } else { "   synced" });
-                        Some((far, plain, label, text.to_owned()))
-                    })
-                    .collect();
-                if found.is_empty() {
-                    a.status("No lyrics found on LRCLIB");
-                    return;
-                }
-                // The right length first, and synced ones before plain ones.
-                found.sort_by_key(|(far, plain, ..)| (*far > 5000, *plain, *far));
-                a.status("Pick the lyrics for this song");
-                let mut items: Actions = vec![];
-                for (_, _, label, text) in found.into_iter().take(15) {
-                    let (b, t) = (a.clone(), t.clone());
-                    items.push((
-                        label,
-                        Box::new(move || {
-                            if id == b.play_id.get() {
-                                b.song_lyrics(&t, &text, true);
-                                b.status("These lyrics are kept for this song")
-                            }
-                        }),
-                    ))
-                }
-                menu(items)
-            },
-        );
-    }
+#[test]
+fn timing_stays_with_its_lyrics() {
+    let found = |text: &str, offset: i32| Found {
+        text: text.into(),
+        offset,
+        speed: 0.,
+    };
+    let guess = kept_now(&Kept::default(), &found("a", -20_000), None, false);
+    assert!(guess.smart && guess.offset == -20_000 && !guess.own_timing());
+    // Shown again from the file, where the guess is.
+    assert_eq!(kept_now(&guess, &found("a", 0), None, false), guess);
+    let own = Kept {
+        offset: 500,
+        smart: false,
+        ..guess
+    };
+    assert_eq!(
+        kept_now(&own, &found("b", -20_000), None, false).offset,
+        500
+    );
+    // Other lyrics are picked: their timing starts anew, and goes on when they are picked again.
+    let pick = kept_now(&own, &found("c", 0), Some(7), false);
+    assert_eq!((pick.offset, pick.picked, pick.id), (0, true, 7));
+    let moved = Kept {
+        offset: 300,
+        ..pick
+    };
+    assert_eq!(kept_now(&moved, &found("c", 0), Some(7), false), moved);
+    assert_eq!(kept_now(&moved, &found("d", 0), Some(8), false).offset, 0);
+    // A file's own lyrics stay in the file.
+    assert_eq!(
+        kept_now(&Kept::default(), &found("a", 0), None, true).text,
+        ""
+    );
+    assert_eq!(
+        lrc(&[
+            (83_449, "a".into()),
+            (3_600_000, String::new()),
+            (-5, "b".into())
+        ]),
+        "[01:23.45] a\n[60:00.00]\n[00:00.00] b"
+    );
 }
-
 #[test]
 fn songs_in_upload_titles() {
     let is = |title: &str, channel: &str, song: &str, artist: &str| {

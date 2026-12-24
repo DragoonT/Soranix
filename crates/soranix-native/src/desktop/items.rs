@@ -19,7 +19,7 @@ pub(super) fn search_tabs(svc: usize) -> &'static [(&'static str, &'static str)]
         ],
         4 => &[("all", "Stations"), ("albums", "Podcasts")],
         5 => &[
-            ("all", "Everything"),
+            ("all", "All"),
             ("songs", "Tracks"),
             ("artists", "People"),
             ("albums", "Albums"),
@@ -239,7 +239,7 @@ impl App {
                 _ => {}
             }
         }
-        if t.kind != "artist" && matches!(svc, 1 | 2 | JF) {
+        if matches!(t.kind.as_str(), "album" | "playlist") && download::service_can(svc) {
             let (a, i) = (self.clone(), t.clone());
             items.push((
                 "Download…".into(),
@@ -509,49 +509,6 @@ impl App {
             a.load_playlists();
             a.status(&format!("Deleted {name}"))
         })
-    }
-    /// Songs dragged in the open playlist: shown right away, then saved at the service, and put
-    /// back when it refuses.
-    pub(super) fn move_in_list(self: &Rc<Self>, rows: &[usize], before: usize) {
-        let Some((id, _)) = self.open_own_list() else {
-            return;
-        };
-        let svc = self.svc();
-        let old = self.lib.rows.borrow().clone();
-        let picked: Vec<Track> = rows.iter().filter_map(|i| old.get(*i).cloned()).collect();
-        let next = (before..old.len()).find(|i| !rows.contains(i));
-        let next = next.map(|i| old[i].id.clone());
-        let mut new: Vec<Track> = vec![];
-        for (i, t) in old.iter().enumerate() {
-            if i == before {
-                new.extend(picked.iter().cloned())
-            }
-            if !rows.contains(&i) {
-                new.push(t.clone())
-            }
-        }
-        if before >= old.len() {
-            new.extend(picked.iter().cloned())
-        }
-        if new.iter().map(|t| &t.id).eq(old.iter().map(|t| &t.id)) {
-            return;
-        }
-        self.lib.rearranged(new);
-        let ids: Vec<&String> = picked.iter().map(|t| &t.id).collect();
-        let args = vec![json!(id), json!(ids), json!({ "before": next })];
-        let (a, s) = (self.clone(), self.services.clone());
-        self.services.task(
-            async move { s.dispatch(svc, "moveInPlaylist", args).await },
-            move |res| match res {
-                Ok(_) => a.status("Playlist order saved"),
-                Err(e) => {
-                    if a.svc() == svc && a.open_playlist().is_some_and(|(i, _)| i == id) {
-                        a.lib.rearranged(old)
-                    }
-                    a.status(&services::explain(&e))
-                }
-            },
-        )
     }
 
     // ---- stations --------------------------------------------------------------------------

@@ -8,6 +8,11 @@ use windows::{
     core::{Interface, HSTRING, PWSTR},
     Foundation::{TimeSpan, TypedEventHandler},
     Media::{
+        Control::{
+            GlobalSystemMediaTransportControlsSession as MediaSession,
+            GlobalSystemMediaTransportControlsSessionManager as MediaSessions,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+        },
         MediaPlaybackStatus, MediaPlaybackType, SystemMediaTransportControls,
         SystemMediaTransportControlsButton as Button,
         SystemMediaTransportControlsTimelineProperties,
@@ -29,7 +34,9 @@ use windows::{
                 CoCreateInstance, CoInitializeEx, CLSCTX_ALL, CLSCTX_INPROC_SERVER,
                 COINIT_MULTITHREADED,
             },
-            DataExchange::GetClipboardSequenceNumber,
+            DataExchange::{
+                GetClipboardSequenceNumber, IsClipboardFormatAvailable, RegisterClipboardFormatW,
+            },
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
                 PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -49,13 +56,15 @@ use windows::{
         },
         UI::{
             Shell::{
-                DefSubclassProc, ITaskbarList3, SHCreateMemStream, SetWindowSubclass, TaskbarList,
+                DefSubclassProc, ITaskbarList3, SHCreateMemStream, SetWindowSubclass,
+                ShellExecuteW, TaskbarList,
                 TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED, THBF_ENABLED, THBN_CLICKED, THB_FLAGS,
                 THB_ICON, THB_TOOLTIP, THUMBBUTTON,
             },
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, CreateIconIndirect, GetSystemMetrics,
-                RegisterWindowMessageW, HICON, ICONINFO, SM_CXSMICON, WM_COMMAND,
+                AllowSetForegroundWindow, CreateIconIndirect, GetSystemMetrics, GetWindowLongPtrW,
+                RegisterWindowMessageW, SetWindowLongPtrW, GWL_STYLE, HICON, ICONINFO, SM_CXSMICON,
+                SW_SHOWNORMAL, WM_COMMAND, WS_MINIMIZEBOX,
             },
         },
     },
@@ -243,6 +252,9 @@ impl Shell {
             orders: orders.clone(),
         }));
         unsafe {
+            // A click on the taskbar button minimizes only windows that say they can do it.
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_MINIMIZEBOX.0 as isize);
             let _ = SetWindowSubclass(hwnd, Some(on_message), 1, std::ptr::from_ref(hook) as usize);
         }
         // The button may be there already.
@@ -603,11 +615,166 @@ pub(super) fn spotify_links(on: bool) -> Result<bool, String> {
     Ok(false)
 }
 
+const SORANIX: &str = r"Software\Classes\soranix";
+const SORANIX_OPEN: &str = r"Software\Classes\soranix\shell\open\command";
+pub(super) const FOR_COPY: &str = "--for-copy=";
+/// `soranix:` links come to this copy, while a sign-in waits for one.
+pub(super) fn soranix_links(on: bool) -> Result<(), String> {
+    let exe = my_exe().ok_or("Unknown program path")?;
+    let mine = format!("\"{exe}\" {FOR_COPY}{} \"%1\"", copy_id());
+    let done = |r: windows::core::Result<()>| r.map_err(|e| e.message());
+    if on {
+        done(reg_set(SORANIX, "URL Protocol", ""))?;
+        return done(reg_set(SORANIX_OPEN, "", &mine));
+    }
+    if reg_get(SORANIX_OPEN, "").as_deref() == Some(&mine) {
+        // SAFETY: the key holds nothing but what this app wrote.
+        done(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &wide(SORANIX)) }.ok())?
+    }
+    Ok(())
+}
+/// Gives a link to the copy that waits for it, if it still runs.
+pub(super) fn hand_over(id: &str, link: &str) {
+    use std::io::Write;
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let Ok(text) = serde_json::to_vec(&[link]) else {
+        return;
+    };
+    for _ in 0..20 {
+        // SAFETY: lets the waiting copy come to the front.
+        unsafe {
+            let _ = AllowSetForegroundWindow(u32::MAX);
+        }
+        let to = std::fs::OpenOptions::new().write(true).open(format!(r"\\.\pipe\soranix-{id}"));
+        if to.is_ok_and(|mut to| to.write_all(&text).is_ok()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Only web pages and folders: Windows would start a program or a document just as well.
+fn may_open(link: &str) -> bool {
+    url::Url::parse(link).is_ok_and(|u| match u.scheme() {
+        "http" | "https" => u.has_host(),
+        "file" => u.to_file_path().is_ok_and(|p| p.is_dir()),
+        _ => false,
+    })
+}
+/// Opens a web page in the default browser, or a folder in Explorer.
+pub(super) fn open_link(link: &str) -> bool {
+    if !may_open(link) {
+        return false;
+    }
+    // SAFETY: the texts live through the call. Above 32 means it worked.
+    let done = unsafe { ShellExecuteW(None, &wide("open"), &wide(link), None, None, SW_SHOWNORMAL) };
+    done.0 as usize > 32
+}
+
 /// Changes each time something is copied. Asking for it doesn't open the clipboard, so an app
 /// that holds it can't make Soranix wait.
 pub(super) fn copies() -> u32 {
     // SAFETY: no arguments, no state.
     unsafe { GetClipboardSequenceNumber() }
+}
+/// A password manager put it there, and marked it as nobody's business.
+pub(super) fn copied_is_private() -> bool {
+    ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"].iter().any(|n| {
+        // SAFETY: a name that ends in a zero, and a number; neither call opens the clipboard.
+        unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(&wide(n))) }.is_ok()
+    })
+}
+
+// ---- the Spotify app ----------------------------------------------------------------------
+
+/// What the Spotify app plays, as Windows tells it.
+pub(super) struct SpotifyPlays {
+    title: String,
+    artist: String,
+    pub state: State,
+    pub pos: u64,
+    pub len: u64,
+}
+impl SpotifyPlays {
+    /// Is it this song? Spotify may write the title a bit differently.
+    pub fn is(&self, t: &Track) -> bool {
+        let same = |a: &str, b: &str| {
+            let (a, b) = (a.trim().to_lowercase(), b.trim().to_lowercase());
+            !a.is_empty() && !b.is_empty() && (a == b || a.starts_with(&b) || b.starts_with(&a))
+        };
+        let long = (self.len / 1_000_000).abs_diff(t.dur) <= 2000 && t.dur > 0;
+        same(&self.title, &t.title) || same(&self.artist, &t.artist) && long
+    }
+    /// So near its end that the next look finds something else.
+    pub fn ends(&self) -> bool {
+        self.state == State::Playing && self.len > 0 && self.pos + 2_000_000_000 >= self.len
+    }
+}
+fn spotify_session() -> Option<MediaSession> {
+    let all = MediaSessions::RequestAsync().ok()?.get().ok()?;
+    let all = all.GetSessions().ok()?;
+    (0..all.Size().ok()?)
+        .filter_map(|i| all.GetAt(i).ok())
+        .find(|s| {
+            s.SourceAppUserModelId()
+                .is_ok_and(|n| n.to_string().to_lowercase().contains("spotify"))
+        })
+}
+fn plays(s: &MediaSession) -> Option<SpotifyPlays> {
+    let song = s.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+    let line = s.GetTimelineProperties().ok()?;
+    let state = match s.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? {
+        Status::Playing => State::Playing,
+        Status::Paused => State::Paused,
+        _ => State::Null,
+    };
+    // Windows counts in 100 ns, from the year 1601, and gets the position only now and then.
+    let ticks = |t: windows::core::Result<TimeSpan>| t.map_or(0, |t| t.Duration.max(0) as u64);
+    let (mut pos, len) = (ticks(line.Position()), ticks(line.EndTime()));
+    if state == State::Playing {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| (d.as_nanos() / 100) as i64 + 116_444_736_000_000_000);
+        let told = line.LastUpdatedTime().map_or(now, |t| t.UniversalTime);
+        // (no time at all told yet: that would be centuries)
+        pos += (now - told).clamp(0, if told > 0 { len as i64 } else { 0 }) as u64;
+    }
+    Some(SpotifyPlays {
+        title: song.Title().ok()?.to_string(),
+        artist: song.Artist().ok()?.to_string(),
+        state,
+        pos: pos.min(len) * 100,
+        len: len * 100,
+    })
+}
+/// Waits for Windows: not for the thread that draws.
+pub(super) fn spotify_plays() -> Option<SpotifyPlays> {
+    plays(&spotify_session()?)
+}
+/// Controls the Spotify app, but only while it plays our song.
+pub(super) fn tell_spotify(track: &Track, action: &str, at: Option<f64>) -> bool {
+    (|| {
+        let s = spotify_session()?;
+        let now = plays(&s).filter(|n| n.is(track))?;
+        match action {
+            "PlayPause" if now.state == State::Playing => s.TryPauseAsync(),
+            "PlayPause" | "Play" => s.TryPlayAsync(),
+            "Pause" | "Stop" => s.TryPauseAsync(),
+            "Next" => s.TrySkipNextAsync(),
+            "Previous" => s.TrySkipPreviousAsync(),
+            "Seek" => {
+                let to = now.len as f64 / 100. * at?.clamp(0., 1.);
+                s.TryChangePlaybackPositionAsync(to as i64)
+            }
+            _ => return None,
+        }
+        .ok()?
+        .get()
+        .ok()
+    })()
+    .unwrap_or(false)
 }
 
 // ---- voice chat ---------------------------------------------------------------------------
@@ -806,6 +973,50 @@ fn a_second_copy_hands_over_its_arguments() {
     }
 }
 #[test]
+fn the_song_in_the_spotify_app_is_recognized() {
+    let mut t = Track::empty();
+    (t.title, t.artist, t.dur) = ("i2i".into(), "2hollis".into(), 116_000);
+    let now = |title: &str, artist: &str, pos: u64| SpotifyPlays {
+        title: title.into(),
+        artist: artist.into(),
+        state: State::Playing,
+        pos: pos * 1_000_000_000,
+        len: 116_000_000_000,
+    };
+    assert!(now("I2I", "2hollis", 0).is(&t));
+    assert!(now("another name", "2hollis", 0).is(&t));
+    assert!(!now("another name", "Somebody", 0).is(&t));
+    assert!(!now("", "", 0).is(&t));
+    assert!(!now("i2i", "2hollis", 100).ends());
+    assert!(now("i2i", "2hollis", 115).ends());
+}
+#[test]
+fn only_web_pages_and_folders_are_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.cmd");
+    std::fs::write(&file, "").unwrap();
+    let of = |p: &std::path::Path| url::Url::from_file_path(p).unwrap().to_string();
+    assert!(may_open("https://accounts.spotify.com/authorize?a=b&c=d"));
+    assert!(may_open("http://127.0.0.1:8888/"));
+    assert!(may_open(&of(dir.path())));
+    for bad in [&of(&file), "C:\\Windows\\notepad.exe", "notepad.exe", "ms-settings:", "javascript:1", ""] {
+        assert!(!may_open(bad), "{bad}");
+    }
+}
+#[test]
+#[ignore = "opens a page in the default browser"]
+fn the_default_browser_opens() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    assert!(open_link(&format!("http://{}/", server.local_addr().unwrap())));
+    let (mut page, _) = server.accept().unwrap();
+    let mut text = [0; 4096];
+    let n = page.read(&mut text).unwrap();
+    let text = String::from_utf8_lossy(&text[..n]);
+    println!("{:?}", text.lines().find(|l| l.to_lowercase().starts_with("user-agent")));
+    let _ = page.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nSoranix test: this is your default browser. You can close this tab.");
+}
+#[test]
 fn registry_values_are_written_and_removed() {
     let key = format!(r"Software\Soranix-test-{}", std::process::id());
     assert_eq!(reg_get(&key, "a"), None);
@@ -823,5 +1034,23 @@ fn registry_values_are_written_and_removed() {
 fn buttons_have_pictures() {
     for i in 0..BUTTONS.len() {
         assert!(button_icon(i).is_some_and(|h| !h.is_invalid()));
+    }
+}
+
+/// Something big was closed (a video, MilkDrop): what this program holds but doesn't use goes back
+/// to Windows now. By itself that takes a while, or never happens.
+pub(super) fn give_back_memory() {
+    use windows::Win32::System::Memory::{
+        GetProcessHeap, HeapCompact, HeapOptimizeResources, HeapSetInformation, HEAP_FLAGS,
+    };
+    // (HEAP_OPTIMIZE_RESOURCES_INFORMATION: its version, and no flags)
+    let how = [1u32, 0];
+    let size = std::mem::size_of_val(&how);
+    // SAFETY: only free room is given back; what is in use stays where it is.
+    unsafe {
+        let _ = HeapSetInformation(None, HeapOptimizeResources, Some((&raw const how).cast()), size);
+        if let Ok(heap) = GetProcessHeap() {
+            HeapCompact(heap, HEAP_FLAGS(0));
+        }
     }
 }

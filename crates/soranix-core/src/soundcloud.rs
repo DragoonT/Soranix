@@ -261,6 +261,8 @@ pub struct SoundCloudClient {
     write_delegate: Mutex<Option<Arc<dyn ScWriteDelegate>>>,
     /// Locks the saved sign-in. Without one it is a plain private file.
     locker: Option<Arc<dyn SecretLocker>>,
+    /// The official API. Where it is there, everything goes through it.
+    pub official: Option<crate::soundcloud_official::OfficialSoundCloud>,
 }
 
 impl SoundCloudClient {
@@ -308,7 +310,12 @@ impl SoundCloudClient {
         }
         .unwrap_or_default();
 
+        let official = locker.is_some().then(|| {
+            let (dir, locker) = (user_data.clone(), locker.clone());
+            crate::soundcloud_official::OfficialSoundCloud::new(dir, client.clone(), locker)
+        });
         Arc::new(Self {
+            official,
             client_id_path,
             cookies_path,
             client,
@@ -351,6 +358,9 @@ impl SoundCloudClient {
     }
 
     pub fn signed_in(&self) -> bool {
+        if let Some(o) = &self.official {
+            return o.signed_in();
+        }
         self.cookies
             .lock()
             .unwrap()
@@ -673,10 +683,10 @@ impl SoundCloudClient {
             ));
         }
 
-        let prev = self.get_cookies();
-        let mut next = prev.clone();
+        let mut next = self.get_cookies();
         next.oauth_token = Some(cleaned.clone());
         next.oauth_exp = Some(sc_token_exp(&cleaned));
+        let prev = self.get_cookies();
         self.set_cookies(next);
 
         match self.get("/me").await {
@@ -705,7 +715,7 @@ impl SoundCloudClient {
                 let msg = e.to_string();
                 if msg.contains("ran out") || msg.contains("Sign in") {
                     Err(CoreError::auth(
-                        "SoundCloud didn't accept that login (it may have run out): copy it again from your browser.",
+                        "SoundCloud didn't accept that login (it may have run out). Please sign in again.",
                     ))
                 } else {
                     Err(e)
@@ -1792,6 +1802,9 @@ impl SoundCloudClient {
     }
 
     pub async fn dispatch(&self, fn_name: &str, args: Vec<Value>) -> CoreResult<Value> {
+        if let Some(o) = &self.official {
+            return o.dispatch(fn_name, args).await;
+        }
         let str_arg = |i: usize| -> String { args.get(i).map(val_to_string).unwrap_or_default() };
         let str_vec = |i: usize| -> Vec<String> {
             args.get(i)
@@ -1855,7 +1868,7 @@ impl SoundCloudClient {
     }
 }
 
-fn sc_list(j: &Value) -> &[Value] {
+pub(crate) fn sc_list(j: &Value) -> &[Value] {
     if let Some(arr) = j.as_array() {
         arr.as_slice()
     } else if let Some(arr) = j.get("collection").and_then(Value::as_array) {
@@ -1865,11 +1878,11 @@ fn sc_list(j: &Value) -> &[Value] {
     }
 }
 
-fn val_str(v: Option<&Value>) -> String {
+pub(crate) fn val_str(v: Option<&Value>) -> String {
     v.map(val_to_string).unwrap_or_default()
 }
 
-fn val_to_string(v: &Value) -> String {
+pub(crate) fn val_to_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),

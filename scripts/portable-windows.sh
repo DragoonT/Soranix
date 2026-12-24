@@ -28,15 +28,8 @@ rm -rf "$OUT"
 mkdir -p "$OUT"/{bin,licenses,lib/gstreamer-1.0,lib/gio/modules,libexec/gstreamer-1.0,etc/ssl/certs,share/icons}
 cp "$exe" "$OUT/bin/Soranix.exe"
 
-# What playing, the equalizer, the visualizer and the video view use.
-plugins="coreelements coretracers playback typefindfunctions autodetect app gio soup
- audioconvert audioresample audiorate volume equalizer spectrum audiofx level replaygain
- wasapi wasapi2 directsound audioparsers mpg123 flac ogg vorbis opus opusparse speex theora
- isomp4 matroska wavparse wavpack aiff auparse alaw mulaw adpcmdec faad fdkaac libav asf
- id3demux apetag icydemux taglib musepack modplug sndfile rawparse mpegtsdemux mpegpsdemux
- hls dash adaptivedemux2 smoothstreaming flv avi subparse pbtypes tcp
- vpx dav1d aom openh264 mediafoundation videoconvertscale videofilter videorate videoparsersbad
- videocrop deinterlace overlaycomposition gdkpixbuf jpeg png"
+# shellcheck source=scripts/gst-plugins.sh
+. "$ROOT/scripts/gst-plugins.sh"
 for p in $plugins; do
     file="$UCRT/lib/gstreamer-1.0/libgst$p.dll"
     if [ -f "$file" ]; then cp "$file" "$OUT/lib/gstreamer-1.0/"; fi
@@ -78,6 +71,9 @@ gdk-pixbuf-query-loaders "$OUT/$loaders"/loaders/*.dll |
     sed -E 's#^"[^"]*/(loaders/[^"/]+\.dll)"#"lib/gdk-pixbuf-2.0/2.10.0/\1"#' >"$OUT/$loaders/loaders.cache"
 
 cp "$ROOT/LICENSE" "$OUT/licenses/Soranix.txt"
+mkdir -p "$OUT/licenses/fonts"
+cp "$ROOT"/crates/soranix-native/assets/fonts/*.LICENSE.txt "$OUT/licenses/fonts/"
+cp "$ROOT/crates/soranix-native/assets/milkdrop/LICENSE.txt" "$OUT/licenses/MilkDrop.txt"
 cp -r "$UCRT/share/licenses" "$OUT/licenses/libraries"
 printf '%s\r\n' '@echo off' \
     'rem Starts Soranix. Its settings stay in this folder, in "Soranix Data".' \

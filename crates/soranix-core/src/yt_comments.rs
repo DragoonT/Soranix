@@ -599,6 +599,18 @@ fn find_channel_info(node: &Value) -> Option<Value> {
 pub struct YtCommentsClient {
     client: reqwest::Client,
     base_url: String,
+    /// Which account of the sign-in, and which channel of it.
+    account: (u32, Option<String>),
+}
+
+/// YouTube answers 200 as well when it did not do what it was asked.
+fn was_refused(answer: &Value) -> bool {
+    answer
+        .get("actionResults")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|r| r.get("status").and_then(Value::as_str) == Some("STATUS_FAILED"))
 }
 
 impl YtCommentsClient {
@@ -610,7 +622,32 @@ impl YtCommentsClient {
         Self {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
+            account: (0, None),
         }
+    }
+
+    /// Who the user is there: a sign-in can have several accounts, and those several channels.
+    pub fn as_account(mut self, index: u32, channel: Option<String>) -> Self {
+        self.account = (index, channel);
+        self
+    }
+
+    fn headers(
+        &self,
+        cookie_header: Option<&str>,
+        referer: &str,
+        client_version: &str,
+        auth_only: bool,
+    ) -> CoreResult<(bool, HeaderMap)> {
+        let (authed, mut h) = build_yt_headers(cookie_header, referer, client_version, auth_only)?;
+        if authed {
+            h.insert("X-Goog-AuthUser", HeaderValue::from(self.account.0));
+            let channel = self.account.1.as_deref();
+            if let Some(v) = channel.and_then(|c| HeaderValue::from_str(c).ok()) {
+                h.insert("X-Goog-PageId", v);
+            }
+        }
+        Ok((authed, h))
     }
 
     async fn call_innertube(
@@ -622,7 +659,7 @@ impl YtCommentsClient {
         client_version: &str,
         retry_guest: bool,
     ) -> CoreResult<Option<Value>> {
-        let (authed, headers) = build_yt_headers(cookie_header, referer, client_version, false)?;
+        let (authed, headers) = self.headers(cookie_header, referer, client_version, false)?;
         let url = format!("{}/youtubei/v1/{endpoint}?prettyPrint=false", self.base_url);
         let mut resp = self
             .client
@@ -772,7 +809,7 @@ impl YtCommentsClient {
             .get("watchUrl")
             .and_then(Value::as_str)
             .unwrap_or("https://www.youtube.com/");
-        let (_, headers) = build_yt_headers(cookie_header, watch_url, client_ver, true)?;
+        let (_, headers) = self.headers(cookie_header, watch_url, client_ver, true)?;
         let url = format!("{}/youtubei/v1/comment/perform_comment_action?prettyPrint=false", self.base_url);
         let resp = self
             .client
@@ -793,6 +830,9 @@ impl YtCommentsClient {
                 "YouTube answered {}",
                 resp.status().as_u16()
             )));
+        }
+        if was_refused(&resp.json().await.unwrap_or_default()) {
+            return Err(CoreError::upstream("YouTube refused it"));
         }
         Ok(json!({ "ok": true }))
     }
@@ -817,7 +857,7 @@ impl YtCommentsClient {
             .get("watchUrl")
             .and_then(Value::as_str)
             .unwrap_or("https://www.youtube.com/");
-        let (_, headers) = build_yt_headers(cookie_header, watch_url, client_ver, true)?;
+        let (_, headers) = self.headers(cookie_header, watch_url, client_ver, true)?;
         let ep = if on { "subscribe" } else { "unsubscribe" };
         let url = format!("{}/youtubei/v1/subscription/{ep}?prettyPrint=false", self.base_url);
         let resp = self
@@ -867,7 +907,7 @@ impl YtCommentsClient {
             .get("watchUrl")
             .and_then(Value::as_str)
             .unwrap_or(&default_watch);
-        let (_, headers) = build_yt_headers(cookie_header, watch_url, client_ver, true)?;
+        let (_, headers) = self.headers(cookie_header, watch_url, client_ver, true)?;
         let client_ctx = json!({ "client": { "clientName": "WEB", "clientVersion": client_ver, "hl": "en", "gl": "US" } });
 
         let mut params = ctx
@@ -942,7 +982,7 @@ impl YtCommentsClient {
             )));
         }
         let pj: Value = pr.json().await.unwrap_or_else(|_| json!({}));
-        if pj.pointer("/actionResults/0/status").and_then(Value::as_str) == Some("STATUS_FAILED") {
+        if was_refused(&pj) {
             return Err(CoreError::upstream("YouTube refused the comment"));
         }
 
@@ -1009,5 +1049,70 @@ impl YtCommentsClient {
             "deleteAction": delete_action,
             "commentText": raw_text,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A YouTube that gives this one answer; what it was asked comes back.
+    async fn pretend(answer: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", server.local_addr().unwrap());
+        let asked = tokio::spawn(async move {
+            let (mut s, _) = server.accept().await.unwrap();
+            let (mut all, mut part) = (vec![], [0; 4096]);
+            loop {
+                let n = s.read(&mut part).await.unwrap();
+                all.extend_from_slice(&part[..n]);
+                let text = String::from_utf8_lossy(&all).to_string();
+                let long = text.to_lowercase().split_once("content-length: ").and_then(|t| {
+                    t.1.split("\r\n").next()?.parse::<usize>().ok()
+                });
+                let body = text.split_once("\r\n\r\n").map_or(0, |t| t.1.len());
+                if n == 0 || long.is_some_and(|l| text.contains("\r\n\r\n") && body >= l) {
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
+                    s.write_all(format!("{head}{answer}").as_bytes()).await.unwrap();
+                    return text;
+                }
+            }
+        });
+        (at, asked)
+    }
+    fn client(at: &str) -> YtCommentsClient {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        YtCommentsClient::with_base(http, at)
+    }
+    const COOKIE: Option<&str> = Some("SAPISID=not-a-real-one; SID=x");
+
+    #[tokio::test]
+    async fn the_chosen_account_likes() {
+        let (at, asked) = pretend(r#"{"actionResults":[{"status":"STATUS_SUCCEEDED"}]}"#).await;
+        let me = client(&at).as_account(2, Some("1234567".into()));
+        me.yt_like_comment("LIKE-THIS", &json!({}), COOKIE).await.unwrap();
+        let asked = asked.await.unwrap();
+        let head = asked.to_lowercase();
+        assert!(head.contains("x-goog-authuser: 2\r\n") && head.contains("x-goog-pageid: 1234567\r\n"));
+        assert!(asked.contains("/comment/perform_comment_action") && asked.contains(r#"["LIKE-THIS"]"#));
+    }
+    #[tokio::test]
+    async fn a_refusal_is_told() {
+        let (at, _asked) = pretend(r#"{"actionResults":[{"status":"STATUS_FAILED"}]}"#).await;
+        assert!(client(&at).yt_like_comment("X", &json!({}), COOKIE).await.is_err());
+        // (and nobody is asked without a sign-in)
+        assert!(client("http://127.0.0.1:1").yt_like_comment("X", &json!({}), None).await.is_err());
+    }
+    #[tokio::test]
+    async fn a_comment_is_written() {
+        let answer = r#"{"actionResults":[{"status":"STATUS_SUCCEEDED"}],"frameworkUpdates":{"entityBatchUpdate":{"mutations":[{"payload":{"commentEntityPayload":{"properties":{"commentId":"c1"},"author":{"displayName":"@me"}}}}]}}}"#;
+        let (at, asked) = pretend(answer).await;
+        let ctx = json!({ "createParams": "WHERE" });
+        let v = client(&at).yt_post_comment("dQw4w9WgXcQ", " hi ", &ctx, COOKIE).await.unwrap();
+        assert_eq!((v["id"].as_str(), v["user"].as_str()), (Some("c1"), Some("@me")));
+        let asked = asked.await.unwrap();
+        assert!(asked.contains("/comment/create_comment") && asked.contains(r#""commentText":"hi""#));
+        assert!(asked.contains(r#""createCommentParams":"WHERE""#));
     }
 }

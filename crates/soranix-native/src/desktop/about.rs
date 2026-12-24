@@ -19,34 +19,68 @@ Soranix is an unofficial, fan-made project for personal use. It is not made, end
 by the services it plays. Their names are trademarks of their owners.
 
 TIPS
+• F1 opens the guide: every feature, with a search box
 • Drag a window next to another to dock it; dragging the main player's title bar moves everything \
 docked to it
 • The logo button (bottom right) switches between the services
 • Right-click songs and playlists for more options
 • Click the time display to switch elapsed / remaining; click the visualizer to change its style
-• Main menu > Skins: classic Winamp skins (.wsz)
+• Double-click the visualizer in the player to open or close MilkDrop
+• Main menu > MilkDrop window: Space brings the next picture, a double click fills the screen, a \
+right click shows the rest
+• Main menu > Skin browser: Winamp skins, classic (.wsz) and modern (.wal), and Windows Media \
+Player skins (.wmz)
 • Menu > Settings resets window positions, sizes and column widths
 
 GOOD TO KNOW
-• Playing something from the library leaves the playlist window as it is; ENQUEUE adds to it
+• Playing something from the library shows its songs in the playlist window; LIST OPTS > Back \
+to my playlist brings yours back
 • Your logins and settings are stored only on this computer
-• Soranix asks GitHub at the start and twice a day whether there is a new version; it installs \
-nothing by itself";
+• Soranix asks GitHub at the start and twice a day whether there is a new version, and installs it \
+when you say yes";
 const CREDITS: &str = "\
+SORANIX
+mixooo: made Soranix, and brought its features to Rust
+Alanquintana0 and HurryChocolate: started the app in Rust from scratch, together
+vzpr: made Soranix faster, fixed its settings; the first Mac and Linux builds in Rust
+jasonkemm: Soranix for Android, Pandora, TuneIn, Favorites and Recent, startup sound, skinned window frames, and many fixes
+brandonpierce: Mac fixes, the Windows build on GitHub, FLAC and download fixes, skin colours
+zubir2k: Plex, Radio, portable mode, Bahasa Melayu, Local API additions
+seegerd89: Navidrome, Linux window fixes, skin colours in Now Playing
+guiserrao85: Brazilian Portuguese, sorting your music, windows that snap while you resize them
+ChrisNourse: Go to album, a resizable Up Next window, YouTube Music fixes
+GhettoBarbieHoodRat: windows that keep their place, skin fixes
+yeager: Swedish, and the translation system
+csekri: Jellyfin
+Breakerz: the Local API, and MCP for AI agents
+Yodalus: Yandex Music, Russian
+SDNick484: support for Linux distribution packages
+ktxed: sharp sizes on Retina screens
+nowimhere3: MilkDrop fullscreen across two screens
+
 MUSIC
 Spotify: librespot, or the matching song on YouTube Music without Premium
 Radio stations: Radio Browser (radio-browser.info)
 
 LYRICS
 LRCLIB (lrclib.net)
+With Smart lyrics also NetEase Cloud Music and Limusic (lyrics.limusic.app)
+
+MILKDROP
+Follows Butterchurn by Jordan Berg (github.com/jberg/butterchurn, MIT license), after MilkDrop by \
+Ryan Geiss
+Presets: Butterchurn's collection (MIT license), made by the people named in each preset
 
 MORE
 Similar music: Deezer (related artists)
-Skins: the classic Winamp 2 skin format (.wsz); many at the Winamp Skin Museum (skins.webamp.org)
+Skins: classic Winamp (.wsz), modern Winamp (.wal) and Windows Media Player (.wmz) skins; many at \
+the Winamp Skin Museum (skins.webamp.org)
+Text fonts: Audiowide, Orbitron, Fredoka, Comic Neue, VT323, Exo 2, Righteous and Varela Round \
+(SIL Open Font License)
 Desktop app: Rust, GTK, Cairo and GStreamer
 
-Soranix: github.com/mixooo/Soranix
-This version in Rust: github.com/Alanquintana0/SonarixRust · MIT license";
+Soranix: github.com/mixooo/Soranix · MIT license
+Based on: github.com/Alanquintana0/SonarixRust";
 /// Keys and what they do; without keys it is a heading.
 const KEYS: &[(&str, &str)] = &[
     ("", "Playing"),
@@ -80,6 +114,8 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+M", "Mini mode (and back to the full player)"),
     ("Ctrl+D", "Double size"),
     ("Alt+G", "Equalizer window"),
+    ("Alt+S", "Skin browser"),
+    ("F1", "The guide: every feature and how to use it"),
     ("Esc", "Close a menu or window"),
     (
         "Double-click a title bar",
@@ -161,7 +197,7 @@ impl App {
         ];
         for (name, page) in all {
             page.set_margin(8);
-            let view = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+            let view = ui::scroller();
             view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
             view.add(&page);
             pages.add_named(&view, name);
@@ -169,8 +205,8 @@ impl App {
             let b = button(name, move || shown.set_visible_child_name(name));
             tabs.pack_start(&b, false, false, 0);
         }
-        w.button("RELEASES ON GITHUB", "All releases", || {
-            catalog::open(social::RELEASES);
+        w.button("SORANIX ON GITHUB", "github.com/mixooo/Soranix", || {
+            catalog::open("https://github.com/mixooo/Soranix");
         });
         let d = w.d.clone();
         w.button("CLOSE", "Close   (Esc)", move || d.close());
@@ -213,7 +249,7 @@ impl App {
         if !cfg!(debug_assertions) {
             after(8., |a| a.updates(Asked::AtStart));
             let a = Rc::downgrade(self);
-            glib::timeout_add_local(Duration::from_secs(12 * 3600), move || match a.upgrade() {
+            glib::timeout_add_local(Duration::from_secs(6 * 3600), move || match a.upgrade() {
                 Some(a) => {
                     a.updates(Asked::ByClock);
                     glib::ControlFlow::Continue

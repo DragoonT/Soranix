@@ -136,7 +136,7 @@ pub(super) fn find_login_browser() -> Option<PathBuf> {
     find_chromium_browser().or_else(find_firefox_browser)
 }
 
-fn free_local_port() -> Result<u16, &'static str> {
+pub(super) fn free_local_port() -> Result<u16, &'static str> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
         .map_err(|_| "Unable to allocate debug port")?;
     let port = listener
@@ -244,14 +244,14 @@ fn try_decode_ws_frame(buf: &[u8]) -> (DecodedFrame, usize) {
     )
 }
 
-struct CdpWs {
+pub(super) struct CdpWs {
     stream: TcpStream,
     buf: Vec<u8>,
     next_id: u64,
 }
 
 impl CdpWs {
-    async fn connect(ws_url: &str) -> Result<Self, &'static str> {
+    pub(super) async fn connect(ws_url: &str) -> Result<Self, &'static str> {
         let u = Url::parse(ws_url).map_err(|_| "Invalid DevTools WebSocket URL")?;
         if u.scheme() != "ws" {
             return Err("Unsupported DevTools WebSocket scheme");
@@ -416,7 +416,7 @@ impl CdpWs {
         }
     }
 
-    async fn call(
+    pub(super) async fn call(
         &mut self,
         method: &str,
         params: Value,
@@ -774,7 +774,7 @@ async fn cdp_call_state(
     res
 }
 
-async fn shutdown_browser(ws: Option<&mut CdpWs>, child: &mut tokio::process::Child) {
+pub(super) async fn shutdown_browser(ws: Option<&mut CdpWs>, child: &mut tokio::process::Child) {
     if let Some(ws) = ws {
         let mut noop = |_ev: Value| {};
         let _ = tokio::time::timeout(
