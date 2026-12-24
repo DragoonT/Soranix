@@ -1,14 +1,19 @@
-# Soranix (Rust Native)
+# Soranix (Rust) BETA
 
-> **Test branch.** This is the Rust version of Soranix, based on [Alanquintana0/SonarixRust](https://github.com/Alanquintana0/SonarixRust), made faster and brought closer to the Electron version (state of 1.0.349). Its history is separate from `main`.
+> **There are two Soranix.** This is the new one, written in Rust. It is a **beta**: expect bugs. The stable one is [Soranix (Electron)](https://github.com/mixooo/Soranix/tree/main).
 >
-> **New here:** MilkDrop, Jellyfin, Favorites and Recent across services, local albums and artists, My Lists, playlist import (CSV), downloads (songs, playlists, albums and YouTube links as M4A or MP3; SoundCloud's rules don't allow it there), an artist window, a queue window, media keys and taskbar buttons, and many fixes. The full list is in [whats-new.txt](crates/soranix-native/assets/whats-new.txt).
+> | | Soranix (Rust) | Soranix (Electron) |
+> |---|---|---|
+> | State | **BETA**, new | **Stable**, recommended |
+> | Release | [`rust-v1.0.350`](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.350), marked *Pre-release* | [marked *Latest*](https://github.com/mixooo/Soranix/releases/latest) |
+> | Files are called | `Soranix-Rust-...` | `Soranix-...` |
+> | Systems | Windows, Linux | Windows, Mac, Linux |
 >
-> **Not there yet:** SoundCloud's sign-in page, Yandex Music, and what else 1.0.350 added.
+> Both can be installed next to each other. Each has its own settings, logins and updates.
 >
-> **Not tested yet:** real accounts of any service, Linux and macOS.
+> **Not in the beta:** Yandex Music, a Mac download, and signing in to SoundCloud on Linux (it plays there without signing in).
 >
-> **To try it on Windows:** follow [Portable folder on Windows](#portable-folder-on-windows). Building needs MSYS2 and Rust; the finished folder then runs on other PCs without them.
+> It is based on [Alanquintana0/SonarixRust](https://github.com/Alanquintana0/SonarixRust). Its history is separate from `main`. What it can do is listed in [whats-new.txt](crates/soranix-native/assets/whats-new.txt).
 >
 > **Good to know:** YouTube sometimes asks for a robot check and refuses a song. Soranix says so; it usually works again after a few minutes. Spotify Free plays through YouTube Music, so it is affected too.
 
@@ -28,7 +33,7 @@ Pick a service when Soranix starts, or switch any time by clicking the logo in t
   - **Spotify Free (no Premium, no Client ID):** signs in on `open.spotify.com` (automatic cookie capture via Chromium CDP or isolated Firefox login window, or manual `sp_dc` paste). Your library, Liked Songs, Saved Albums, playlists, and search come from Spotify, while audio plays through Soranix's YouTube Music pipeline.
   - **Spotify Premium (direct Spotify streaming):** uses OAuth PKCE token sign-in and streams 320 kbps audio directly from Spotify via **`librespot`** into GStreamer (with full EQ, balance, and visualizers), with Spotify Connect and MPRIS support.
 - **YouTube Music** (red): Discover new music with cover cards, search (All / Songs / Videos / Albums / Artists / Playlists), direct seekable WebM/Opus audio playback (with `yt-dlp` fallback), optional 480p music video in Now Playing, local favorites and history. No account required; sign in with Google (Edge, Chrome or Brave) for your playlists, Liked Music, saved albums and your own Discover page.
-- **SoundCloud** (orange): Discover cover cards, search, Likes, playlists, and live timed song comments. Optional sign-in with your `oauth_token`.
+- **SoundCloud** (orange): Discover cover cards, search, Likes, playlists, and live timed song comments. Optional sign-in on SoundCloud's own page (Windows).
 - **Radio** (mint green): tens of thousands of live internet radio stations from [Radio Browser](https://www.radio-browser.info/), with tabbed **Discover new music** cover cards (Top Voted, Most Played, Recently Played, Lo-Fi & Chill, Jazz, Rock, Pop, News & Talk) and local Favorite stations. No account required.
 - **TuneIn** (teal): live stations and podcasts with **Discover new music**, **Browse TuneIn** (Trending, Local radio, Music, News & talk, Sports, By location, By language, Podcasts), and local Favorite stations. No account required.
 - **Local player** (light blue): your own MP3, FLAC, M4A, OGG/Opus, and WAV files with tags, embedded/folder covers, `.lrc` lyrics, folder browsing, and sorting. No sign-in, no internet.
@@ -41,14 +46,10 @@ Pick a service when Soranix starts, or switch any time by clicking the logo in t
 
 ## Downloads & Packaging
 
-Release artifacts are written to `target/release/bundle/`:
-
-| System | Artifact |
+| System | File |
 |---|---|
-| Linux (x64) | `target/release/bundle/appimage/Soranix-Rust-<version>-linux-x86_64.AppImage` |
-| Windows (x64 Installer) | `target/release/bundle/windows/Soranix-<version>-Windows-x64-Setup.exe` |
-| Windows (x64 Portable) | `target/release/bundle/windows/Soranix-<version>-Windows-x64-Portable.exe` |
-| macOS | `target/release/bundle/macos/Soranix-Rust-<version>-macOS-<arch>.dmg` |
+| Windows (x64) | `Soranix-Rust-<version>-windows-x64.msi` |
+| Linux (x64) | `Soranix-Rust-<version>-linux-x86_64.AppImage` |
 
 ### Running the Linux AppImage
 
@@ -57,10 +58,9 @@ chmod +x Soranix-Rust-<version>-linux-x86_64.AppImage
 ./Soranix-Rust-<version>-linux-x86_64.AppImage
 ```
 
-### Windows Installer & Portable EXE
+### Windows installer
 
-- **Setup EXE:** installs per-user into `%LOCALAPPDATA%\Programs\Soranix` with Start Menu and Desktop shortcuts, GTK3, GStreamer, and all required DLLs bundled.
-- **Portable EXE:** self-contained single executable that unpacks its runtime into a temporary directory and stores your settings in `Soranix Data` next to the `.exe` (`SORANIX_PORTABLE_DIR`).
+The `.msi` installs for you alone into `%LOCALAPPDATA%\Programs\Soranix Rust`, with Start menu and desktop shortcuts called **Soranix Rust**. It brings all the libraries it needs. To make a portable folder instead, see [Portable folder on Windows](#portable-folder-on-windows).
 
 ---
 

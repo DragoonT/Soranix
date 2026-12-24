@@ -14,6 +14,11 @@ const ABOUT: &str = "\
 A classic-style desktop music player for Spotify, YouTube Music, SoundCloud, Pandora, internet \
 radio, TuneIn, your Plex, Navidrome or Jellyfin server and your own files.
 
+THIS IS THE RUST VERSION, A BETA
+There are two Soranix: this one, written new in Rust, and Soranix (Electron), the stable one. This one is \
+smaller, but younger: expect bugs, and please report them on GitHub. Both can be installed next to each \
+other. Each has its own settings, logins and updates.
+
 UNOFFICIAL SOFTWARE
 Soranix is an unofficial, fan-made project for personal use. It is not made, endorsed or supported \
 by the services it plays. Their names are trademarks of their owners.
@@ -36,7 +41,7 @@ GOOD TO KNOW
 • Playing something from the library shows its songs in the playlist window; LIST OPTS > Back \
 to my playlist brings yours back
 • Your logins and settings are stored only on this computer
-• Soranix asks GitHub at the start and twice a day whether there is a new version, and installs it \
+• Soranix asks GitHub at the start and every six hours whether there is a new version, and installs it \
 when you say yes";
 const CREDITS: &str = "\
 SORANIX
@@ -176,7 +181,7 @@ fn key_page() -> gtk::Grid {
 }
 impl App {
     pub(super) fn whats_new(&self) {
-        self.info(&format!("What's new in Soranix {VERSION}"), NEWS.trim())
+        self.info(&format!("What's new in Soranix (Rust) {VERSION} BETA"), NEWS.trim())
     }
     pub(super) fn about(self: &Rc<Self>) {
         const NAME: &str = "ABOUT SORANIX";
@@ -184,7 +189,7 @@ impl App {
             return d.present();
         }
         let w = lists::Rows::new(self, NAME, 560, 420);
-        let head = line(&format!("SORANIX {VERSION}"), true);
+        let head = line(&format!("SORANIX (RUST) {VERSION} BETA"), true);
         head.set_margin(6);
         let pages = gtk::Stack::new();
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
