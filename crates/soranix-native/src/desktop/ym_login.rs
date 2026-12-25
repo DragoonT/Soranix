@@ -1,31 +1,23 @@
-//! Yandex Music sign-in: OAuth implicit flow in Soranix's sign-in browser window (on Windows and
-//! macOS, matching Electron) plus a paste-token dialog. On Linux, where the sign-in window is not
-//! used, only the paste-token dialog is shown. Tokens are stored through `vault` and never logged.
+//! Yandex Music sign-in: OAuth implicit flow in Soranix's sign-in browser window plus a
+//! paste-token dialog fallback. Tokens are stored through `vault` and never logged.
 
 use super::*;
 use gtk::ResponseType;
 use soranix_core::yandex::{extract_token, OAUTH_URL};
 
-#[cfg(not(target_os = "linux"))]
 use super::sp_browser::{find_chromium_browser, free_local_port, shutdown_browser, CdpWs};
-#[cfg(not(target_os = "linux"))]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-#[cfg(not(target_os = "linux"))]
 use std::time::Instant;
 
-#[cfg(not(target_os = "linux"))]
 const CANCELLED: &str = "Yandex Music sign-in was cancelled.";
-#[cfg(not(target_os = "linux"))]
 const NO_BROWSER: &str = "NO_BROWSER";
-#[cfg(not(target_os = "linux"))]
 const FOLDER: &str = "soranix-ym-sign-in-";
 
 /// Removes any leftover temporary sign-in browser folders from an earlier interrupted run.
 pub fn restore() {
-    #[cfg(not(target_os = "linux"))]
     std::thread::spawn(|| {
         for f in std::fs::read_dir(std::env::temp_dir())
             .into_iter()
@@ -39,7 +31,6 @@ pub fn restore() {
     });
 }
 
-#[cfg(not(target_os = "linux"))]
 fn inspect_pages(pages: &Value) -> (Option<String>, Vec<String>) {
     let mut cdp_targets = Vec::new();
     for p in pages.as_array().into_iter().flatten() {
@@ -70,7 +61,6 @@ fn inspect_pages(pages: &Value) -> (Option<String>, Vec<String>) {
     (None, cdp_targets)
 }
 
-#[cfg(not(target_os = "linux"))]
 async fn read_location_token(ws_url: &str) -> Option<String> {
     let mut ws = CdpWs::connect(ws_url).await.ok()?;
     let mut quiet = |_: Value| {};
@@ -90,7 +80,6 @@ async fn read_location_token(ws_url: &str) -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
 async fn sign_in_window(cancel: Arc<AtomicBool>) -> Result<String, &'static str> {
     let browser = find_chromium_browser().ok_or(NO_BROWSER)?;
     let folder = tempfile::Builder::new()
@@ -108,14 +97,15 @@ async fn sign_in_window(cancel: Arc<AtomicBool>) -> Result<String, &'static str>
     result
 }
 
-#[cfg(not(target_os = "linux"))]
 async fn run_window(
     browser: PathBuf,
     folder: &std::path::Path,
     cancel: &AtomicBool,
 ) -> Result<String, &'static str> {
     let port = free_local_port()?;
-    let mut window = tokio::process::Command::new(browser)
+    let mut cmd = tokio::process::Command::new(browser);
+    package::clean_tokio_env(&mut cmd);
+    let mut window = cmd
         .arg(format!("--app={OAUTH_URL}"))
         .arg(format!("--user-data-dir={}", folder.display()))
         .arg(format!("--remote-debugging-port={port}"))
@@ -176,45 +166,38 @@ async fn run_window(
 
 impl App {
     pub(super) fn ym_sign_in(self: &Rc<Self>) {
-        #[cfg(target_os = "linux")]
-        {
-            self.ym_paste_token(false);
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(old) = self.lib.ym_signing_in.replace(Some(cancel.clone())) {
+            old.store(true, Ordering::Relaxed);
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let cancel = Arc::new(AtomicBool::new(false));
-            if let Some(old) = self.lib.ym_signing_in.replace(Some(cancel.clone())) {
-                old.store(true, Ordering::Relaxed);
+        self.status(
+            "Sign in on Yandex's page in the window that opens. It closes by itself.",
+        );
+        let (a, mine) = (self.clone(), cancel.clone());
+        self.services.task(sign_in_window(cancel), move |res| {
+            let current = a
+                .lib
+                .ym_signing_in
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &mine));
+            if !current {
+                return;
             }
-            self.status(
-                "Sign in on Yandex's page in the window that opens. It closes by itself.",
-            );
-            let (a, mine) = (self.clone(), cancel.clone());
-            self.services.task(sign_in_window(cancel), move |res| {
-                let current = a
-                    .lib
-                    .ym_signing_in
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|c| Arc::ptr_eq(c, &mine));
-                if !current {
-                    return;
-                }
-                a.lib.ym_signing_in.take();
-                match res {
-                    Ok(token) => a.ym_finish_token(token),
-                    Err(NO_BROWSER) => a.ym_paste_token(true),
-                    Err(msg) => a.status(msg),
-                }
-            });
-        }
+            a.lib.ym_signing_in.take();
+            match res {
+                Ok(token) => a.ym_finish_token(token),
+                Err(NO_BROWSER) => a.ym_paste_token(true),
+                Err(msg) => a.status(msg),
+            }
+        });
     }
 
     /// Shows the paste-token dialog with Soranix's own frame, buttons, and skin.
     pub(super) fn ym_paste_token(self: &Rc<Self>, no_browser: bool) {
         let lang = self.language();
         let tr = |s: &str| popup::tr(lang, s);
-        let title = if vault::PERSISTENT {
+        let title = if vault::is_persistent() {
             tr("Connect to Yandex Music")
         } else {
             format!("{} · {}", tr("Connect to Yandex Music"), tr("This session"))
@@ -321,7 +304,6 @@ mod tests {
         assert_eq!(extract_token("not valid token"), None);
     }
 
-    #[cfg(not(target_os = "linux"))]
     #[test]
     fn ym_inspect_pages_captures_token_from_redirect_url() {
         let pages = json!([

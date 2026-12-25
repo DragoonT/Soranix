@@ -37,10 +37,14 @@ fn code_of(link: &str, waiting: &Waiting) -> Option<Result<String, &'static str>
 fn links(on: bool) -> Result<(), String> {
     win::soranix_links(on)
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn links(on: bool) -> Result<(), String> {
+    linux::soranix_links(on)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn links(on: bool) -> Result<(), String> {
     match on {
-        true => Err("Signing in to SoundCloud only works on Windows for now.".into()),
+        true => Err("Signing in to SoundCloud is not supported on this platform yet.".into()),
         false => Ok(()),
     }
 }

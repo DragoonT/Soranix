@@ -2135,22 +2135,6 @@ impl App {
                 "Log out",
                 "Settings",
             ],
-            #[cfg(target_os = "linux")]
-            YM => vec![
-                "Account",
-                "Paste token…",
-                "Find music",
-                "Search Yandex Music",
-                "Discover new music",
-                "Your library",
-                "My Wave",
-                "Liked songs",
-                "Favorite artists",
-                "Favorite albums",
-                "Playlists",
-                "Settings",
-            ],
-            #[cfg(not(target_os = "linux"))]
             YM => vec![
                 "Account",
                 "Sign in to Yandex Music",
