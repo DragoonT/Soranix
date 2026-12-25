@@ -138,7 +138,7 @@ test('a debugger that can\'t attach: the window loads as before', async () => {
 });
 
 test('main.js: the YouTube Music window keeps its zone, and its first page waits for it', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r/g, '');
   const win = /function ytmWindow\(\) \{[\s\S]*?\n  \}\n/.exec(main)[0];
   assert.match(main, /require\('\.\/ytm-zone(\.js)?'\)/);
   assert.match(win, /keepZone\(ytm\.webContents, \{ file: path\.join\(app\.getPath\('userData'\), 'ytm-country\.txt'\) \}\)\.ready\.then\(\(\) => ytm\.loadURL\(YTM_URL\)\)/);

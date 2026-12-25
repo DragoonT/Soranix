@@ -2238,5 +2238,20 @@
   "ADDED TO LIKED SONGS": "ADICIONADA ÀS MÚSICAS CURTIDAS",
   "REMOVED FROM LIKED SONGS": "REMOVIDA DAS MÚSICAS CURTIDAS",
   "Yandex Music songs": "Músicas do Yandex Music",
-  "lyrics: Yandex Music": "letra: Yandex Music"
+  "lyrics: Yandex Music": "letra: Yandex Music",
+  "TWO VERSIONS OF SORANIX": "DUAS VERSÕES DO SORANIX",
+  "Get the Rust BETA": "Baixar o BETA em Rust",
+  "Stay with Electron": "Ficar com o Electron",
+  "Soranix (Rust) BETA: what is it?": "Soranix (Rust) BETA: o que é?",
+  "There is a new Soranix, written in Rust. It's a BETA. You choose: try it, or stay with the one you have.": "Há um novo Soranix, escrito em Rust. É um BETA. Você escolhe: experimentar ou ficar com o que já tem.",
+  "SORANIX (ELECTRON): THE ONE YOU HAVE NOW": "SORANIX (ELECTRON): O QUE VOCÊ TEM AGORA",
+  "• Stable, and it keeps getting updates": "• Estável, e continua recebendo atualizações",
+  "• All services, on Windows, Mac and Linux": "• Todos os serviços, no Windows, Mac e Linux",
+  "SORANIX (RUST): THE NEW ONE, A BETA": "SORANIX (RUST): O NOVO, UM BETA",
+  "• A new app, with a much smaller download on Windows": "• Um app novo, com um download bem menor no Windows",
+  "• It also wears modern Winamp skins (.wal) and Windows Media Player skins (.wmz)": "• Também usa skins modernas do Winamp (.wal) e skins do Windows Media Player (.wmz)",
+  "• Expect bugs. For Windows and Linux only, and without Yandex Music": "• Espere bugs. Só para Windows e Linux, e sem o Yandex Music",
+  "You can have both: the beta is installed next to this Soranix and replaces nothing. It has its own settings, so you sign in again there.": "Você pode ter os dois: o beta é instalado ao lado deste Soranix e não substitui nada. Ele tem as próprias configurações, então você entra de novo nele.",
+  "THIS IS THE ELECTRON VERSION": "ESTA É A VERSÃO ELECTRON",
+  "There are two Soranix: this one (Electron), the stable one, and Soranix (Rust), a new one that is still a beta. Both can be installed next to each other. Settings > Soranix (Rust) BETA tells more.": "Há dois Soranix: este (Electron), o estável, e o Soranix (Rust), um novo que ainda é beta. Os dois podem ser instalados lado a lado. Configurações > Soranix (Rust) BETA explica mais."
 }

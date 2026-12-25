@@ -2194,5 +2194,20 @@
   "ADDED TO LIKED SONGS": "DITAMBAH KE LAGU DISUKAI",
   "REMOVED FROM LIKED SONGS": "DIBUANG DARIPADA LAGU DISUKAI",
   "Yandex Music songs": "Lagu Yandex Music",
-  "lyrics: Yandex Music": "lirik: Yandex Music"
+  "lyrics: Yandex Music": "lirik: Yandex Music",
+  "TWO VERSIONS OF SORANIX": "DUA VERSI SORANIX",
+  "Get the Rust BETA": "Dapatkan BETA Rust",
+  "Stay with Electron": "Kekal dengan Electron",
+  "Soranix (Rust) BETA: what is it?": "Soranix (Rust) BETA: apakah itu?",
+  "There is a new Soranix, written in Rust. It's a BETA. You choose: try it, or stay with the one you have.": "Ada Soranix baharu yang ditulis dalam Rust. Ia versi BETA. Anda pilih: cuba, atau kekal dengan yang anda ada.",
+  "SORANIX (ELECTRON): THE ONE YOU HAVE NOW": "SORANIX (ELECTRON): YANG ANDA GUNA SEKARANG",
+  "• Stable, and it keeps getting updates": "• Stabil, dan terus menerima kemas kini",
+  "• All services, on Windows, Mac and Linux": "• Semua perkhidmatan, pada Windows, Mac dan Linux",
+  "SORANIX (RUST): THE NEW ONE, A BETA": "SORANIX (RUST): YANG BAHARU, VERSI BETA",
+  "• A new app, with a much smaller download on Windows": "• Aplikasi baharu, dengan muat turun yang jauh lebih kecil pada Windows",
+  "• It also wears modern Winamp skins (.wal) and Windows Media Player skins (.wmz)": "• Ia juga menyokong skin Winamp moden (.wal) dan skin Windows Media Player (.wmz)",
+  "• Expect bugs. For Windows and Linux only, and without Yandex Music": "• Mungkin ada pepijat. Untuk Windows dan Linux sahaja, dan tanpa Yandex Music",
+  "You can have both: the beta is installed next to this Soranix and replaces nothing. It has its own settings, so you sign in again there.": "Anda boleh guna kedua-duanya: versi beta dipasang di sebelah Soranix ini dan tidak menggantikan apa-apa. Ia ada tetapan sendiri, jadi anda perlu log masuk semula di sana.",
+  "THIS IS THE ELECTRON VERSION": "INI VERSI ELECTRON",
+  "There are two Soranix: this one (Electron), the stable one, and Soranix (Rust), a new one that is still a beta. Both can be installed next to each other. Settings > Soranix (Rust) BETA tells more.": "Ada dua Soranix: yang ini (Electron), versi stabil, dan Soranix (Rust), versi baharu yang masih beta. Kedua-duanya boleh dipasang bersebelahan. Tetapan > Soranix (Rust) BETA menerangkan lagi."
 }

@@ -2238,5 +2238,20 @@
   "ADDED TO LIKED SONGS": "TILLAGD I GILLADE LÅTAR",
   "REMOVED FROM LIKED SONGS": "BORTTAGEN FRÅN GILLADE LÅTAR",
   "Yandex Music songs": "Yandex Music-låtar",
-  "lyrics: Yandex Music": "text: Yandex Music"
+  "lyrics: Yandex Music": "text: Yandex Music",
+  "TWO VERSIONS OF SORANIX": "TVÅ VERSIONER AV SORANIX",
+  "Get the Rust BETA": "Hämta Rust-betan",
+  "Stay with Electron": "Stanna kvar på Electron",
+  "Soranix (Rust) BETA: what is it?": "Soranix (Rust) BETA: vad är det?",
+  "There is a new Soranix, written in Rust. It's a BETA. You choose: try it, or stay with the one you have.": "Det finns ett nytt Soranix, skrivet i Rust. Det är en BETA. Du väljer: prova det, eller stanna kvar på det du har.",
+  "SORANIX (ELECTRON): THE ONE YOU HAVE NOW": "SORANIX (ELECTRON): DET DU HAR NU",
+  "• Stable, and it keeps getting updates": "• Stabilt, och det får fortfarande uppdateringar",
+  "• All services, on Windows, Mac and Linux": "• Alla tjänster, på Windows, Mac och Linux",
+  "SORANIX (RUST): THE NEW ONE, A BETA": "SORANIX (RUST): DET NYA, EN BETA",
+  "• A new app, with a much smaller download on Windows": "• En ny app, med en mycket mindre nedladdning på Windows",
+  "• It also wears modern Winamp skins (.wal) and Windows Media Player skins (.wmz)": "• Den klarar även moderna Winamp-skal (.wal) och skal för Windows Media Player (.wmz)",
+  "• Expect bugs. For Windows and Linux only, and without Yandex Music": "• Räkna med buggar. Bara för Windows och Linux, och utan Yandex Music",
+  "You can have both: the beta is installed next to this Soranix and replaces nothing. It has its own settings, so you sign in again there.": "Du kan ha båda: betan installeras bredvid det här Soranix och ersätter ingenting. Den har egna inställningar, så du loggar in på nytt där.",
+  "THIS IS THE ELECTRON VERSION": "DET HÄR ÄR ELECTRON-VERSIONEN",
+  "There are two Soranix: this one (Electron), the stable one, and Soranix (Rust), a new one that is still a beta. Both can be installed next to each other. Settings > Soranix (Rust) BETA tells more.": "Det finns två Soranix: det här (Electron), det stabila, och Soranix (Rust), ett nytt som fortfarande är en beta. Båda kan vara installerade samtidigt. Inställningar > Soranix (Rust) BETA berättar mer."
 }

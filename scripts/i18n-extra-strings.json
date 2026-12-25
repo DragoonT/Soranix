@@ -1105,5 +1105,16 @@
   "Unfamiliar",
   "Russian",
   "Foreign",
-  "Instrumental"
+  "Instrumental",
+  "There is a new Soranix, written in Rust. It's a BETA. You choose: try it, or stay with the one you have.",
+  "SORANIX (ELECTRON): THE ONE YOU HAVE NOW",
+  "• Stable, and it keeps getting updates",
+  "• All services, on Windows, Mac and Linux",
+  "SORANIX (RUST): THE NEW ONE, A BETA",
+  "• A new app, with a much smaller download on Windows",
+  "• It also wears modern Winamp skins (.wal) and Windows Media Player skins (.wmz)",
+  "• Expect bugs. For Windows and Linux only, and without Yandex Music",
+  "You can have both: the beta is installed next to this Soranix and replaces nothing. It has its own settings, so you sign in again there.",
+  "THIS IS THE ELECTRON VERSION",
+  "There are two Soranix: this one (Electron), the stable one, and Soranix (Rust), a new one that is still a beta. Both can be installed next to each other. Settings > Soranix (Rust) BETA tells more."
 ]

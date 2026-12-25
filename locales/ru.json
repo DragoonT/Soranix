@@ -2238,5 +2238,20 @@
   "ADDED TO LIKED SONGS": "ДОБАВЛЕНО В «МНЕ НРАВИТСЯ»",
   "REMOVED FROM LIKED SONGS": "УБРАНО ИЗ «МНЕ НРАВИТСЯ»",
   "Yandex Music songs": "Треки Яндекс Музыки",
-  "lyrics: Yandex Music": "текст: Яндекс Музыка"
+  "lyrics: Yandex Music": "текст: Яндекс Музыка",
+  "TWO VERSIONS OF SORANIX": "ДВЕ ВЕРСИИ SORANIX",
+  "Get the Rust BETA": "Скачать BETA на Rust",
+  "Stay with Electron": "Остаться на Electron",
+  "Soranix (Rust) BETA: what is it?": "Soranix (Rust) BETA: что это?",
+  "There is a new Soranix, written in Rust. It's a BETA. You choose: try it, or stay with the one you have.": "Появился новый Soranix, написанный на Rust. Это БЕТА. Выбор за вами: попробовать его или остаться на своём.",
+  "SORANIX (ELECTRON): THE ONE YOU HAVE NOW": "SORANIX (ELECTRON): ТОТ, ЧТО У ВАС СЕЙЧАС",
+  "• Stable, and it keeps getting updates": "• Стабильный, и обновления продолжают выходить",
+  "• All services, on Windows, Mac and Linux": "• Все сервисы, на Windows, Mac и Linux",
+  "SORANIX (RUST): THE NEW ONE, A BETA": "SORANIX (RUST): НОВЫЙ, БЕТА-ВЕРСИЯ",
+  "• A new app, with a much smaller download on Windows": "• Новое приложение, загрузка для Windows намного меньше",
+  "• It also wears modern Winamp skins (.wal) and Windows Media Player skins (.wmz)": "• Поддерживает и современные скины Winamp (.wal), и скины Windows Media Player (.wmz)",
+  "• Expect bugs. For Windows and Linux only, and without Yandex Music": "• Возможны ошибки. Только для Windows и Linux, без Яндекс Музыки",
+  "You can have both: the beta is installed next to this Soranix and replaces nothing. It has its own settings, so you sign in again there.": "Можно иметь оба: бета ставится рядом с этим Soranix и ничего не заменяет. У неё свои настройки, поэтому войти там нужно заново.",
+  "THIS IS THE ELECTRON VERSION": "ЭТО ВЕРСИЯ ELECTRON",
+  "There are two Soranix: this one (Electron), the stable one, and Soranix (Rust), a new one that is still a beta. Both can be installed next to each other. Settings > Soranix (Rust) BETA tells more.": "Есть два Soranix: этот (Electron), стабильный, и Soranix (Rust), новый, пока бета. Их можно установить рядом. Подробнее: Настройки > Soranix (Rust) BETA."
 }

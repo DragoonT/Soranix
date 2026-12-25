@@ -19,6 +19,21 @@ Eleven music services, one skinned player. Real `.wsz` skins, synced lyrics, 42 
 
 </div>
 
+## Two versions: Soranix (Electron) and Soranix (Rust)
+
+| | **Soranix (Electron)** | **Soranix (Rust)** |
+|---|---|---|
+| State | **Stable.** Take this one if you're not sure | **BETA.** New, expect bugs |
+| Download | [Latest release](../../releases/latest) | [Beta release](../../releases/tag/rust-v1.0.350), marked *Pre-release* |
+| Files are called | `Soranix-<version>...` | `Soranix-Rust-<version>...` |
+| Systems | Windows, Mac, Linux | Windows, Linux |
+| Windows installer | about 125 MB | about 49 MB |
+| Services | All eleven | All but Yandex Music (SoundCloud sign-in: Windows only) |
+| Skins | `.wsz` | `.wsz`, `.wal` and `.wmz` |
+| Code | [`main`](../../tree/main) | [`rust-builds`](../../tree/rust-builds) |
+
+They are two separate apps. You can install both next to each other: each has its own settings, logins and updates, and neither replaces the other. **Everything below is about Soranix (Electron).**
+
 ## Download
 
 | | System | File on the [Releases page](../../releases/latest) |
