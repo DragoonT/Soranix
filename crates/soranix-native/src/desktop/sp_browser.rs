@@ -55,10 +55,16 @@ pub(super) fn find_chromium_browser() -> Option<PathBuf> {
         for name in [
             "chromium",
             "chromium-browser",
+            "chromium-freeworld",
+            "ungoogled-chromium",
             "google-chrome",
             "google-chrome-stable",
-            "microsoft-edge",
+            "brave",
             "brave-browser",
+            "vivaldi",
+            "vivaldi-stable",
+            "microsoft-edge",
+            "microsoft-edge-stable",
         ] {
             for dir in std::env::split_paths(&path_var) {
                 let candidate = dir.join(name);
@@ -104,7 +110,14 @@ pub(super) fn find_firefox_browser() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         let path_var = std::env::var_os("PATH")?;
-        for name in ["firefox", "firefox-esr", "librewolf", "waterfox"] {
+        for name in [
+            "firefox",
+            "firefox-esr",
+            "librewolf",
+            "waterfox",
+            "floorp",
+            "zen-browser",
+        ] {
             for dir in std::env::split_paths(&path_var) {
                 let candidate = dir.join(name);
                 if candidate.is_file() {
@@ -858,6 +871,7 @@ async fn capture_spotify_login_firefox(
     );
 
     let mut cmd = tokio::process::Command::new(&browser);
+    super::package::clean_tokio_env(&mut cmd);
     cmd.arg("--new-instance")
         .arg("--no-remote")
         .arg("--profile")
@@ -917,6 +931,7 @@ pub(super) async fn capture_spotify_login(
     let profile = tempfile::tempdir().map_err(|_| "Unable to create browser profile directory")?;
 
     let mut cmd = tokio::process::Command::new(&browser);
+    super::package::clean_tokio_env(&mut cmd);
     cmd.arg(format!("--app={SPOTIFY_LOGIN_URL}"))
         .arg(format!("--user-data-dir={}", profile.path().display()))
         .arg(format!("--remote-debugging-port={port}"))
@@ -1075,6 +1090,7 @@ pub(super) async fn headless_spotify_token(
     let profile = tempfile::tempdir().map_err(|_| "Unable to create browser profile directory")?;
 
     let mut cmd = tokio::process::Command::new(&browser);
+    super::package::clean_tokio_env(&mut cmd);
     cmd.arg("--headless=new")
         .arg(format!("--user-data-dir={}", profile.path().display()))
         .arg(format!("--remote-debugging-port={port}"))

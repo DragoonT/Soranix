@@ -100,7 +100,9 @@ export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 ARCH=x86_64
     --deploy-deps-only "$APP/usr/lib/gio/modules" \
     --deploy-deps-only "$APP/usr/lib/gdk-pixbuf-2.0/loaders" \
     --deploy-deps-only "$APP/usr/libexec/gstreamer-1.0" \
-    --exclude-library 'libwayland-client.so*' "${extra[@]}"
+    --exclude-library 'libwayland-client.so*' \
+    --exclude-library 'libwayland-cursor.so*' \
+    --exclude-library 'libwayland-egl.so*' "${extra[@]}"
 # Every one of them finds the libraries of the package first.
 rpath() { # folder below usr, way to usr/lib
     find "$APP/usr/$1" -maxdepth 1 -type f \( -name '*.so*' -o -perm -u+x \) \

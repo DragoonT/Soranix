@@ -1443,7 +1443,7 @@ mod tests {
             account_id: outcome.account_id.clone(),
         };
         vault::save(&session_path, &saved);
-        if vault::PERSISTENT {
+        if vault::is_persistent() {
             let raw = std::fs::read_to_string(&session_path).unwrap();
             assert!(!raw.contains(refresh), "refresh token leaked on disk");
         }

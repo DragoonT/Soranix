@@ -51,6 +51,12 @@ pub(super) struct Desktop {
     #[cfg(windows)]
     duck: win::Duck,
     #[cfg(target_os = "linux")]
+    pub linux_inbox: RefCell<Option<linux::Inbox>>,
+    #[cfg(target_os = "linux")]
+    _socket_guard: RefCell<Option<linux::SocketGuard>>,
+    #[cfg(target_os = "linux")]
+    mpris: RefCell<Option<linux::Mpris>>,
+    #[cfg(target_os = "linux")]
     tray: RefCell<Option<AppIndicator>>,
     legacy_icon: RefCell<Option<glib::Object>>,
     #[cfg(target_os = "linux")]
@@ -88,6 +94,12 @@ impl Desktop {
             #[cfg(windows)]
             duck: Default::default(),
             #[cfg(target_os = "linux")]
+            linux_inbox: Default::default(),
+            #[cfg(target_os = "linux")]
+            _socket_guard: Default::default(),
+            #[cfg(target_os = "linux")]
+            mpris: Default::default(),
+            #[cfg(target_os = "linux")]
             tray: Default::default(),
             legacy_icon: Default::default(),
             #[cfg(target_os = "linux")]
@@ -107,6 +119,16 @@ impl App {
         self.desktop.ask.set_sender(Arc::new(move |id, cmd, value| {
             let _ = sender.try_send((Some(id), cmd, value));
         }));
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(inbox) = self.desktop.linux_inbox.take() {
+                let guard = inbox.listen(tx.clone());
+                self.desktop._socket_guard.replace(Some(guard));
+            }
+            self.desktop
+                .mpris
+                .replace(linux::Mpris::start(tx.clone()));
+        }
         #[cfg(windows)]
         {
             let tips = ["Previous", "Play", "Pause", "Stop", "Next"]
@@ -246,6 +268,25 @@ impl App {
     /// What the system shows of the song: its name, its progress, the media keys' display.
     /// Runs four times a second while something plays, so it only passes on what changed.
     pub(super) fn tell_system(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(mpris) = self.desktop.mpris.borrow().as_ref() {
+                let p = self.p.borrow();
+                let (at, len) = p.time();
+                let cover = self.now.raw.borrow();
+                mpris.update(
+                    p.shown(),
+                    cover.as_deref(),
+                    p.state(),
+                    at,
+                    len,
+                    p.vol,
+                    p.queue.shuffle,
+                    p.queue.repeat,
+                    p.queue.one,
+                );
+            }
+        }
         #[cfg(windows)]
         {
             let shell = self.desktop.shell.borrow();
@@ -361,6 +402,8 @@ impl App {
                 }
                 self.open_args(&args);
             }
+            "raise" => self.restore_group(),
+            "quit" => self.exit(),
             "duck" => {
                 let mut p = self.p.borrow_mut();
                 p.attenuation = value.and_then(|v| v.as_f64()).unwrap_or(1.).clamp(0., 1.);
@@ -496,12 +539,21 @@ impl App {
                     None => format!("{what}: (taken by another program)"),
                 })
                 .collect();
+            #[cfg(target_os = "linux")]
+            let extra_note = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                "\n\nNote: On Wayland, X11 global hotkeys only fire while an X11/XWayland window is focused. Media keys work everywhere via MPRIS."
+            } else {
+                ""
+            };
+            #[cfg(not(target_os = "linux"))]
+            let extra_note = "";
             self.info(
                 "Global hotkeys",
                 &format!(
                     "Global hotkeys are on. They work even while a game or another app is in \
-                     front:\n\n{}",
-                    lines.join("\n")
+                     front:\n\n{}{}",
+                    lines.join("\n"),
+                    extra_note
                 ),
             );
         }
@@ -578,14 +630,16 @@ impl App {
                     .is_ok()
                 {
                     let mut i = AppIndicator::new("soranix-native", "audio-x-generic");
-                    let icon = root().join("soranix.png");
+                    let dir = root();
+                    let icon = dir.join("soranix.png");
                     if soranix_core::storage::write_private_file(
                         &icon,
                         include_bytes!("../../assets/icons/icon-64.png"),
                     )
                     .is_ok()
                     {
-                        i.set_icon_full(&icon.to_string_lossy(), "Soranix");
+                        i.set_icon_theme_path(&dir.to_string_lossy());
+                        i.set_icon_full("soranix", "Soranix");
                     }
                     i.set_title("Soranix");
                     i.set_menu(&mut self.tray_menu());
@@ -707,7 +761,15 @@ impl App {
                 {
                     let b = a.clone();
                     a.services.task(tokio::task::spawn_blocking(||{
- let output=std::process::Command::new("/usr/bin/pactl").args(["-f","json","list","sink-inputs"]).output().ok()?;
+ let mut cmd = std::process::Command::new("pactl");
+ cmd.args(["-f","json","list","sink-inputs"]);
+ package::clean_env(&mut cmd);
+ let output = cmd.output().or_else(|_| {
+     let mut fallback = std::process::Command::new("/usr/bin/pactl");
+     fallback.args(["-f","json","list","sink-inputs"]);
+     package::clean_env(&mut fallback);
+     fallback.output()
+ }).ok()?;
  let rows:Value=serde_json::from_slice(&output.stdout).ok()?;
  Some(rows.as_array()?.iter().any(|v|v["properties"]["media.role"]=="phone"&&v["corked"]==false&&v["mute"]==false))
  }),move|result|{

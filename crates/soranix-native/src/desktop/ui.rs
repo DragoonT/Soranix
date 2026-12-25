@@ -828,6 +828,7 @@ impl App {
         ];
         // Older previews stored six windows with Up Next in the equalizer slot.
         let restore = restore && cfg.positions.len() == self.windows.len();
+        self.default_origin.set(if restore { None } else { Some((x, y)) });
         for (i, w) in self.windows.iter().enumerate() {
             if i == 1 {
                 continue; // (no window: the playlist shows what comes next)
@@ -888,6 +889,41 @@ impl App {
         drop(p);
         self.apply_window_shapes();
     }
+    /// Repositions the default layout relative to window 0's actual position when the compositor
+    /// shifts it away from a panel/bar (common on Wayland compositors under XWayland).
+    fn realign_default_layout(&self, x: i32, y: i32) {
+        let screen = area_at(x, y, 550, 232);
+        let right = x + 562;
+        let max_lib_w = (screen.x() + screen.width() - right - 10).clamp(720, self.library_width);
+        let targets = [
+            (x, y),
+            (right, y + 480),
+            (x, y + 476),
+            (right, y),
+            (x, y + 238),
+            (right + 490, y + 480),
+            (right, y + 480),
+        ];
+        for (i, w) in self.windows.iter().enumerate().skip(1) {
+            if i == 1 {
+                continue;
+            }
+            if i == 3 && self.views[3].width_request() > max_lib_w {
+                self.resize_panel(3, max_lib_w, self.views[3].height_request());
+            }
+            let (width, height) = (
+                self.views[i].width_request(),
+                self.views[i].height_request(),
+            );
+            let (tx, ty) = targets[i];
+            let l = tx.clamp(screen.x(), screen.x() + (screen.width() - width).max(0));
+            let t = ty.clamp(screen.y(), screen.y() + (screen.height() - height).max(0));
+            self.hidden_pos.borrow_mut().insert(i, (l, t));
+            if w.is_visible() {
+                w.move_(l, t);
+            }
+        }
+    }
     pub fn setup(self: &Rc<Self>) {
         self.connect_window_group();
         self.playlist.scroll.set_widget_name("list-scroll");
@@ -916,11 +952,38 @@ impl App {
             w.connect_configure_event(move |w, _| {
                 if w.is_mapped() {
                     if let Some(a) = weak.upgrade() {
-                        a.hidden_pos.borrow_mut().insert(i, w.position());
+                        let pos = w.position();
+                        a.hidden_pos.borrow_mut().insert(i, pos);
+                        if i == 0 {
+                            if let Some((req_x, req_y)) = a.default_origin.get() {
+                                let (dx, dy) = (pos.0 - req_x, pos.1 - req_y);
+                                if dx != 0 || dy != 0 {
+                                    a.default_origin.set(None);
+                                    a.realign_default_layout(pos.0, pos.1);
+                                }
+                            }
+                        }
                     }
                 }
                 false
             });
+            if i == 0 {
+                // Stop watching for initial WM offset once windows settle, so manual drags aren't affected.
+                let weak = Rc::downgrade(self);
+                w.connect_map(move |_| {
+                    let weak = weak.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                        if let Some(a) = weak.upgrade() {
+                            if let Some((req_x, req_y)) = a.default_origin.take() {
+                                let pos = a.windows[0].position();
+                                if pos != (req_x, req_y) {
+                                    a.realign_default_layout(pos.0, pos.1);
+                                }
+                            }
+                        }
+                    });
+                });
+            }
             let weak = Rc::downgrade(self);
             w.connect_show(move |w| {
                 if let Some(a) = weak.upgrade() {

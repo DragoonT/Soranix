@@ -257,7 +257,9 @@ pub async fn sign_in(cancel: Arc<AtomicBool>) -> Result<Login> {
 }
 async fn in_window(browser: PathBuf, folder: &std::path::Path, cancel: &AtomicBool) -> Result<Login> {
     let port = free_local_port()?;
-    let mut window = tokio::process::Command::new(browser)
+    let mut cmd = tokio::process::Command::new(browser);
+    package::clean_tokio_env(&mut cmd);
+    let mut window = cmd
         .arg(format!("--app={SIGN_IN}"))
         .arg(format!("--user-data-dir={}", folder.display()))
         .arg(format!("--remote-debugging-port={port}"))

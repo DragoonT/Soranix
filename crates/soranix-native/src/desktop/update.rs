@@ -219,20 +219,7 @@ fn quietly(program: impl AsRef<std::ffi::OsStr>, args: &[&std::ffi::OsStr], home
 }
 /// The new version finds its own files, not those of this one.
 fn without_our_paths(c: &mut std::process::Command) {
-    for name in [
-        "PANGOCAIRO_BACKEND",
-        "GST_PLUGIN_PATH_1_0",
-        "GST_PLUGIN_SYSTEM_PATH_1_0",
-        "GST_PLUGIN_SCANNER_1_0",
-        "GST_REGISTRY_1_0",
-        "GIO_EXTRA_MODULES",
-        "GIO_MODULE_DIR",
-        "GSETTINGS_SCHEMA_DIR",
-        "GDK_PIXBUF_MODULE_FILE",
-        "SSL_CERT_FILE",
-    ] {
-        c.env_remove(name);
-    }
+    package::clean_env(c);
 }
 /// Unpacks the Windows package. Nothing gets out of `to`, whatever the names in it say.
 fn unpack(zip: &Path, to: &Path) -> Result<(), Failure> {

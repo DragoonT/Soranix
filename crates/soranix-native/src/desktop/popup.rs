@@ -371,7 +371,8 @@ impl App {
     #[cfg(target_os = "linux")]
     pub(super) fn set_autostart(&self) {
         let path = autostart();
-        let result = if path.exists() {
+        let enable = !path.exists();
+        let result = if !enable {
             std::fs::remove_file(path)
         } else {
             let Ok(exe) = std::env::var_os("APPIMAGE")
@@ -386,15 +387,26 @@ impl App {
                 self.status("Unsupported application path");
                 return;
             }
+            let tray_flag = if self.cfg.borrow().tray { " --tray" } else { "" };
             soranix_core::storage::write_private_file(
                 &path,
-                format!("[Desktop Entry]\nName=Soranix Native\nType=Application\nExec=\"{exe}\"\n")
-                    .as_bytes(),
+                format!(
+                    "[Desktop Entry]\n\
+                     Name=Soranix\n\
+                     Type=Application\n\
+                     Exec=\"{exe}\"{tray_flag}\n\
+                     Icon=soranix\n\
+                     StartupWMClass=soranix-native\n\
+                     Terminal=false\n"
+                )
+                .as_bytes(),
             )
             .map_err(std::io::Error::other)
         };
-        if result.is_err() {
-            self.status("Could not change startup settings");
+        match result {
+            Ok(()) if enable => self.flash("SORANIX OPENS WHEN YOUR COMPUTER STARTS", 2500),
+            Ok(()) => self.flash("SORANIX NO LONGER OPENS AT STARTUP", 2500),
+            Err(_) => self.status("Could not change startup settings"),
         }
     }
 }

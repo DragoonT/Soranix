@@ -30,10 +30,16 @@ fn settled(dir: PathBuf, cache: &Path) -> PathBuf {
     }
     link
 }
+/// The `XDG_DATA_DIRS` the system had before `prepare()` added our AppImage's `share/` folder.
+#[cfg(unix)]
+static ORIGINAL_XDG_DATA_DIRS: std::sync::OnceLock<Option<std::ffi::OsString>> =
+    std::sync::OnceLock::new();
+
 /// Tells the libraries where their files are. Before anything else: no other thread runs yet.
 #[cfg(unix)]
 pub fn prepare() {
     let Some(dir) = files() else { return };
+    let _ = ORIGINAL_XDG_DATA_DIRS.set(std::env::var_os("XDG_DATA_DIRS"));
     let cache = glib::user_cache_dir().join("soranix-native");
     let _ = std::fs::create_dir_all(&cache);
     #[cfg(target_os = "linux")]
@@ -63,6 +69,60 @@ pub fn prepare() {
         // (with the Mac's own text, Pango doesn't see the fonts that Soranix adds)
         if std::env::var_os("PANGOCAIRO_BACKEND").is_none() {
             std::env::set_var("PANGOCAIRO_BACKEND", "fc")
+        }
+    }
+}
+
+/// Env vars set for the bundled runtime that must not leak into external programs (browsers,
+/// file managers, `xdg-open`, `pactl`, or a restarted/updated Soranix).
+const BUNDLED_ENV: [&str; 12] = [
+    "PANGOCAIRO_BACKEND",
+    "FONTCONFIG_PATH",
+    "GST_PLUGIN_PATH_1_0",
+    "GST_PLUGIN_SYSTEM_PATH_1_0",
+    "GST_PLUGIN_SCANNER_1_0",
+    "GST_REGISTRY_1_0",
+    "GIO_EXTRA_MODULES",
+    "GIO_MODULE_DIR",
+    "GSETTINGS_SCHEMA_DIR",
+    "GDK_PIXBUF_MODULE_FILE",
+    "SSL_CERT_FILE",
+    "LD_LIBRARY_PATH",
+];
+
+/// Removes bundled runtime env vars from a child `std::process::Command` so external programs
+/// use the host system's own libraries and schemas.
+pub fn clean_env(cmd: &mut std::process::Command) {
+    for name in BUNDLED_ENV {
+        cmd.env_remove(name);
+    }
+    #[cfg(unix)]
+    if let Some(orig) = ORIGINAL_XDG_DATA_DIRS.get() {
+        match orig {
+            Some(val) => {
+                cmd.env("XDG_DATA_DIRS", val);
+            }
+            None => {
+                cmd.env_remove("XDG_DATA_DIRS");
+            }
+        }
+    }
+}
+
+/// Same as `clean_env`, for `tokio::process::Command`.
+pub fn clean_tokio_env(cmd: &mut tokio::process::Command) {
+    for name in BUNDLED_ENV {
+        cmd.env_remove(name);
+    }
+    #[cfg(unix)]
+    if let Some(orig) = ORIGINAL_XDG_DATA_DIRS.get() {
+        match orig {
+            Some(val) => {
+                cmd.env("XDG_DATA_DIRS", val);
+            }
+            None => {
+                cmd.env_remove("XDG_DATA_DIRS");
+            }
         }
     }
 }

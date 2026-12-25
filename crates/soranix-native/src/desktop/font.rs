@@ -161,7 +161,32 @@ fn fonts_changed() {
     }
 }
 #[cfg(not(windows))]
-fn fonts_changed() {}
+fn fonts_changed() {
+    use gtk::glib::translate::ToGlibPtr;
+    use gtk::prelude::*;
+    extern "C" {
+        fn dlsym(library: *mut std::ffi::c_void, name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    }
+    let words = super::skin::wal::draw::scratch()
+        .map(|c| super::skin::Words::of(&c, "", &Default::default()));
+    let Some(map) = words.and_then(|w| w.layout.context().font_map()) else {
+        return;
+    };
+    if !map.type_().name().contains("Fc") {
+        return;
+    }
+    let all = if cfg!(target_os = "macos") { -2isize } else { 0 } as *mut std::ffi::c_void;
+    // SAFETY: `pango_fc_font_map_config_changed` is in libpangoft2 (already loaded by GTK)
+    // and takes a `PangoFcFontMap*`, verified above via type name check.
+    unsafe {
+        let f = dlsym(all, c"pango_fc_font_map_config_changed".as_ptr());
+        if !f.is_null() {
+            let f = std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(*mut std::ffi::c_void)>(f);
+            let map: *mut gtk::pango::ffi::PangoFontMap = map.to_glib_none().0;
+            f(map.cast());
+        }
+    }
+}
 fn add(dir: &std::path::Path, name: &str, bytes: &[u8]) {
     let file = dir.join(name);
     if std::fs::read(&file).ok().as_deref() != Some(bytes) {
