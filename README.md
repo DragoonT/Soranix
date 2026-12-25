@@ -502,32 +502,26 @@ Thanks to everyone who helped build Soranix.
 
 **SORANIX**
 
-<table>
-<tr>
-<td align="center" width="16%"><a href="https://github.com/mixooo"><img src="https://avatars.githubusercontent.com/u/101706561?s=128&v=4" width="64" height="64" alt="mixooo"><br><sub><b>mixooo</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/Alanquintana0"><img src="https://avatars.githubusercontent.com/u/65621524?s=128&v=4" width="64" height="64" alt="Alanquintana0"><br><sub><b>Alanquintana0</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/HurryChocolate"><img src="https://avatars.githubusercontent.com/u/65304074?s=128&v=4" width="64" height="64" alt="HurryChocolate"><br><sub><b>HurryChocolate</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/UsefAyman"><img src="https://avatars.githubusercontent.com/u/148894319?s=128&v=4" width="64" height="64" alt="vzpr"><br><sub><b>vzpr</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/jasonkemm"><img src="https://avatars.githubusercontent.com/u/478188?s=128&v=4" width="64" height="64" alt="jasonkemm"><br><sub><b>jasonkemm</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/brandonpierce"><img src="https://avatars.githubusercontent.com/u/10343786?s=128&v=4" width="64" height="64" alt="brandonpierce"><br><sub><b>brandonpierce</b></sub></a></td>
-</tr>
-<tr>
-<td align="center" width="16%"><a href="https://github.com/zubir2k"><img src="https://avatars.githubusercontent.com/u/1905339?s=128&v=4" width="64" height="64" alt="zubir2k"><br><sub><b>zubir2k</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/seegerd89"><img src="https://avatars.githubusercontent.com/u/274584556?s=128&v=4" width="64" height="64" alt="seegerd89"><br><sub><b>seegerd89</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/guiserrao85"><img src="https://avatars.githubusercontent.com/u/351528161?s=128&v=4" width="64" height="64" alt="guiserrao85"><br><sub><b>guiserrao85</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/ChrisNourse"><img src="https://avatars.githubusercontent.com/u/16234527?s=128&v=4" width="64" height="64" alt="ChrisNourse"><br><sub><b>ChrisNourse</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/GhettoBarbieHoodRat"><img src="https://avatars.githubusercontent.com/u/248314180?s=128&v=4" width="64" height="64" alt="GhettoBarbieHoodRat"><br><sub><b>GhettoBarbieHoodRat</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/yeager"><img src="https://avatars.githubusercontent.com/u/1206564?s=128&v=4" width="64" height="64" alt="yeager"><br><sub><b>yeager</b></sub></a></td>
-</tr>
-<tr>
-<td align="center" width="16%"><a href="https://github.com/csekri"><img src="https://avatars.githubusercontent.com/u/33655751?s=128&v=4" width="64" height="64" alt="csekri"><br><sub><b>csekri</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/Breakerz"><img src="https://avatars.githubusercontent.com/u/11214149?s=128&v=4" width="64" height="64" alt="Breakerz"><br><sub><b>Breakerz</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/Yodalus"><img src="https://avatars.githubusercontent.com/u/163697398?s=128&v=4" width="64" height="64" alt="Yodalus"><br><sub><b>Yodalus</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/SDNick484"><img src="https://avatars.githubusercontent.com/u/1127798?s=128&v=4" width="64" height="64" alt="SDNick484"><br><sub><b>SDNick484</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/ktxed"><img src="https://avatars.githubusercontent.com/u/6363327?s=128&v=4" width="64" height="64" alt="ktxed"><br><sub><b>ktxed</b></sub></a></td>
-<td align="center" width="16%"><a href="https://github.com/nowimhere3"><img src="https://avatars.githubusercontent.com/u/227704344?s=128&v=4" width="64" height="64" alt="nowimhere3"><br><sub><b>nowimhere3</b></sub></a></td>
-</tr>
-</table>
+<p>
+<a href="https://github.com/mixooo" title="mixooo"><img src="https://avatars.githubusercontent.com/u/101706561?s=144&v=4" width="72" height="72" alt="mixooo"></a>
+<a href="https://github.com/Alanquintana0" title="Alanquintana0"><img src="https://avatars.githubusercontent.com/u/65621524?s=144&v=4" width="72" height="72" alt="Alanquintana0"></a>
+<a href="https://github.com/HurryChocolate" title="HurryChocolate"><img src="https://avatars.githubusercontent.com/u/65304074?s=144&v=4" width="72" height="72" alt="HurryChocolate"></a>
+<a href="https://github.com/UsefAyman" title="vzpr"><img src="https://avatars.githubusercontent.com/u/148894319?s=144&v=4" width="72" height="72" alt="vzpr"></a>
+<a href="https://github.com/jasonkemm" title="jasonkemm"><img src="https://avatars.githubusercontent.com/u/478188?s=144&v=4" width="72" height="72" alt="jasonkemm"></a>
+<a href="https://github.com/brandonpierce" title="brandonpierce"><img src="https://avatars.githubusercontent.com/u/10343786?s=144&v=4" width="72" height="72" alt="brandonpierce"></a>
+<a href="https://github.com/zubir2k" title="zubir2k"><img src="https://avatars.githubusercontent.com/u/1905339?s=144&v=4" width="72" height="72" alt="zubir2k"></a>
+<a href="https://github.com/seegerd89" title="seegerd89"><img src="https://avatars.githubusercontent.com/u/274584556?s=144&v=4" width="72" height="72" alt="seegerd89"></a>
+<a href="https://github.com/guiserrao85" title="guiserrao85"><img src="https://avatars.githubusercontent.com/u/351528161?s=144&v=4" width="72" height="72" alt="guiserrao85"></a>
+<a href="https://github.com/ChrisNourse" title="ChrisNourse"><img src="https://avatars.githubusercontent.com/u/16234527?s=144&v=4" width="72" height="72" alt="ChrisNourse"></a>
+<a href="https://github.com/GhettoBarbieHoodRat" title="GhettoBarbieHoodRat"><img src="https://avatars.githubusercontent.com/u/248314180?s=144&v=4" width="72" height="72" alt="GhettoBarbieHoodRat"></a>
+<a href="https://github.com/yeager" title="yeager"><img src="https://avatars.githubusercontent.com/u/1206564?s=144&v=4" width="72" height="72" alt="yeager"></a>
+<a href="https://github.com/csekri" title="csekri"><img src="https://avatars.githubusercontent.com/u/33655751?s=144&v=4" width="72" height="72" alt="csekri"></a>
+<a href="https://github.com/Breakerz" title="Breakerz"><img src="https://avatars.githubusercontent.com/u/11214149?s=144&v=4" width="72" height="72" alt="Breakerz"></a>
+<a href="https://github.com/Yodalus" title="Yodalus"><img src="https://avatars.githubusercontent.com/u/163697398?s=144&v=4" width="72" height="72" alt="Yodalus"></a>
+<a href="https://github.com/SDNick484" title="SDNick484"><img src="https://avatars.githubusercontent.com/u/1127798?s=144&v=4" width="72" height="72" alt="SDNick484"></a>
+<a href="https://github.com/ktxed" title="ktxed"><img src="https://avatars.githubusercontent.com/u/6363327?s=144&v=4" width="72" height="72" alt="ktxed"></a>
+<a href="https://github.com/nowimhere3" title="nowimhere3"><img src="https://avatars.githubusercontent.com/u/227704344?s=144&v=4" width="72" height="72" alt="nowimhere3"></a>
+</p>
 
 - **[mixooo](https://github.com/mixooo)**: made Soranix, and brought its features to Rust
 - **[Alanquintana0](https://github.com/Alanquintana0)** and **[HurryChocolate](https://github.com/HurryChocolate)**: started the app in Rust from scratch, together
