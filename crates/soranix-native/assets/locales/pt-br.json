@@ -1,6 +1,11 @@
 {
   "No matching settings.": "Nenhuma configuração encontrada.",
   "Open the log folder": "Abrir a pasta de logs",
+  "Yandex Music is here: My Wave, liked songs, artists, albums, playlists, search and lyrics.": "O Yandex Music chegou: Minha Onda, músicas curtidas, artistas, álbuns, playlists, busca e letras.",
+  "YouTube Music: thumbs up and down, songs into your own playlists, live links, and music that goes on after your list.": "YouTube Music: joinha para cima e para baixo, músicas nas suas próprias playlists, links ao vivo e música que continua depois da sua lista.",
+  "Library: pin playlists, sort by date added and by year, remove one song from My music, follow Spotify artists.": "Biblioteca: fixe playlists, ordene por data de adição e por ano, remova uma música de Minha música e siga artistas do Spotify.",
+  "MilkDrop: try presets before you keep them, .json presets, comments on the picture, and full screen over two displays.": "MilkDrop: experimente presets antes de guardá-los, presets .json, comentários sobre a imagem e tela cheia em dois monitores.",
+  "A taskbar that hides itself stays hidden while you use Soranix. A song that is cut off goes on where it stopped, and a damaged settings file no longer costs you everything.": "Uma barra de tarefas que se oculta sozinha continua oculta enquanto você usa o Soranix. Uma música interrompida continua de onde parou, e um arquivo de configurações danificado não faz mais você perder tudo.",
   "The first Rust beta download for Windows and Linux. It runs alongside Soranix (Electron), with its own settings and sign-in.": "Primeiro download da versão beta em Rust para Windows e Linux. Ela pode ser instalada junto com o Soranix (Electron), com configurações e contas próprias.",
   "The library includes Favorites and Recent across services, playlists that can mix services, and pages about artists.": "A biblioteca inclui Favoritos e Recentes de vários serviços, playlists mistas e páginas sobre artistas.",
   "MilkDrop can open your own .milk presets. The player announces updates and installs them when you say yes.": "O MilkDrop abre seus presets .milk. O player avisa quando há atualizações e as instala com sua autorização.",

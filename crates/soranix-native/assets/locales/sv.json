@@ -1,6 +1,11 @@
 {
   "No matching settings.": "Inga inställningar matchar.",
   "Open the log folder": "Öppna loggmappen",
+  "Yandex Music is here: My Wave, liked songs, artists, albums, playlists, search and lyrics.": "Yandex Music är här: Min Våg, gillade låtar, artister, album, spellistor, sökning och låttexter.",
+  "YouTube Music: thumbs up and down, songs into your own playlists, live links, and music that goes on after your list.": "YouTube Music: tummen upp och ner, låtar till dina egna spellistor, länkar till livesändningar och musik som fortsätter efter din lista.",
+  "Library: pin playlists, sort by date added and by year, remove one song from My music, follow Spotify artists.": "Bibliotek: fäst spellistor, sortera efter tilläggsdatum och år, ta bort en låt från Min musik och följ Spotify-artister.",
+  "MilkDrop: try presets before you keep them, .json presets, comments on the picture, and full screen over two displays.": "MilkDrop: prova förinställningar innan du behåller dem, .json-förinställningar, kommentarer på bilden och helskärm över två skärmar.",
+  "A taskbar that hides itself stays hidden while you use Soranix. A song that is cut off goes on where it stopped, and a damaged settings file no longer costs you everything.": "Ett aktivitetsfält som döljer sig självt förblir dolt medan du använder Soranix. En låt som avbryts fortsätter där den slutade, och en skadad inställningsfil gör inte längre att du förlorar allt.",
   "The first Rust beta download for Windows and Linux. It runs alongside Soranix (Electron), with its own settings and sign-in.": "Den första Rust-betan för Windows och Linux. Den kan köras sida vid sida med Soranix (Electron) och har egna inställningar och inloggningar.",
   "The library includes Favorites and Recent across services, playlists that can mix services, and pages about artists.": "Biblioteket har Favoriter och Senaste från flera tjänster, blandade spellistor och artistsidor.",
   "MilkDrop can open your own .milk presets. The player announces updates and installs them when you say yes.": "MilkDrop kan öppna dina egna .milk-förinställningar. Spelaren meddelar om uppdateringar och installerar dem när du godkänner.",

@@ -1621,6 +1621,29 @@ fn copy_id() -> String {
     let id = sha2::Sha256::digest(root().to_string_lossy().to_lowercase().as_bytes());
     id[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
+/// Calls `then` on the GTK thread when the system asks Soranix to end: SIGHUP (1) or SIGTERM (15).
+/// (GLib's own function; the glib crate we use has no name for it.)
+#[cfg(unix)]
+fn when_told_to_end(then: impl Fn() + 'static) {
+    use std::ffi::{c_int, c_uint, c_void};
+    unsafe extern "C" {
+        fn g_unix_signal_add(
+            signal: c_int,
+            call: unsafe extern "C" fn(*mut c_void) -> c_int,
+            data: *mut c_void,
+        ) -> c_uint;
+    }
+    unsafe extern "C" fn call(data: *mut c_void) -> c_int {
+        // SAFETY: `data` is the box below, which is never freed.
+        unsafe { (*data.cast::<Box<dyn Fn()>>())() };
+        0 // (once: a second signal ends Soranix right away)
+    }
+    let then: *mut Box<dyn Fn()> = Box::into_raw(Box::new(Box::new(then)));
+    for signal in [1, 15] {
+        // SAFETY: GLib calls it from the main loop of the GTK thread, the one that is here now.
+        unsafe { g_unix_signal_add(signal, call, then.cast()) };
+    }
+}
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(unix)]
     package::prepare();
@@ -2055,14 +2078,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     #[cfg(unix)]
-    // GLib dispatches SIGHUP (1) and SIGTERM (15) on the GTK thread.
-    for signal in [1, 15] {
+    {
         let weak = Rc::downgrade(&app);
-        glib::unix_signal_add_local(signal, move || {
+        when_told_to_end(move || {
             if let Some(app) = weak.upgrade() {
                 app.exit();
             }
-            glib::ControlFlow::Break
         });
     }
     gtk::main();

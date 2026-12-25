@@ -1,6 +1,11 @@
 {
   "No matching settings.": "Подходящие настройки не найдены.",
   "Open the log folder": "Открыть папку журнала",
+  "Yandex Music is here: My Wave, liked songs, artists, albums, playlists, search and lyrics.": "Появилась Яндекс Музыка: Моя волна, любимые песни, исполнители, альбомы, плейлисты, поиск и тексты песен.",
+  "YouTube Music: thumbs up and down, songs into your own playlists, live links, and music that goes on after your list.": "YouTube Music: отметки «нравится» и «не нравится», добавление песен в свои плейлисты, ссылки на прямые эфиры и музыка, которая продолжается после вашего списка.",
+  "Library: pin playlists, sort by date added and by year, remove one song from My music, follow Spotify artists.": "Библиотека: закрепляйте плейлисты, сортируйте по дате добавления и году, убирайте отдельные песни из «Моей музыки», подписывайтесь на исполнителей Spotify.",
+  "MilkDrop: try presets before you keep them, .json presets, comments on the picture, and full screen over two displays.": "MilkDrop: пробуйте пресеты, прежде чем сохранить их, пресеты .json, комментарии поверх картинки и полный экран на двух мониторах.",
+  "A taskbar that hides itself stays hidden while you use Soranix. A song that is cut off goes on where it stopped, and a damaged settings file no longer costs you everything.": "Панель задач, которая скрывается сама, остаётся скрытой, пока вы пользуетесь Soranix. Прерванная песня продолжается с того же места, а повреждённый файл настроек больше не приводит к потере всего.",
   "The first Rust beta download for Windows and Linux. It runs alongside Soranix (Electron), with its own settings and sign-in.": "Первая бета-версия на Rust для Windows и Linux. Она работает рядом с Soranix (Electron) и хранит собственные настройки и данные входа.",
   "The library includes Favorites and Recent across services, playlists that can mix services, and pages about artists.": "В медиатеке есть избранное и недавнее из разных сервисов, смешанные плейлисты и страницы исполнителей.",
   "MilkDrop can open your own .milk presets. The player announces updates and installs them when you say yes.": "MilkDrop открывает ваши пресеты .milk. Проигрыватель сообщает об обновлениях и устанавливает их с вашего согласия.",
