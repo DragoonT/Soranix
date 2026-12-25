@@ -1,13 +1,22 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/mixooo/Soranix/main/docs/screenshots/banner.png" alt="Soranix" width="100%">
+
 # Soranix (Rust) BETA
 
-> **There are two Soranix.** This is the new one, written in Rust. It is a **beta**: expect bugs. The stable one is [Soranix (Electron)](https://github.com/mixooo/Soranix/tree/main).
+**[Download for Windows and Linux](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351)** · **[Guide](docs/GUIDE.md)** · **[Discord](https://discord.gg/NGJ5wzVEd5)** · **[Soranix (Electron)](https://github.com/mixooo/Soranix/tree/main)**
+
+</div>
+
+> **There are two Soranix.** This page is about the new one, written in Rust. New features come here. It is a **beta**: expect bugs. The older one is [Soranix (Electron)](https://github.com/mixooo/Soranix/tree/main), on the branch `main`.
 >
 > | | Soranix (Rust) | Soranix (Electron) |
 > |---|---|---|
-> | State | **BETA**, new | **Stable**, recommended |
-> | Release | [`rust-v1.0.351`](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351), marked *Pre-release* | [marked *Latest*](https://github.com/mixooo/Soranix/releases/latest) |
+> | State | **BETA.** Gets the new features | **Stable.** For everyone who doesn't want a beta, and for Mac |
+> | Download | [`rust-v1.0.351`](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351), marked *Pre-release* | [marked *Latest*](https://github.com/mixooo/Soranix/releases/latest) |
 > | Files are called | `Soranix-Rust-...` | `Soranix-...` |
 > | Systems | Windows, Linux | Windows, Mac, Linux |
+> | Code | [`rust-builds`](https://github.com/mixooo/Soranix/tree/rust-builds), this branch | [`main`](https://github.com/mixooo/Soranix/tree/main) |
 >
 > Both can be installed next to each other. Each has its own settings, logins and updates.
 >
@@ -21,7 +30,7 @@
 
 Built with **Rust, GTK 3, Cairo, GStreamer, and `librespot`** — no Electron, no WebKit, and no JavaScript runtime. Includes six built-in Winamp [skins](crates/soranix-native/assets/skins/CREDITS.txt), dockable multi-window layout, 10-band equalizer, 42 Cairo visualizers, synced lyrics (LRCLIB + local `.lrc`), IRC-style song comments, mixed playlists across every service, Discord Rich Presence, Last.fm scrobbling, and a local HTTP/MCP API.
 
-> Unofficial, fan-made Rust port of [Soranix](https://github.com/mixooo/Soranix). Not made, endorsed, or supported by Spotify, YouTube, SoundCloud, Plex, Pandora, Navidrome, Radio Browser, TuneIn, Discord, or Last.fm. All trademarks belong to their respective owners.
+> Unofficial and fan-made. Not made, endorsed, or supported by Spotify, YouTube, SoundCloud, Plex, Pandora, Navidrome, Radio Browser, TuneIn, Discord, or Last.fm. All trademarks belong to their respective owners.
 
 ---
 
