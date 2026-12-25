@@ -2272,5 +2272,20 @@
   "New list: takes every song out of this one": "Новый список: убирает из этого все песни",
   "Save as one of my playlists": "Сохранить в мои плейлисты",
   "Remove every song from the playlist window?": "Убрать все песни из окна плейлиста?",
-  "Balance": "Баланс"
+  "Balance": "Баланс",
+  "SWITCH TO SORANIX (RUST) BETA!": "ПЕРЕХОДИТЕ НА SORANIX (RUST) BETA!",
+  "Switch to Rust (BETA)": "Перейти на Rust (BETA)",
+  "Stay with Electron": "Остаться на Electron",
+  "Soranix (Rust) BETA: what is it?": "Soranix (Rust) BETA: что это?",
+  "The new Soranix is here, written in Rust! Switch to it and help make it better. It's still a BETA, so if you'd rather stay with the one you have, that's fine too.": "Новый Soranix уже здесь, и он написан на Rust! Переходите на него и помогите сделать его лучше. Это пока БЕТА, так что остаться на своём тоже можно.",
+  "SORANIX (ELECTRON): THE ONE YOU HAVE NOW": "SORANIX (ELECTRON): ТОТ, ЧТО У ВАС СЕЙЧАС",
+  "• Stable, and it keeps getting updates": "• Стабильный, и обновления продолжают выходить",
+  "• All services, on Windows, Mac and Linux": "• Все сервисы, на Windows, Mac и Linux",
+  "SORANIX (RUST): THE NEW ONE, A BETA": "SORANIX (RUST): НОВЫЙ, БЕТА-ВЕРСИЯ",
+  "• A new app that doesn't need a built-in web browser, with a much smaller download on Windows": "• Новое приложение без встроенного браузера, загрузка для Windows намного меньше",
+  "• Expect bugs. For Windows and Linux only, and without Yandex Music": "• Возможны ошибки. Только для Windows и Linux, без Яндекс Музыки",
+  "Switching is safe: the beta is installed next to this Soranix and removes nothing, so you can always come back. It has its own settings, so you sign in again there.": "Переход безопасен: бета ставится рядом с этим Soranix и ничего не удаляет, поэтому всегда можно вернуться. У неё свои настройки, поэтому войти там нужно заново.",
+  "THIS IS THE ELECTRON VERSION": "ЭТО ВЕРСИЯ ELECTRON",
+  "There are two Soranix: this one (Electron), the stable one, and Soranix (Rust), a new one that is still a beta. Both can be installed next to each other. Settings > Soranix (Rust) BETA tells more.": "Есть два Soranix: этот (Electron), стабильный, и Soranix (Rust), новый, пока бета. Их можно установить рядом. Подробнее: Настройки > Soranix (Rust) BETA.",
+  "Soranix (Rust) BETA is for Windows and Linux only for now. On a Mac, stay with this Soranix.": "Soranix (Rust) BETA пока только для Windows и Linux. На Mac оставайтесь на этом Soranix."
 }

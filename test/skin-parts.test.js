@@ -89,3 +89,10 @@ test('skin windows: only words painted on a flat display are covered, not a pict
   assert.equal(spot(x => (x > 110 && x < 140 ? C : N)), false, 'a drawing in one colour');
   assert.equal(spot((x, y) => (x % 5 < 2 ? [x + 60, y * 30, 90] : N)), false, 'a drawing in many');
 });
+
+test('My Wave: its title is written once, also in a skin\'s own letters', () => {
+  const y = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'yandex.js'), 'utf8');
+  assert.match(y, /#w-ymwave\.win\.dlg > \.title \.tname\.sk-ltr \{ font-size: 0 !important; \}/);
+  assert.doesNotMatch(y, /class="tname"[^>]*data-txt/);
+  assert.match(y, /\.tname:not\(\.sk-ltr\)::after \{ content: none !important; \}/);
+});

@@ -2228,5 +2228,20 @@
   "New list: takes every song out of this one": "Senarai baharu: keluarkan semua lagu daripada senarai ini",
   "Save as one of my playlists": "Simpan sebagai salah satu senarai main saya",
   "Remove every song from the playlist window?": "Buang semua lagu daripada tetingkap senarai main?",
-  "Balance": "Imbangan"
+  "Balance": "Imbangan",
+  "SWITCH TO SORANIX (RUST) BETA!": "TUKAR KE SORANIX (RUST) BETA!",
+  "Switch to Rust (BETA)": "Tukar ke Rust (BETA)",
+  "Stay with Electron": "Kekal dengan Electron",
+  "Soranix (Rust) BETA: what is it?": "Soranix (Rust) BETA: apakah itu?",
+  "The new Soranix is here, written in Rust! Switch to it and help make it better. It's still a BETA, so if you'd rather stay with the one you have, that's fine too.": "Soranix baharu sudah tiba, ditulis dalam Rust! Tukar kepadanya dan bantu menjadikannya lebih baik. Ia masih BETA, jadi jika anda lebih suka kekal dengan yang anda ada, itu pun tidak mengapa.",
+  "SORANIX (ELECTRON): THE ONE YOU HAVE NOW": "SORANIX (ELECTRON): YANG ANDA GUNA SEKARANG",
+  "• Stable, and it keeps getting updates": "• Stabil, dan terus menerima kemas kini",
+  "• All services, on Windows, Mac and Linux": "• Semua perkhidmatan, pada Windows, Mac dan Linux",
+  "SORANIX (RUST): THE NEW ONE, A BETA": "SORANIX (RUST): YANG BAHARU, VERSI BETA",
+  "• A new app that doesn't need a built-in web browser, with a much smaller download on Windows": "• Aplikasi baharu yang tidak memerlukan pelayar web terbina dalam, dengan muat turun yang jauh lebih kecil pada Windows",
+  "• Expect bugs. For Windows and Linux only, and without Yandex Music": "• Mungkin ada pepijat. Untuk Windows dan Linux sahaja, dan tanpa Yandex Music",
+  "Switching is safe: the beta is installed next to this Soranix and removes nothing, so you can always come back. It has its own settings, so you sign in again there.": "Pertukaran ini selamat: versi beta dipasang di sebelah Soranix ini dan tidak membuang apa-apa, jadi anda sentiasa boleh kembali. Ia ada tetapan sendiri, jadi anda perlu log masuk semula di sana.",
+  "THIS IS THE ELECTRON VERSION": "INI VERSI ELECTRON",
+  "There are two Soranix: this one (Electron), the stable one, and Soranix (Rust), a new one that is still a beta. Both can be installed next to each other. Settings > Soranix (Rust) BETA tells more.": "Ada dua Soranix: yang ini (Electron), versi stabil, dan Soranix (Rust), versi baharu yang masih beta. Kedua-duanya boleh dipasang bersebelahan. Tetapan > Soranix (Rust) BETA menerangkan lagi.",
+  "Soranix (Rust) BETA is for Windows and Linux only for now. On a Mac, stay with this Soranix.": "Soranix (Rust) BETA hanya untuk Windows dan Linux buat masa ini. Pada Mac, kekal dengan Soranix ini."
 }

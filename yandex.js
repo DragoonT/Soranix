@@ -909,17 +909,15 @@ window.ymOpenWaveSettings = async function ymOpenWaveSettings() {
 
   // Точная HTML-структура окон Soranix (как у Плейлиста и Эквалайзера) для автоматического применения темы и скина
   win.innerHTML = `
-    <div class="zoom">
-      <div class="title">
-        <span class="ridge"></span><span class="tname" data-px="MY WAVE" data-txt="MY WAVE">MY WAVE</span><span class="ridge"></span>
-        <span class="tbtn" id="ym-wave-close" data-act="close" title="Close">&times;</span>
-      </div>
-      <div class="body ym-w-body">
-        ${groupsHtml}
-        <div class="ym-w-foot">
-          <button type="button" class="btn" id="ym-wave-reset">Reset</button>
-          <button type="button" class="btn" id="ym-wave-apply">Apply</button>
-        </div>
+    <div class="title">
+      <span class="ridge"></span><span class="tname" data-px="MY WAVE">MY WAVE</span><span class="ridge"></span>
+      <span class="tbtn" id="ym-wave-close" data-act="close" title="Close">&times;</span>
+    </div>
+    <div class="body ym-w-body">
+      ${groupsHtml}
+      <div class="ym-w-foot">
+        <button type="button" class="btn" id="ym-wave-reset">Reset</button>
+        <button type="button" class="btn" id="ym-wave-apply">Apply</button>
       </div>
     </div>
   `;
@@ -1016,7 +1014,7 @@ YM_START.push(function initYmDlgFloatHook() {
     const w = document.getElementById('w-ymwave');
     if (!w) return;
     const isVisible = !w.classList.contains('hidden') && w.style.display !== 'none' && w.offsetWidth > 0;
-    w.classList.toggle('dlg-back', isVisible);
+    w.classList.toggle('dlg', isVisible);
     w.classList.toggle('dlg-float', isVisible);
     if (isVisible) {
       w.style.setProperty('min-width', '395px', 'important');
@@ -1033,38 +1031,7 @@ YM_START.push(function initYmDlgFloatHook() {
 // 1. Встраиваем внутреннюю подложку #ym-wave-overlay-bg с непрозрачным фоном темы (#232433) и обводкой,
 //    а также вешаем на #w-ymwave класс `dlg` (штатный диалог Soranix), чтобы Windows shape-маска
 //    и сам движок отрисовки гарантированно заливали весь прямоугольник 395px без прозрачных швов.
-YM_START.push(function fixYmWaveOpaqueAndShape() {
-  const applyFix = () => {
-    const w = document.getElementById('w-ymwave');
-    if (!w) return;
-    const isVisible = !w.classList.contains('hidden') && w.style.display !== 'none';
-    if (isVisible && document.body.classList.contains('skinned')) {   // a skin draws the window itself (skin-windows.js)
-      if (w.dataset.ymSkin) return;
-      w.dataset.ymSkin = '1'; w.classList.remove('dlg');
-      for (const el of [w, w.querySelector('.zoom'), w.querySelector('.body')]) for (const p of ['background', 'opacity', 'box-shadow']) el?.style.removeProperty(p);
-    } else if (isVisible) {
-      delete w.dataset.ymSkin;
-      w.classList.add('dlg');
-      w.style.setProperty('background', '#232433', 'important');
-      w.style.setProperty('opacity', '1', 'important');
-      w.style.setProperty('box-shadow', '0 4px 18px rgba(0,0,0,0.85)', 'important');
-      const zoom = w.querySelector('.zoom');
-      if (zoom) {
-        zoom.style.setProperty('background', '#232433', 'important');
-        zoom.style.setProperty('width', '100%', 'important');
-      }
-      const body = w.querySelector('.body');
-      if (body) {
-        body.style.setProperty('background', '#232433', 'important');
-        body.style.setProperty('width', '100%', 'important');
-      }
-    } else {
-      w.classList.remove('dlg');
-    }
-  };
-  setInterval(applyFix, 100);
-});
-YM_START.push(function(){if(window.__ymRes4)return;window.__ymRes4=1;const s=document.createElement('style');s.textContent='#w-ymwave{min-width:275px!important;min-height:210px!important;box-sizing:border-box!important}#w-ymwave .zoom{display:flex!important;flex-direction:column!important;height:100%!important;width:100%!important;box-sizing:border-box!important}#w-ymwave .ym-w-body{flex:1 1 auto!important;overflow-y:auto!important;overflow-x:hidden!important;box-sizing:border-box!important}#w-ymwave .ym-rs-r{position:absolute;top:14px;right:0;width:6px;bottom:14px;cursor:ew-resize;z-index:20}#w-ymwave .ym-rs-b{position:absolute;left:14px;right:14px;bottom:0;height:6px;cursor:ns-resize;z-index:20}#w-ymwave .ym-rs-se{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cursor:nwse-resize;z-index:25;background:linear-gradient(135deg,transparent 45%,rgba(255,255,255,.45) 45%,rgba(255,255,255,.45) 55%,transparent 55%,transparent 70%,rgba(255,255,255,.45) 70%,rgba(255,255,255,.45) 80%,transparent 80%)}';document.head.appendChild(s);setInterval(()=>{const w=document.getElementById('w-ymwave');if(!w||w.dataset.rs4)return;w.dataset.rs4='1';try{const z=JSON.parse(localStorage.getItem('ym_wave_sz')||'null');if(z?.w>=275)w.style.width=z.w+'px';if(z?.h>=210)w.style.height=z.h+'px'}catch{}const mk=(c,m)=>{const d=document.createElement('div');d.className=c;d.onpointerdown=ev=>{ev.preventDefault();ev.stopPropagation();const r=w.getBoundingClientRect(),sx=ev.clientX,sy=ev.clientY,sw=r.width,sh=r.height;const mv=e=>{if(m==='r'||m==='se'){let nw=Math.max(275,Math.round(sw+e.clientX-sx));document.querySelectorAll('.win:not(.hidden)').forEach(o=>{if(o!==w){const b=o.getBoundingClientRect();if(Math.abs(r.left+nw-b.left)<10)nw=Math.round(b.left-r.left);if(Math.abs(r.left+nw-b.right)<10)nw=Math.round(b.right-r.left)}});w.style.setProperty('width',nw+'px','important')}if(m==='b'||m==='se'){let nh=Math.max(210,Math.round(sh+e.clientY-sy));document.querySelectorAll('.win:not(.hidden)').forEach(o=>{if(o!==w){const b=o.getBoundingClientRect();if(Math.abs(r.top+nh-b.top)<10)nh=Math.round(b.top-r.top);if(Math.abs(r.top+nh-b.bottom)<10)nh=Math.round(b.bottom-r.top)}});w.style.setProperty('height',nh+'px','important')}if(typeof reportShape==='function')reportShape()};const up=()=>{window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);const f=w.getBoundingClientRect();localStorage.setItem('ym_wave_sz',JSON.stringify({w:Math.round(f.width),h:Math.round(f.height)}));if(typeof reportShape==='function')reportShape()};window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up)};return d};w.append(mk('ym-rs-r','r'),mk('ym-rs-b','b'),mk('ym-rs-se','se'))},250)});
+YM_START.push(function(){if(window.__ymRes4)return;window.__ymRes4=1;const s=document.createElement('style');s.textContent='#w-ymwave{min-width:275px!important;min-height:210px!important;box-sizing:border-box!important;display:flex;flex-direction:column}#w-ymwave .ym-w-body{flex:1 1 auto!important;overflow-y:auto!important;overflow-x:hidden!important;box-sizing:border-box!important}#w-ymwave .ym-rs-r{position:absolute;top:14px;right:0;width:6px;bottom:14px;cursor:ew-resize;z-index:20}#w-ymwave .ym-rs-b{position:absolute;left:14px;right:14px;bottom:0;height:6px;cursor:ns-resize;z-index:20}#w-ymwave .ym-rs-se{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cursor:nwse-resize;z-index:25}';document.head.appendChild(s);setInterval(()=>{const w=document.getElementById('w-ymwave');if(!w||w.dataset.rs4)return;w.dataset.rs4='1';try{const z=JSON.parse(localStorage.getItem('ym_wave_sz')||'null');if(z?.w>=275)w.style.width=z.w+'px';if(z?.h>=210)w.style.height=z.h+'px'}catch{}const mk=(c,m)=>{const d=document.createElement('div');d.className=c;d.onpointerdown=ev=>{ev.preventDefault();ev.stopPropagation();const r=w.getBoundingClientRect(),sx=ev.clientX,sy=ev.clientY,sw=r.width,sh=r.height;const mv=e=>{if(m==='r'||m==='se'){let nw=Math.max(275,Math.round(sw+e.clientX-sx));document.querySelectorAll('.win:not(.hidden)').forEach(o=>{if(o!==w){const b=o.getBoundingClientRect();if(Math.abs(r.left+nw-b.left)<10)nw=Math.round(b.left-r.left);if(Math.abs(r.left+nw-b.right)<10)nw=Math.round(b.right-r.left)}});w.style.setProperty('width',nw+'px','important')}if(m==='b'||m==='se'){let nh=Math.max(210,Math.round(sh+e.clientY-sy));document.querySelectorAll('.win:not(.hidden)').forEach(o=>{if(o!==w){const b=o.getBoundingClientRect();if(Math.abs(r.top+nh-b.top)<10)nh=Math.round(b.top-r.top);if(Math.abs(r.top+nh-b.bottom)<10)nh=Math.round(b.bottom-r.top)}});w.style.setProperty('height',nh+'px','important')}if(typeof reportShape==='function')reportShape()};const up=()=>{window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);const f=w.getBoundingClientRect();localStorage.setItem('ym_wave_sz',JSON.stringify({w:Math.round(f.width),h:Math.round(f.height)}));if(typeof reportShape==='function')reportShape()};window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up)};return d};w.append(mk('ym-rs-r','r'),mk('ym-rs-b','b'),mk('ym-rs-se','se'))},250)});
 YM_START.push(function(){if(window.__ymAutoCloseWave)return;window.__ymAutoCloseWave=1;document.addEventListener('click',e=>{const b=e.target.closest('#w-ymwave button, #w-ymwave .btn');if(!b)return;const t=(b.textContent||'').trim();if(t==='Apply'||t==='Apply'){setTimeout(()=>{const w=document.getElementById('w-ymwave');if(!w)return;w.classList.add('hidden');w.classList.remove('open','dlg','dlg-back','dlg-float');w.style.removeProperty('display');if(typeof reportShape==='function')reportShape()},350)}},true)});
 YM_START.push(function(){if(window.__ymReopenWaveFix)return;window.__ymReopenWaveFix=1;document.addEventListener('click',e=>{const b=e.target.closest('button,.btn');if(!b)return;const t=(b.textContent||'').trim();if(t.includes('Wave settings')||t.includes('Wave settings')){setTimeout(()=>{const w=document.getElementById('w-ymwave');if(!w)return;w.classList.remove('hidden');w.style.removeProperty('display');w.classList.add('open','dlg','dlg-back','dlg-float');if(typeof reportShape==='function')reportShape()},50)}},true)});
 YM_START.push(function(){if(window.__ymI18nPatch)return;window.__ymI18nPatch=1;const t=s=>window.I18n?.t(s)||s;setInterval(()=>{document.querySelectorAll('#w-ymwave .ym-w-label,#w-ymwave .led-btn span,#w-ymwave .btn,#ym-wave-cfg-btn').forEach(el=>{const raw=el.dataset.ymRaw||(el.dataset.ymRaw=el.textContent.trim());const tr=t(raw);if(el.textContent!==tr)el.textContent=tr});const wt=document.querySelector('#w-ymwave .tname');if(wt){const tr=t('My Wave').toUpperCase();if(wt.textContent!==tr){wt.textContent=tr;wt.dataset.txt=tr}}},400)});
@@ -1072,3 +1039,315 @@ YM_START.push(function(){if(window.__ymTreeI18n)return;window.__ymTreeI18n=1;con
 YM_START.push(function(){if(window.__ymHeartSafe)return;window.__ymHeartSafe=1;const st=document.createElement('style');st.id='ym-heart-safe';st.textContent='#ym-main-heart{position:absolute!important;right:7px!important;top:23px!important;left:auto!important;bottom:auto!important;width:13px!important;min-width:13px!important;height:13px!important;padding:0!important;background:transparent!important;border:none!important;box-shadow:none!important;z-index:40!important;align-items:center;justify-content:center;display:none}#ym-main-heart.visible{display:flex!important}#ym-main-heart svg{width:10px;height:10px;display:block}';document.head.appendChild(st);setInterval(()=>{const b=document.getElementById('ym-main-heart'),m=document.getElementById('w-main');if(!b||!m)return;const host=m.querySelector('.zoom')||m;if(b.parentNode!==host)host.appendChild(b);b.style.setProperty('left','auto','important');b.style.setProperty('right','7px','important');b.style.setProperty('top','23px','important');b.style.setProperty('bottom','auto','important')},150)});
 YM_START.push(function(){if(window.__ymCvGold)return;window.__ymCvGold=1;const st=document.createElement('style');st.id='ym-cv-gold';st.textContent='body.svc-ym #timecv,body.svc-ym #viscv{filter:grayscale(1) sepia(1) saturate(4.5) hue-rotate(8deg) brightness(1.05)!important}';document.head.appendChild(st)});
 YM_START.push(function(){if(window.__ymHeartSkinColor)return;window.__ymHeartSkinColor=1;const pick=()=>{if(typeof SKIN==='object'&&SKIN&&SKIN.on){const sc=SKIN.colors||{};const direct=sc.normal||sc.text||sc.selected||'';if(direct)return direct;const m=document.getElementById('w-main');if(m){const mr=m.getBoundingClientRect();const els=[...m.querySelectorAll('*')].filter(el=>{if(el.id==='ym-main-heart'||el.closest('#ym-main-heart')||el.children.length>0)return false;const r=el.getBoundingClientRect();return r.width>=30&&r.height>=6&&(r.top-mr.top)<55&&(el.textContent||'').trim().length>=3});if(els.length){const col=getComputedStyle(els[0]).color;if(col&&col!=='rgba(0, 0, 0, 0)')return col}}}return '#FFCC00'};setInterval(()=>{const b=document.getElementById('ym-main-heart');if(!b)return;const svg=b.querySelector('svg'),path=b.querySelector('path');if(!svg)return;const col=pick();const targets=path?[svg,path]:[svg];if(b.classList.contains('liked')){targets.forEach(el=>{el.style.setProperty('fill',col,'important');el.style.setProperty('stroke','rgba(0,0,0,0.45)','important')});svg.style.setProperty('filter','none','important');svg.style.setProperty('opacity','1','important')}else{targets.forEach(el=>{el.style.setProperty('fill','none','important');el.style.setProperty('stroke',col,'important')});svg.style.setProperty('filter','none','important');svg.style.setProperty('opacity','0.7','important')}},250)});
+YM_START.push(function () {
+  if (window.__ymWaveSkinFinal) return;
+  window.__ymWaveSkinFinal = 1;
+
+  const st = document.createElement('style');
+  st.id = 'wave-skin-final';
+  st.textContent = `
+    #w-ymwave,
+    #w-ymwave .ym-w-body,
+    #w-ymwave .ym-w-label,
+    #w-ymwave .led-btn,
+    #w-ymwave .led-btn > span,
+    #w-ymwave .btn,
+    #w-ymwave .tname {
+      font-family: var(--font) !important;
+    }
+    body.skinned #w-ymwave,
+    body.skinned #w-ymwave.win.dlg,
+    body.skinned.sk-gen #w-ymwave.win.dlg {
+      background-color: var(--ym-lib-bg, var(--sk-c-winBg)) !important;
+    }
+    body.skinned #w-ymwave > .ym-w-body {
+      background: transparent !important;
+      color: var(--sk-c-winText, inherit) !important;
+    }
+    body.skinned #w-ymwave .ym-w-group {
+      background: var(--sk-c-itemBg) !important;
+      border: 1px solid var(--sk-c-divider) !important;
+    }
+    body.skinned #w-ymwave .ym-w-label {
+      color: var(--sk-c-itemFg) !important;
+      opacity: 1 !important;
+    }
+    #w-ymwave .led-btn {
+      display: inline-flex !important;
+      align-items: center !important;
+      gap: 5px !important;
+      width: auto !important;
+      min-width: 0 !important;
+      height: 19px !important;
+      padding: 0 7px 0 5px !important;
+      text-indent: 0 !important;
+      overflow: visible !important;
+      font-size: 11px !important;
+      line-height: 1 !important;
+      white-space: nowrap !important;
+    }
+    body.skinned #w-ymwave .led-btn {
+      background: var(--sk-c-headBg) !important;
+      color: var(--sk-c-btnText) !important;
+      border-color: var(--sk-c-divider) !important;
+    }
+    body.skinned #w-ymwave .led-btn.on {
+      background: var(--sk-c-selBg) !important;
+      color: var(--sk-c-itemFg) !important;
+    }
+    #w-ymwave .led-btn > span {
+      position: static !important;
+      display: inline-block !important;
+      width: auto !important;
+      height: auto !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      text-indent: 0 !important;
+      overflow: visible !important;
+      font-size: 11px !important;
+      line-height: 1 !important;
+      color: inherit !important;
+      visibility: visible !important;
+      opacity: 1 !important;
+    }
+  `;
+  document.head.appendChild(st);
+
+  const normalize = () => {
+    const w = document.getElementById('w-ymwave');
+    if (!w) return;
+    if (w.classList.contains('dlg-back')) w.classList.remove('dlg-back');
+    if (w.classList.contains('dlg-float')) w.classList.remove('dlg-float');
+    if (!w.classList.contains('win')) w.classList.add('win');
+    if (!w.classList.contains('dlg')) w.classList.add('dlg');
+    if (!w.classList.contains('active')) w.classList.add('active');
+    const lib = document.getElementById('w-lib');
+    if (lib && document.body.classList.contains('skinned')) {
+      const lb = getComputedStyle(lib).backgroundColor;
+      if (lb && lb !== 'rgba(0, 0, 0, 0)' && lb !== 'transparent' && w.style.getPropertyValue('--ym-lib-bg') !== lb) {
+        w.style.setProperty('--ym-lib-bg', lb);
+      }
+    }
+  };
+
+  new MutationObserver(normalize).observe(document.body || document.documentElement, { childList: true, subtree: true });
+  normalize();
+});
+YM_START.push(function () {
+  if (window.__ymWaveDragResize) return;
+  window.__ymWaveDragResize = 1;
+
+  const st = document.createElement('style');
+  st.id = 'wave-drag-resize';
+  st.textContent = `
+    #w-ymwave > .title {
+      cursor: move !important;
+      user-select: none !important;
+      touch-action: none !important;
+    }
+    #w-ymwave > .ym-rs-r {
+      position: absolute !important;
+      top: 18px !important;
+      right: 0 !important;
+      width: 7px !important;
+      bottom: 14px !important;
+      cursor: ew-resize !important;
+      z-index: 60 !important;
+      pointer-events: auto !important;
+    }
+    #w-ymwave > .ym-rs-b {
+      position: absolute !important;
+      left: 14px !important;
+      right: 14px !important;
+      bottom: 0 !important;
+      height: 7px !important;
+      cursor: ns-resize !important;
+      z-index: 60 !important;
+      pointer-events: auto !important;
+    }
+    #w-ymwave > .ym-rs-se {
+      position: absolute !important;
+      right: 1px !important;
+      bottom: 1px !important;
+      width: 14px !important;
+      height: 14px !important;
+      cursor: nwse-resize !important;
+      z-index: 65 !important;
+      pointer-events: auto !important;
+    }
+  `;
+  document.head.appendChild(st);
+
+  const wire = () => {
+    const w = document.getElementById('w-ymwave');
+    if (!w || w.dataset.ymDrWired === '1') return;
+    w.dataset.ymDrWired = '1';
+
+    try {
+      const sp = JSON.parse(localStorage.getItem('ym_wave_win_pos') || 'null');
+      if (sp && typeof sp.left === 'number' && typeof sp.top === 'number') {
+        w.style.setProperty('left', sp.left + 'px', 'important');
+        w.style.setProperty('top', sp.top + 'px', 'important');
+      }
+      const sz = JSON.parse(localStorage.getItem('ym_wave_sz') || 'null');
+      if (sz?.w >= 275) w.style.setProperty('width', sz.w + 'px', 'important');
+      if (sz?.h >= 210) w.style.setProperty('height', sz.h + 'px', 'important');
+    } catch {}
+
+    w.addEventListener('pointerdown', ev => {
+      const title = ev.target.closest('#w-ymwave > .title');
+      if (!title || ev.target.closest('.tbtn, #ym-wave-close')) return;
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const r = w.getBoundingClientRect();
+      const ox = ev.clientX - r.left;
+      const oy = ev.clientY - r.top;
+      const onMove = e => {
+        const snap = 10;
+        let nx = Math.round(e.clientX - ox);
+        let ny = Math.round(e.clientY - oy);
+        const wr = w.getBoundingClientRect();
+        const ww = wr.width, wh = wr.height;
+        if (Math.abs(nx) < snap) nx = 0;
+        if (Math.abs(ny) < snap) ny = 0;
+        if (Math.abs(nx + ww - window.innerWidth) < snap) nx = Math.round(window.innerWidth - ww);
+        if (Math.abs(ny + wh - window.innerHeight) < snap) ny = Math.round(window.innerHeight - wh);
+        document.querySelectorAll('.win:not(.hidden)').forEach(o => {
+          if (o === w) return;
+          const b = o.getBoundingClientRect();
+          if (Math.abs(nx - b.left) < snap) nx = Math.round(b.left);
+          if (Math.abs(nx - b.right) < snap) nx = Math.round(b.right);
+          if (Math.abs(nx + ww - b.left) < snap) nx = Math.round(b.left - ww);
+          if (Math.abs(nx + ww - b.right) < snap) nx = Math.round(b.right - ww);
+          if (Math.abs(ny - b.top) < snap) ny = Math.round(b.top);
+          if (Math.abs(ny - b.bottom) < snap) ny = Math.round(b.bottom);
+          if (Math.abs(ny + wh - b.top) < snap) ny = Math.round(b.top - wh);
+          if (Math.abs(ny + wh - b.bottom) < snap) ny = Math.round(b.bottom - wh);
+        });
+        w.style.setProperty('left', nx + 'px', 'important');
+        w.style.setProperty('top', ny + 'px', 'important');
+        if (typeof reportShape === 'function') reportShape();
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onUp, true);
+        const f = w.getBoundingClientRect();
+        try {
+          localStorage.setItem('ym_wave_win_pos', JSON.stringify({ left: Math.round(f.left), top: Math.round(f.top) }));
+        } catch {}
+        if (typeof reportShape === 'function') reportShape();
+      };
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', onUp, true);
+    }, true);
+
+    w.querySelectorAll('.ym-rs-r, .ym-rs-b, .ym-rs-se').forEach(el => el.remove());
+    const mkHandle = (cls, mode) => {
+      const d = document.createElement('div');
+      d.className = cls;
+      d.addEventListener('pointerdown', ev => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const r = w.getBoundingClientRect();
+        const sx = ev.clientX, sy = ev.clientY;
+        const sw = r.width, sh = r.height;
+        const onMove = e => {
+          if (mode === 'r' || mode === 'se') {
+            let nw = Math.max(275, Math.round(sw + e.clientX - sx));
+            document.querySelectorAll('.win:not(.hidden)').forEach(o => {
+              if (o === w) return;
+              const b = o.getBoundingClientRect();
+              if (Math.abs(r.left + nw - b.left) < 10) nw = Math.round(b.left - r.left);
+              if (Math.abs(r.left + nw - b.right) < 10) nw = Math.round(b.right - r.left);
+            });
+            w.style.setProperty('width', nw + 'px', 'important');
+          }
+          if (mode === 'b' || mode === 'se') {
+            let nh = Math.max(210, Math.round(sh + e.clientY - sy));
+            document.querySelectorAll('.win:not(.hidden)').forEach(o => {
+              if (o === w) return;
+              const b = o.getBoundingClientRect();
+              if (Math.abs(r.top + nh - b.top) < 10) nh = Math.round(b.top - r.top);
+              if (Math.abs(r.top + nh - b.bottom) < 10) nh = Math.round(b.bottom - r.top);
+            });
+            w.style.setProperty('height', nh + 'px', 'important');
+          }
+          if (typeof reportShape === 'function') reportShape();
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', onUp, true);
+          const f = w.getBoundingClientRect();
+          try {
+            localStorage.setItem('ym_wave_sz', JSON.stringify({ w: Math.round(f.width), h: Math.round(f.height) }));
+          } catch {}
+          if (typeof reportShape === 'function') reportShape();
+        };
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', onUp, true);
+      }, true);
+      return d;
+    };
+    w.append(mkHandle('ym-rs-r', 'r'), mkHandle('ym-rs-b', 'b'), mkHandle('ym-rs-se', 'se'));
+  };
+
+  new MutationObserver(wire).observe(document.body || document.documentElement, { childList: true, subtree: true });
+  wire();
+});
+YM_START.push(function __waveFontSync() {
+  const apply = () => {
+    let st = document.getElementById('wave-font-sync');
+    if (!st) {
+      st = document.createElement('style');
+      st.id = 'wave-font-sync';
+      st.textContent = 'body.txtfont #w-ymwave, body.txtfont #w-ymwave *:not(i) { font-family: var(--tfont, var(--font)) !important; }';
+    }
+    if (document.head.lastElementChild !== st) document.head.appendChild(st);
+    const tn = document.querySelector('#w-ymwave .tname');
+    if (tn) {
+      if (tn.hasAttribute('data-px')) tn.removeAttribute('data-px');
+      const label = (window.I18n?.t('My Wave') || 'MY WAVE').toUpperCase();
+      if (tn.querySelector('svg') || tn.textContent !== label) tn.textContent = label;
+    }
+  };
+  apply();
+  setInterval(apply, 500);
+});
+YM_START.push(function __waveFrameScale() {
+  if (document.getElementById('wave-frame-scale')) return;
+  const st = document.createElement('style');
+  st.id = 'wave-frame-scale';
+  st.textContent = [
+    'body.skinned.sk-gen #w-ymwave.win.dlg {',
+    '  padding: 0 calc(8px * var(--z, 1)) calc(14px * var(--z, 1)) calc(11px * var(--z, 1)) !important;',
+    '  image-rendering: pixelated !important;',
+    '  background-size: calc(125px * var(--z, 1)) calc(14px * var(--z, 1)), calc(125px * var(--z, 1)) calc(14px * var(--z, 1)), calc(25px * var(--z, 1)) calc(14px * var(--z, 1)), calc(11px * var(--z, 1)) calc(29px * var(--z, 1)), calc(8px * var(--z, 1)) calc(29px * var(--z, 1)), auto !important;',
+    '}',
+    'body.skinned.sk-gen #w-ymwave.win.dlg > .title {',
+    '  zoom: var(--z, 1) !important;',
+    '  height: 14px !important;',
+    '  margin: 0 -8.1px 0 -11px !important;',
+    '  padding: 0 14.45px 0 17.05px !important;',
+    '}',
+    'body.skinned.sk-gen #w-ymwave.win.dlg > .title .tname.sk-ltr { font-size: 0 !important; }',   // (the skin's own letters are drawn instead: skin-windows.js)
+    'body.skinned.sk-gen #w-ymwave.win.dlg > .title .tname:not(.sk-ltr)::after { content: none !important; }',   // (a title without the skin's letters is plain text: not drawn a second time)
+    'body.skinned.sk-gen #w-ymwave.win.dlg > .title .tname:not(.sk-ltr) {',
+    '  height: 14px !important;',
+    '  line-height: 14px !important;',
+    '  font-size: 8.1px !important;',
+    '  letter-spacing: 1px !important;',
+    '}',
+    'body.skinned.sk-gen #w-ymwave.win.dlg > :not(.title) {',
+    '  image-rendering: auto !important;',
+    '}',
+    '#w-ymwave .ym-w-label {',
+    '  font-size: 12px !important;',
+    '}',
+    '#w-ymwave .led-btn, #w-ymwave .led-btn > span, #w-ymwave .ym-w-foot .btn {',
+    '  font-size: 11px !important;',
+    '}'
+  ].join('\n');
+  document.head.appendChild(st);
+});
