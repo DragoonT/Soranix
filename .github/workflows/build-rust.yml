@@ -191,6 +191,8 @@ jobs:
           cp target/release/bundle/appimage/*.AppImage check/Soranix.AppImage
           cat > check/run.sh <<'SH'
           set -eu
+          # (its servers are out of reach now and then)
+          for try in 1 2 3; do dnf -q makecache && break; sleep 20; done
           dnf -y -q install xorg-x11-server-Xvfb xdotool xwd dbus-daemon ca-certificates \
               mesa-libGL mesa-libEGL mesa-libgbm mesa-dri-drivers libglvnd-glx libglvnd-egl libglvnd-opengl \
               libX11-xcb libSM libICE libwayland-client fontconfig freetype harfbuzz fribidi alsa-lib gmp \
