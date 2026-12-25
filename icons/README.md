@@ -1,0 +1,1 @@
+These pictures belong to Soranix (Electron). **Don't move or delete them:** its installed copies show `discord-spotify.png`, `discord-ytm.png` and `discord-sc.png` on Discord from this address, `raw.githubusercontent.com/mixooo/Soranix/main/icons/`.

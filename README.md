@@ -1,40 +1,214 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/mixooo/Soranix/main/docs/screenshots/banner.png" alt="Soranix" width="100%">
+<img src="docs/screenshots/banner.png" alt="Soranix" width="100%">
 
-# Soranix (Rust) BETA
+### The classic desktop player, for all the music you have today
 
-**[Download for Windows and Linux](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351)** · **[Guide](docs/GUIDE.md)** · **[Discord](https://discord.gg/NGJ5wzVEd5)** · **[Soranix (Electron)](https://github.com/mixooo/Soranix/tree/main)**
+Eleven music services, one skinned player. Real Winamp and Windows Media Player skins, synced lyrics, 42 visualizers, MilkDrop,<br>and playlists that mix songs from everywhere.
+
+[![Rust beta](https://img.shields.io/badge/Rust_beta-1.0.351-1DB954?style=for-the-badge&labelColor=12131f)](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351)
+[![Stars](https://img.shields.io/github/stars/mixooo/Soranix?style=for-the-badge&color=FFCC00&labelColor=12131f)](../../stargazers)
+[![Discord](https://img.shields.io/badge/discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=12131f)](https://discord.gg/NGJ5wzVEd5)
+[![MIT license](https://img.shields.io/badge/license-MIT-B07CFF?style=for-the-badge&labelColor=12131f)](LICENSE)
+
+**[Download](#download)** · **[Services](#one-player-eleven-ways-to-listen)** · **[Skins](#your-winamp-skins-on-every-window)** · **[Visualizers](#42-visualizers-and-milkdrop)** · **[Lyrics](#lyrics-that-look-the-part)** · **[Setup](#one-time-setup)** · **[All features](#every-feature)** · **[Build it](#building-from-source-rust)** · **[Guide](docs/GUIDE.md)** · **[Website](https://soranix.pages.dev/)**
+
+<img src="docs/screenshots/hero.gif" alt="Soranix playing music while its skin and music service change: Spotify, YouTube Music, Jellyfin, Navidrome, SoundCloud, Plex, Yandex Music and local files" width="100%">
+
+<sub>Real windows. The pictures on this page were made with Soranix (Electron) 1.0.350; the Rust version has the same look. The songs, artists, stations and covers are made up for the pictures.</sub>
 
 </div>
 
-> **There are two Soranix.** This page is about the new one, written in Rust. New features come here. It is a **beta**: expect bugs. The older one is [Soranix (Electron)](https://github.com/mixooo/Soranix/tree/main), on the branch `main`.
->
-> | | Soranix (Rust) | Soranix (Electron) |
-> |---|---|---|
-> | State | **BETA.** Gets the new features | **Stable.** For everyone who doesn't want a beta, and for Mac |
-> | Download | [`rust-v1.0.351`](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351), marked *Pre-release* | [marked *Latest*](https://github.com/mixooo/Soranix/releases/latest) |
-> | Files are called | `Soranix-Rust-...` | `Soranix-...` |
-> | Systems | Windows, Linux | Windows, Mac, Linux |
-> | Code | [`rust-builds`](https://github.com/mixooo/Soranix/tree/rust-builds), this branch | [`main`](https://github.com/mixooo/Soranix/tree/main) |
->
-> Both can be installed next to each other. Each has its own settings, logins and updates.
->
-> **Still to come:** a Mac download and SoundCloud sign-in on Linux. SoundCloud playback works on Linux.
->
-> It is based on [Alanquintana0/SonarixRust](https://github.com/Alanquintana0/SonarixRust). Its history is separate from `main`. What it can do is listed in [whats-new.txt](crates/soranix-native/assets/whats-new.txt).
->
-> **Good to know:** YouTube sometimes asks for a robot check and refuses a song. Soranix says so; it usually works again after a few minutes. Spotify Free plays through YouTube Music, so it is affected too.
+## Two versions: Soranix (Rust) and Soranix (Electron)
 
-**A classic-style native desktop music player written in Rust for Spotify (Premium or Free), YouTube Music, Yandex Music, SoundCloud, Pandora (USA), internet radio, TuneIn, Plex, Navidrome, Jellyfin, and your own files.**
+**This is Soranix (Rust) BETA**, the new Soranix, written from scratch in Rust. New features come here. It is a beta: expect bugs. The older one, Soranix (Electron), is on the branch [`electron-builds`](https://github.com/mixooo/Soranix/tree/electron-builds).
 
-Built with **Rust, GTK 3, Cairo, GStreamer, and `librespot`** — no Electron, no WebKit, and no JavaScript runtime. Includes six built-in Winamp [skins](crates/soranix-native/assets/skins/CREDITS.txt), dockable multi-window layout, 10-band equalizer, 42 Cairo visualizers, synced lyrics (LRCLIB + local `.lrc`), IRC-style song comments, mixed playlists across every service, Discord Rich Presence, Last.fm scrobbling, and a local HTTP/MCP API.
+| | **Soranix (Rust)** | **Soranix (Electron)** |
+|---|---|---|
+| State | **BETA.** Gets the new features | **Stable.** For everyone who doesn't want a beta, and for Mac |
+| Download | [Rust beta 1.0.351](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351), marked *Pre-release* | [Latest release](../../releases/latest) |
+| Files are called | `Soranix-Rust-<version>...` | `Soranix-<version>...` |
+| Systems | Windows, Linux | Windows, Mac, Linux |
+| Windows installer | about 49 MB | about 125 MB |
+| Services | All eleven (SoundCloud sign-in: Windows only) | All eleven |
+| Skins | `.wsz`, `.wal` and `.wmz` | `.wsz`, `.wal` and `.wmz` |
+| Code | [`main`](../../tree/main), this page | [`electron-builds`](https://github.com/mixooo/Soranix/tree/electron-builds) |
 
-> Unofficial and fan-made. Not made, endorsed, or supported by Spotify, YouTube, SoundCloud, Plex, Pandora, Navidrome, Radio Browser, TuneIn, Discord, or Last.fm. All trademarks belong to their respective owners.
+They are two separate apps. You can install both next to each other: each has its own settings, logins and updates, and neither replaces the other. **Everything below is about Soranix (Rust).**
+
+## Download
+
+| System | File on the [release page](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351) |
+|---|---|
+| **Windows** 10 or 11 (x64) | `Soranix-Rust-<version>-windows-x64.msi` |
+| **Linux** (x64), as new as Ubuntu 24.04 | `Soranix-Rust-<version>-linux-x86_64.AppImage` |
+| **Mac** | No download yet: [build it yourself](#building-from-source-rust), or take [Soranix (Electron)](../../releases/latest) |
+| **Android** (test) | A project of its own, on the branch [`electron-builds`](https://github.com/mixooo/Soranix/tree/electron-builds/mobile) |
+
+First time? [Install notes](#install-notes) · [One-time setup](#one-time-setup) · press `F1` in Soranix for the guide.
+
+## One player, eleven ways to listen
+
+Pick a service when Soranix starts, or switch with the logo on the player. Each one has its own color, and the windows and buttons stay the same.
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/service-spotify.png" alt="Soranix playing Spotify, in its own color"><br><img src="docs/screenshots/logo-spotify.png" height="22" alt=""> <b>Spotify</b><br><sub>Premium with Spotify's own sound, or Free with no Client ID</sub></td>
+<td width="50%" valign="top"><img src="docs/screenshots/service-ytm.png" alt="Soranix playing YouTube Music, in its own color"><br><img src="docs/screenshots/logo-ytm.png" height="22" alt=""> <b>YouTube Music</b><br><sub>Works without signing in; sign in for your likes and playlists</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/service-sc.png" alt="Soranix playing SoundCloud, in its own color"><br><img src="docs/screenshots/logo-sc.png" height="22" alt=""> <b>SoundCloud</b><br><sub>Official API, with comments that pop up at their moment in the song</sub></td>
+<td width="50%" valign="top"><img src="docs/screenshots/service-jf.png" alt="Soranix playing Jellyfin, in its own color"><br><img src="docs/screenshots/logo-jf.png" height="22" alt=""> <b>Jellyfin</b><br><sub><b>New.</b> The music on your own Jellyfin server</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/service-ym.png" alt="Soranix playing Yandex Music, in its own color"><br><img src="docs/screenshots/logo-ym.png" height="22" alt=""> <b>Yandex Music</b><br><sub><b>New, in test.</b> My Wave, likes, artists, albums and playlists</sub></td>
+<td width="50%" valign="top"><img src="docs/screenshots/service-nd.png" alt="Soranix playing Navidrome, in its own color"><br><img src="docs/screenshots/logo-nd.png" height="22" alt=""> <b>Navidrome</b><br><sub>Your own server, or any Subsonic / OpenSubsonic one</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/service-px.png" alt="Soranix playing Plex, in its own color"><br><img src="docs/screenshots/logo-px.png" height="22" alt=""> <b>Plex</b><br><sub>Your own Plex Media Server, found by itself when you sign in</sub></td>
+<td width="50%" valign="top"><img src="docs/screenshots/service-lf.png" alt="Soranix playing Local files, in its own color"><br><img src="docs/screenshots/logo-lf.png" height="22" alt=""> <b>Local files</b><br><sub>MP3, FLAC, M4A, OGG, Opus and WAV, with tags, covers and lyrics</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/service-rb.png" alt="Soranix playing Radio, in its own color"><br><img src="docs/screenshots/logo-rb.png" height="22" alt=""> <b>Radio</b><br><sub>Tens of thousands of live stations, or any stream by its address</sub></td>
+<td width="50%" valign="top"><img src="docs/screenshots/service-ti.png" alt="Soranix playing TuneIn, in its own color"><br><img src="docs/screenshots/logo-ti.png" height="22" alt=""> <b>TuneIn</b><br><sub>Live stations and podcasts, no account needed</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/service-pd.png" alt="Soranix playing Pandora, in its own color"><br><img src="docs/screenshots/logo-pd.png" height="22" alt=""> <b>Pandora</b><br><sub>In test, USA only. Your stations, thumbs and shuffle</sub></td>
+<td width="50%" valign="top"><img src="docs/screenshots/favorites.png" alt="The Favorites page with playlists, albums and stations from many services"><br><b>Favorites, across all of them</b><br><sub>Keep playlists, albums and stations in one place. Playing one switches service for you.</sub></td>
+</tr>
+</table>
+
+### Mix them in one playlist
+
+Put songs from any service, and your own files, side by side. Each keeps its service's color, and Soranix switches over by itself when the next song lives somewhere else.
+
+<p align="center"><img src="docs/screenshots/mixed-playlist.png" alt="A mixed playlist with songs from eight services, each in its service's color" width="100%"></p>
+
+## Your Winamp skins, on every window
+
+Drop a Winamp skin on Soranix, classic (`.wsz`) or modern (`.wal`), or a Windows Media Player skin (`.wmz`). The **Skin browser** (`Alt+S`) shows each one before you put it on. The player, equalizer and playlist wear it, and so do the library, Now Playing, the visualizer and Settings: frames, buttons, scrollbars and colors. These six are built in, and the [Winamp Skin Museum](https://skins.webamp.org/) has thousands more.
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="docs/screenshots/skin-classic.png" alt="Soranix wearing the Classic skin: player, equalizer and Now Playing"><br><b>Classic</b></td>
+<td width="50%" align="center"><img src="docs/screenshots/skin-nlog.png" alt="Soranix wearing the Nucleo NLog skin: player, equalizer and Now Playing"><br><b>Nucleo NLog</b></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="docs/screenshots/skin-cherry.png" alt="Soranix wearing the Classic Cherry skin: player, equalizer and Now Playing"><br><b>Classic Cherry</b></td>
+<td width="50%" align="center"><img src="docs/screenshots/skin-emerald.png" alt="Soranix wearing the Classic Emerald skin: player, equalizer and Now Playing"><br><b>Classic Emerald</b></td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="docs/screenshots/skin-bento.png" alt="Soranix wearing the Bento Classified skin: player, equalizer and Now Playing"><br><b>Bento Classified</b></td>
+<td width="50%" align="center"><img src="docs/screenshots/skin-amber.png" alt="Soranix wearing the Classic Amber skin: player, equalizer and Now Playing"><br><b>Classic Amber</b></td>
+</tr>
+</table>
+
+Prefer no skin? Soranix has its own look, tinted by the service you play:
+
+<p align="center"><img src="docs/screenshots/skin-soranix.png" alt="Soranix's own look, with no skin" width="70%"></p>
+
+## 42 visualizers, and MilkDrop
+
+They draw what Soranix is playing, in a window you can resize. Pick one, or get a new look with every song.
+
+<p align="center"><img src="docs/screenshots/visualizers.gif" alt="Twelve of the visualizers moving to the music: fire bars, retro grid, digital rain, kaleidoscope, city skyline, northern lights, ridge lines, spiral, piano keys, heart, plasma and neon mirror" width="100%"></p>
+
+**MilkDrop** is here too, with 62 presets built in and more than 1,700 to try from inside Soranix. Your own `.milk` and `.json` presets work as well. Run it full screen, also over two displays, with the lyrics or the comments on top.
+
+<p align="center"><img src="docs/screenshots/milkdrop.jpg" alt="Six MilkDrop presets" width="100%"></p>
+
+## Lyrics that look the part
+
+Synced lyrics that follow the song, in more than 30 themes. Wrong or missing? Search for the right ones, shift the timing, or upload your own.
+
+<p align="center"><img src="docs/screenshots/lyrics-themes.png" alt="Twelve lyrics themes: Sunset, Neon, Karaoke, Ocean, Synthwave, Matrix, Galaxy, Fire, Paper, Sakura, Newspaper and Handheld" width="100%"></p>
+
+## And the small things
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/comments.png" alt="Song comments scrolling by like an IRC channel"><br><b>Comments, IRC style</b><br><sub>The song's SoundCloud or YouTube comments scroll by like it's 1999.</sub></td>
+<td width="50%" valign="top"><img src="docs/screenshots/settings.png" alt="The Settings window and the guide"><br><b>Settings you can search, and a guide on F1</b><br><sub><b>Show me</b> buttons open the thing you're reading about.</sub><br><br><img src="docs/screenshots/mini-mode.png" alt="Mini mode: just the player bar"><br><b>Mini mode</b><br><sub><code>Ctrl + M</code> shrinks the player to a bar.</sub></td>
+</tr>
+</table>
+
+- **10-band equalizer** with the classic presets
+- **Discord** "Listening to" activity and **Last.fm** scrobbling
+- **Local API and MCP**: control the player from scripts, home automation or an AI agent
+- **Downloads and playlist import** (not from SoundCloud, whose rules forbid it)
+- **Five languages**: English, Swedish, Bahasa Melayu, Brazilian Portuguese and Russian, and [you can add yours](#languages-and-translations)
+- **Few Spotify requests**, so you don't hit Spotify's cooldowns
+
+> Unofficial, fan-made project. Not made, endorsed or supported by Spotify, YouTube, SoundCloud, Yandex, Plex, Jellyfin, Pandora, Navidrome, Radio Browser, TuneIn, Discord or Last.fm. "Spotify" is a trademark of Spotify AB; "YouTube Music" is a trademark of Google LLC; "SoundCloud" is a trademark of SoundCloud Global Limited & Co. KG; "Pandora" is a trademark of Pandora Media, LLC; "Discord" is a trademark of Discord Inc.; "Last.fm" is a trademark of Last.fm Ltd.
 
 ---
 
-## Music services
+## Install notes
+
+### Windows
+
+Download the `.msi` and run it.
+
+- Installs for your Windows user only (no administrator rights) into `%LOCALAPPDATA%\Programs\Soranix Rust`, with Start menu and desktop shortcuts called **Soranix Rust**. It brings all the libraries it needs.
+- The installer isn't code-signed, so Windows may show a blue "Windows protected your PC" window the first time: **More info > Run anyway**.
+- **Updates:** Soranix looks for a new version at the start and every six hours, and **asks before installing** anything. It checks the signature of what it downloads, closes for a moment and opens again. Your settings and logins stay. **Settings > General > Check for updates** checks right away.
+
+### Linux
+
+Make the AppImage executable and run it:
+
+```bash
+chmod +x Soranix-Rust-<version>-linux-x86_64.AppImage
+./Soranix-Rust-<version>-linux-x86_64.AppImage
+```
+
+Linux is hardly tested so far. **Still to come:** signing in to SoundCloud there (playing works), and everything in one window for tiling desktops.
+
+### Portable mode
+
+Put an empty file called `portable.txt` next to Soranix's program. Settings, logins and lists then stay in a `data` folder beside it, for a USB drive for example. You can also [make a portable folder](#portable-folder-on-windows).
+
+### Good to know
+
+YouTube sometimes asks for a robot check and refuses a song. Soranix says so; it usually works again after a few minutes. Spotify Free plays through YouTube Music, so it is affected too.
+
+## One-time setup
+
+**Spotify Free (any account, no setup):** pick **Spotify Free** on Spotify's page in the library and sign in on Spotify's own page. Your playlists and Liked Songs come from Spotify, and the sound comes from YouTube Music. Switch later in **Settings > Music services > Spotify mode**.
+
+**Spotify Premium (Spotify's own sound):** Soranix talks to Spotify through **your own** free Spotify developer app. You do this once, in three steps on Spotify's page in the library:
+
+1. **Link your Spotify app.** On <https://developer.spotify.com/dashboard> press **Create app**, tick **Web API**, and add `http://127.0.0.1:8888/` as Redirect URI (exactly like this, with the `/` at the end). Under **User Management** add the email of every Spotify account you'll sign in with, your own included.
+2. **Your Client ID.** Copy the **Client ID**, not the secret, into Soranix.
+3. **Connect.** Sign in with the same Premium account. After that, Soranix connects by itself.
+
+<details>
+<summary><b>All the other services</b> (most need no setup at all)</summary>
+
+**Your own music files:** pick **Local**, then drop files or folders on Soranix. MP3, FLAC, M4A, OGG, Opus and WAV work.
+
+**YouTube Music needs no setup.** Sign in from the library to get your Liked Music, saved albums and playlists.
+
+**SoundCloud needs no setup either:** searching, Discover and playing work right away. For your likes and playlists, press **Sign in to SoundCloud** in the library (Windows). Everyone who isn't signed in shares a daily number of plays, so songs can stop until the next day.
+
+**Radio and TuneIn need no setup** and no account.
+
+**Navidrome, Plex and Jellyfin:** pick yours with the logo and sign in to your own server from the library. Navidrome also covers other Subsonic / OpenSubsonic servers.
+
+**Yandex Music (test):** press **Sign in to Yandex Music** in the library, or **Paste token...** to sign in from your own browser (on Linux, use **Paste token...**).
+
+**Pandora (test, USA only):** sign in from the library. Your stations are listed as playlists. Right-click a song for **Thumbs up**, **Thumbs down** and **I'm tired of this song**.
+
+**Last.fm and Discord (optional):** **Settings > Music services** has both, with the steps.
+
+</details>
+
+## Every feature
+
+[The guide](docs/GUIDE.md) shows how to use each one. In Soranix, press `F1`.
+
+<details>
+<summary><b>Music services</b></summary>
 
 Pick a service when Soranix starts, or switch any time by clicking the logo in the bottom-right corner of the main player. Each service has its own accent color:
 
@@ -53,31 +227,11 @@ Pick a service when Soranix starts, or switch any time by clicking the logo in t
 - **Pandora** (blue, USA only): your Pandora stations, Shuffle (all stations), and Discover.
 - **Mixed playlists:** combine tracks from any service (and local files) into a single playlist, color-coded by service.
 
----
+</details>
 
-## Downloads & Packaging
+<details>
+<summary><b>Player, windows, skins, visualizers and more</b></summary>
 
-| System | File |
-|---|---|
-| Windows (x64) | `Soranix-Rust-<version>-windows-x64.msi` |
-| Linux (x64) | `Soranix-Rust-<version>-linux-x86_64.AppImage` |
-
-### Running the Linux AppImage
-
-```bash
-chmod +x Soranix-Rust-<version>-linux-x86_64.AppImage
-./Soranix-Rust-<version>-linux-x86_64.AppImage
-```
-
-### Windows installer
-
-The `.msi` installs for you alone into `%LOCALAPPDATA%\Programs\Soranix Rust`, with Start menu and desktop shortcuts called **Soranix Rust**. It brings all the libraries it needs. To make a portable folder instead, see [Portable folder on Windows](#portable-folder-on-windows).
-
----
-
-## Features
-
-### Player, windows, and skins
 - **Classic 6-window layout:** Main Player, Playlist Editor (always what plays and what comes next; your own playlist waits under List options), Soranix Library, 10-band Equalizer, Visualizer, and Now Playing (with Cover Art / Video / Synced Lyrics / Comments).
 - **Dockable & resizable windows:** drag the main player on X11 to move docked windows together; drag the transparent bottom-right grip on any panel to resize; double-click a title bar to shade/roll up; single taskbar entry for the window group.
 - **Skins of three kinds:** classic Winamp (`.wsz`), modern Winamp (`.wal`) and Windows Media Player (`.wmz`), with their own shapes, buttons, drawers and scripts. The scripts run boxed in: no files, no network. The **Skin browser** (Alt+S) shows a picture of each one before you wear it; drop a skin, several, or a ZIP full of them onto Soranix to add them. `--no-skin` starts without one. Includes 6 built-in skins (`Classic`, `Classic Amber`, `Classic Cherry`, `Classic Emerald`, `Bento Classified`, `Nucleo NLog`), `region.txt` window transparency masks, auto-sampled theme palettes for skins without `gen.bmp`/`genex.bmp`, and a skin-reactive pixelated Soranix badge.
@@ -89,22 +243,71 @@ The `.msi` installs for you alone into `%LOCALAPPDATA%\Programs\Soranix Rust`, w
 - **MilkDrop** can span two touching displays at the same scale on Windows and X11. The visualizer, lyrics and video do less work when their windows are hidden.
 - **About Soranix** includes an offline version history for the Rust player.
 - **Playback recovery** tries to resume a stream that ends early. A broken song can be skipped without counting it as a manual skip. Soranix also keeps the parts it can read from a damaged settings or playlist file.
-- **Now Playing:** Cover Art, optional YouTube Music video (up to 480p), synced lyrics from LRCLIB or local `.lrc` files with 0.1s timing offset controls and 10 lyrics themes.
+- **Now Playing:** Cover Art, optional YouTube Music video (up to 480p), synced lyrics from LRCLIB or local `.lrc` files with 0.1s timing offset controls and more than 30 lyrics themes.
 - **Integrations:** Discord Rich Presence, Last.fm scrobbling, system tray (Linux AppIndicator), global hotkeys (X11), call ducking (`pactl` on Linux), and a local HTTP/MCP API (`127.0.0.1:8889`).
 
-**Every feature and how to use it: [the guide](docs/GUIDE.md).** In Soranix, press `F1`.
 
-### Keyboard shortcuts
+</details>
+
+## Keyboard shortcuts
 
 | Action | Keys |
 |---|---|
 | Play / pause | `Space` |
-| Classic transport | `Z` previous, `X` play, `C` pause, `V` stop, `B` next |
-| Seek ±5 seconds | `←` / `→` |
-| Volume ±5% | `↑` / `↓` (or mouse wheel over the player) |
+| Classic keys | `Z` previous, `X` play, `C` pause, `V` stop, `B` next |
+| Next / previous song | `Ctrl + →` / `Ctrl + ←` |
+| Seek 5 seconds | `←` / `→` |
+| Volume | `↑` / `↓`, or the mouse wheel over the player |
+| Mute | `Ctrl + Shift + ↓` |
 | Shuffle / repeat | `S` / `R` |
-| Open library | `L` (or click the **Eject `⏏`** button on the player) |
-| Double size / Settings | `O A I D V` vertical buttons on the main player |
+| Open the library / search | `L` / `Ctrl + K` |
+| Search inside the open list | `Ctrl + F` |
+| Settings / guide | `Ctrl + P` / `F1` |
+| Skin browser / equalizer | `Alt + S` / `Alt + G` |
+| Mini mode / double size | `Ctrl + M` / `Ctrl + D` |
+
+All of them are in **About Soranix > Keyboard shortcuts**.
+
+---
+
+## Local API
+
+Scripts, home automation and AI agents on the same computer can see what plays and press the player's buttons. It's off until you turn it on in **Settings > Advanced and reset > Local API**, where you also copy its token.
+
+| Request | What it does |
+|---|---|
+| `GET /api/v1/status` | What plays, its position, the volume, shuffle and repeat |
+| `POST /api/v1/play`, `pause`, `toggle`, `stop`, `next`, `prev` | The player's buttons |
+| `POST /api/v1/volume` with `{"volume": 40}` | The volume, 0 to 100 |
+| `POST /api/v1/seek` with `{"position_ms": 60000}` | Jumps to a moment in the song |
+| `POST /api/v1/shuffle` with `{"shuffle": true}` | Shuffle on or off |
+| `POST /api/v1/repeat` with `{"repeat": "all"}` | Repeat: `off`, `all` or `one` |
+| `GET /api/v1/cover` | The playing song's cover picture |
+
+```
+curl -H "Authorization: Bearer <token>" http://127.0.0.1:8889/api/v1/status
+curl -X POST -H "Authorization: Bearer <token>" http://127.0.0.1:8889/api/v1/toggle
+```
+
+In Windows PowerShell 5.1, `curl` is another command: type `curl.exe`.
+
+Only this computer can connect, unless you turn on access from your own network in the same place. Web pages can't use it. Anyone with the token can control the player: make a new one if it leaks.
+
+### For AI agents (MCP)
+
+The same API speaks [MCP](https://modelcontextprotocol.io) at `http://127.0.0.1:8889/mcp`, so an agent can answer "what's playing?" or "next song, a bit quieter". It has three tools: `get_status`, `control` (play, pause, toggle, stop, next, prev) and `set_volume`.
+
+**Settings > Advanced and reset > Local API** copies what to paste in your agent, token included:
+
+| Agent | What you get |
+|---|---|
+| Claude Code | `claude mcp add --transport http soranix http://127.0.0.1:8889/mcp --header "Authorization: Bearer <token>"` |
+| GitHub Copilot CLI | `copilot mcp add --transport http --header "Authorization: Bearer <token>" soranix http://127.0.0.1:8889/mcp` |
+| Gemini CLI | `gemini mcp add --scope user --transport http --header "Authorization: Bearer <token>" soranix http://127.0.0.1:8889/mcp` |
+| Codex | Lines for `~/.codex/config.toml` (`[mcp_servers.soranix]`, `url`, `http_headers`) |
+| VS Code, Cursor and others | A `"soranix"` entry (`type`, `url`, `headers`) for `servers` in VS Code's `mcp.json`, or `mcpServers` elsewhere |
+
+Soranix must be running with the local API on. It answers MCP clients of the 2026-07-28 revision and older ones that start with `initialize`. A new token means pasting the setup again.
 
 ---
 
@@ -221,7 +424,7 @@ Each script builds Soranix and packs it with GTK, GStreamer and everything else 
 
 ### Builds on GitHub
 
-[`build-rust.yml`](.github/workflows/build-rust.yml) does the same on GitHub's computers for all three systems, checks each package on a system without GTK and GStreamer, starts it, and runs the tests. It starts when something is pushed to a branch whose name begins with `rust-`. The packages are at the bottom of the run's page, under **Artifacts**; nothing is released.
+[`build-rust.yml`](.github/workflows/build-rust.yml) does the same on GitHub's computers for all three systems, checks each package on a system without GTK and GStreamer, starts it, and runs the tests. It starts when something is pushed to `main` or to a branch whose name begins with `rust-` (`[skip ci]` in the message skips it, `[only linux]`, `[only windows]` or `[only mac]` builds one). The packages are at the bottom of the run's page, under **Artifacts**; nothing is released.
 
 | Package | Needs |
 |---|---|
@@ -278,10 +481,18 @@ To try updates before anybody else gets them, build with `SORANIX_TEST_UPDATES=o
 
 ## Privacy
 
-- All settings, playlists, and cached metadata stay on your machine (`~/.config/soranix-native/` on Linux, `%LOCALAPPDATA%\soranix-native\` or `Soranix Data` in portable mode on Windows, `~/Library/Application Support/soranix-native/` on macOS). There is no Soranix server.
+- All settings, playlists, and cached metadata stay on your machine (`~/.config/soranix-native/` on Linux, `%LOCALAPPDATA%\soranix-native\` or `Soranix Data` in portable mode on Windows, `~/Library/Application Support/soranix-native/` on macOS). The only server of Soranix's own is a small one for SoundCloud: not signed in, your SoundCloud searches and the songs you play there are asked through it. It holds the app's key and saves nothing about you.
 - Visualizers analyze audio locally inside GStreamer; nothing is recorded or transmitted.
 - Local player reads only the folders and files you select.
 - Lyrics (LRCLIB), Last.fm scrobbling, Discord Rich Presence, and optional `yt-dlp` fallback are only contacted when used.
+
+---
+
+## Languages and translations
+
+Soranix speaks English, Swedish, Bahasa Melayu, Brazilian Portuguese and Russian: **Settings > General > Language**. The first start follows your system's language.
+
+Each language is one file in [`crates/soranix-native/assets/locales`](crates/soranix-native/assets/locales): the English text on the left, the translation on the right. A text that is missing shows in English. To add a language, add its file there and its name to `LANG` in [`popup.rs`](crates/soranix-native/src/desktop/popup.rs); `cargo test` says what is missing.
 
 ---
 
@@ -308,6 +519,8 @@ Thanks to everyone who helped build Soranix.
 - **[SDNick484](https://github.com/SDNick484)**: support for Linux distribution packages
 - **[ktxed](https://github.com/ktxed)**: sharp sizes on Retina screens
 - **[nowimhere3](https://github.com/nowimhere3)**: MilkDrop fullscreen across two screens
+
+The Rust version is based on [Alanquintana0/SonarixRust](https://github.com/Alanquintana0/SonarixRust). The history of Soranix (Electron) is part of this branch, too, so everyone who worked on it is among the contributors.
 
 Built with:
 

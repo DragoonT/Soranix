@@ -3,13 +3,13 @@ name: Build Soranix Rust
 # Builds the Rust version for Windows, Linux and Mac on GitHub's computers. The packages appear
 # at the bottom of the run's page, under "Artifacts". Nothing is released and no secret is used.
 #
-# It runs by itself when something is pushed to a branch whose name starts with "rust-". The
+# It runs by itself when something is pushed to main or to a branch whose name starts with "rust-". The
 # "Run workflow" button only shows once this file is on the repository's main branch, too.
 # "[skip ci]" in the last commit's message skips it.
 # "[only linux]" (or windows, or mac) there builds just that one.
 on:
   push:
-    branches: ["rust-*", "rust-*/**"]
+    branches: [main, "rust-*", "rust-*/**"]
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
     inputs:
