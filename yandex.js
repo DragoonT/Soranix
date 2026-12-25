@@ -1092,8 +1092,8 @@ YM_START.push(function () {
       border-color: var(--sk-c-divider) !important;
     }
     body.skinned #w-ymwave .led-btn.on {
-      background: var(--sk-c-selBg) !important;
-      color: var(--sk-c-itemFg) !important;
+      background: var(--sk-c-headBg) !important;
+      color: var(--sk-c-btnText) !important;
     }
     #w-ymwave .led-btn > span {
       position: static !important;
