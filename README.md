@@ -11,7 +11,7 @@ Eleven music services, one skinned player. Real Winamp and Windows Media Player 
 [![Discord](https://img.shields.io/badge/discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=12131f)](https://discord.gg/NGJ5wzVEd5)
 [![MIT license](https://img.shields.io/badge/license-MIT-B07CFF?style=for-the-badge&labelColor=12131f)](LICENSE)
 
-**[Download](#download)** · **[Services](#one-player-eleven-ways-to-listen)** · **[Skins](#your-winamp-skins-on-every-window)** · **[Visualizers](#42-visualizers-and-milkdrop)** · **[Lyrics](#lyrics-that-look-the-part)** · **[Setup](#one-time-setup)** · **[All features](#every-feature)** · **[Build it](#building-from-source-rust)** · **[Guide](docs/GUIDE.md)** · **[Website](https://soranix.pages.dev/)**
+**[Download](#download)** · **[Services](#one-player-eleven-ways-to-listen)** · **[Skins](#your-winamp-skins-on-every-window)** · **[Visualizers](#42-visualizers-and-milkdrop)** · **[Lyrics](#lyrics-that-look-the-part)** · **[Setup](#one-time-setup)** · **[All features](#every-feature)** · **[Build it](#building-from-source-rust)** · **[Guide](docs/GUIDE.md)** · **[Contributors](#credits)** · **[Website](https://soranix.pages.dev/)**
 
 <img src="docs/screenshots/hero.gif" alt="Soranix playing music while its skin and music service change: Spotify, YouTube Music, Jellyfin, Navidrome, SoundCloud, Plex, Yandex Music and local files" width="100%">
 
@@ -501,6 +501,33 @@ Each language is one file in [`crates/soranix-native/assets/locales`](crates/sor
 Thanks to everyone who helped build Soranix.
 
 **SORANIX**
+
+<table>
+<tr>
+<td align="center" width="16%"><a href="https://github.com/mixooo"><img src="https://avatars.githubusercontent.com/u/101706561?s=128&v=4" width="64" height="64" alt="mixooo"><br><sub><b>mixooo</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/Alanquintana0"><img src="https://avatars.githubusercontent.com/u/65621524?s=128&v=4" width="64" height="64" alt="Alanquintana0"><br><sub><b>Alanquintana0</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/HurryChocolate"><img src="https://avatars.githubusercontent.com/u/65304074?s=128&v=4" width="64" height="64" alt="HurryChocolate"><br><sub><b>HurryChocolate</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/UsefAyman"><img src="https://avatars.githubusercontent.com/u/148894319?s=128&v=4" width="64" height="64" alt="vzpr"><br><sub><b>vzpr</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/jasonkemm"><img src="https://avatars.githubusercontent.com/u/478188?s=128&v=4" width="64" height="64" alt="jasonkemm"><br><sub><b>jasonkemm</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/brandonpierce"><img src="https://avatars.githubusercontent.com/u/10343786?s=128&v=4" width="64" height="64" alt="brandonpierce"><br><sub><b>brandonpierce</b></sub></a></td>
+</tr>
+<tr>
+<td align="center" width="16%"><a href="https://github.com/zubir2k"><img src="https://avatars.githubusercontent.com/u/1905339?s=128&v=4" width="64" height="64" alt="zubir2k"><br><sub><b>zubir2k</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/seegerd89"><img src="https://avatars.githubusercontent.com/u/274584556?s=128&v=4" width="64" height="64" alt="seegerd89"><br><sub><b>seegerd89</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/guiserrao85"><img src="https://avatars.githubusercontent.com/u/351528161?s=128&v=4" width="64" height="64" alt="guiserrao85"><br><sub><b>guiserrao85</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/ChrisNourse"><img src="https://avatars.githubusercontent.com/u/16234527?s=128&v=4" width="64" height="64" alt="ChrisNourse"><br><sub><b>ChrisNourse</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/GhettoBarbieHoodRat"><img src="https://avatars.githubusercontent.com/u/248314180?s=128&v=4" width="64" height="64" alt="GhettoBarbieHoodRat"><br><sub><b>GhettoBarbieHoodRat</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/yeager"><img src="https://avatars.githubusercontent.com/u/1206564?s=128&v=4" width="64" height="64" alt="yeager"><br><sub><b>yeager</b></sub></a></td>
+</tr>
+<tr>
+<td align="center" width="16%"><a href="https://github.com/csekri"><img src="https://avatars.githubusercontent.com/u/33655751?s=128&v=4" width="64" height="64" alt="csekri"><br><sub><b>csekri</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/Breakerz"><img src="https://avatars.githubusercontent.com/u/11214149?s=128&v=4" width="64" height="64" alt="Breakerz"><br><sub><b>Breakerz</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/Yodalus"><img src="https://avatars.githubusercontent.com/u/163697398?s=128&v=4" width="64" height="64" alt="Yodalus"><br><sub><b>Yodalus</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/SDNick484"><img src="https://avatars.githubusercontent.com/u/1127798?s=128&v=4" width="64" height="64" alt="SDNick484"><br><sub><b>SDNick484</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/ktxed"><img src="https://avatars.githubusercontent.com/u/6363327?s=128&v=4" width="64" height="64" alt="ktxed"><br><sub><b>ktxed</b></sub></a></td>
+<td align="center" width="16%"><a href="https://github.com/nowimhere3"><img src="https://avatars.githubusercontent.com/u/227704344?s=128&v=4" width="64" height="64" alt="nowimhere3"><br><sub><b>nowimhere3</b></sub></a></td>
+</tr>
+</table>
 
 - **[mixooo](https://github.com/mixooo)**: made Soranix, and brought its features to Rust
 - **[Alanquintana0](https://github.com/Alanquintana0)** and **[HurryChocolate](https://github.com/HurryChocolate)**: started the app in Rust from scratch, together
