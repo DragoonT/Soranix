@@ -12,3 +12,10 @@
 *.jpeg binary
 *.wsz binary
 *.zip binary
+
+*.gif binary
+*.ttf binary
+
+# What GitHub counts for the languages of this repository
+*.rs linguist-detectable
+docs/** linguist-documentation
