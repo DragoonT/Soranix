@@ -437,6 +437,9 @@ pub fn read(d: &[u8], classic: &[u8], all: bool) -> Result<Skin, String> {
         _ => Err("This is a modern skin".into()),
     }
 }
+fn cursor(n: &str) -> bool {
+    n.strip_suffix(".cur").is_some_and(|k| super::cursor::NAMES.contains(&k))
+}
 /// What a skin has of its own beside the classic pictures.
 pub enum Modern {
     No,
@@ -454,7 +457,7 @@ pub struct Worn {
 pub fn read_any(d: &[u8], classic: &[u8], all: bool) -> Result<(Skin, Modern), String> {
     let known = |n: &str| {
         let pic = |e| n.strip_suffix(e).is_some_and(|k| PICTURES.contains(&k));
-        pic(".bmp") || pic(".png") || ["pledit.txt", "viscolor.txt", "region.txt"].contains(&n)
+        pic(".bmp") || pic(".png") || ["pledit.txt", "viscolor.txt", "region.txt"].contains(&n) || cursor(n)
     };
     let mut pics = HashMap::new();
     let (files, modern, worn) = match open(d, &|n| all || known(n))? {

@@ -9,6 +9,31 @@ pub(super) struct WindowGroup {
     raising: Cell<bool>,
     last_raise: Cell<Option<std::time::Instant>>,
 }
+/// Does something with a window and leaves the focus where it is. On Windows GTK takes the focus
+/// for every window that it shows or raises, so one click on the player went through all its
+/// windows, and a taskbar that hides itself came up each time. It only moves a window up that
+/// says it doesn't take the focus, and shows it without the focus only when told so.
+fn quietly(w: &gtk::Window, job: impl FnOnce()) {
+    let (takes, shown) = (w.accepts_focus(), w.gets_focus_on_map());
+    if cfg!(windows) {
+        w.set_accept_focus(false);
+        w.set_focus_on_map(false)
+    }
+    job();
+    w.set_accept_focus(takes);
+    w.set_focus_on_map(shown)
+}
+/// Brings a window above the others.
+fn lift(w: &gtk::Window) {
+    if let Some(gw) = w.window() {
+        quietly(w, || gw.raise())
+    }
+}
+/// Shows a window that was put away with the player.
+fn show_again(w: &gtk::Window) {
+    w.set_skip_taskbar_hint(true);
+    quietly(w, || w.show());
+}
 impl App {
     fn raise_group(&self) {
         if self.group.background.get()
@@ -26,21 +51,15 @@ impl App {
         self.group.last_raise.set(Some(std::time::Instant::now()));
         for w in &self.windows[1..] {
             if w.is_visible() {
-                if let Some(gw) = w.window() {
-                    gw.raise();
-                }
+                lift(w)
             }
         }
         for w in self.now.comments.get().into_iter().chain(self.milk_window()).chain(self.small_window()) {
             if w.is_visible() {
-                if let Some(gw) = w.window() {
-                    gw.raise();
-                }
+                lift(w)
             }
         }
-        if let Some(gw) = self.windows[0].window() {
-            gw.raise();
-        }
+        lift(&self.windows[0]);
         self.group.raising.set(false);
     }
     fn park_panels(&self) {
@@ -90,22 +109,16 @@ impl App {
         };
         for (w, visible) in self.windows.iter().zip(snapshot).skip(1) {
             if visible {
-                w.set_skip_taskbar_hint(true);
-                w.show();
+                show_again(w);
                 w.deiconify();
-                if let Some(gw) = w.window() {
-                    gw.raise();
-                }
+                lift(w)
             }
         }
         self.park_small(self.mini.borrow().is_some());
         if self.group.comments.replace(false) {
             if let Some(w) = self.now.comments.get() {
-                w.set_skip_taskbar_hint(true);
-                w.show();
-                if let Some(gw) = w.window() {
-                    gw.raise();
-                }
+                show_again(w);
+                lift(w)
             }
         }
         if self.group.milk.replace(false) && !self.milk_seen() {
@@ -131,10 +144,18 @@ impl App {
                     } else {
                         a.restore_panels();
                         a.raise_group();
+                        a.blink();
+                        a.run_now_button();
                     }
                 }
             }
             glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(self);
+        self.views[0].connect_map(move |_| {
+            if let Some(a) = weak.upgrade() {
+                a.blink();
+            }
         });
         // Raising the taskbar item brings all visible panels above other apps
         // without calling present() on skip-taskbar panels.

@@ -186,12 +186,12 @@ Type `artist:"Nas"`, `album:"Illmatic"`, `track:"One Love"` or `year:1990-1999`,
 ### Sort a list
 <!-- words: order arrange alphabetical column -->
 
-Click a column's name in the library. Click it again to turn the order around. Your playlist on the service doesn't change.
+Click a column's name in the library. Click again to reverse the order, or a third time to restore the original order of a service playlist. Album lists show a **Year** column when a release year is available. **Date added** shows for your own files (the day the file came to this computer) and for songs that a service sends with a date: Spotify playlists and Liked Songs, SoundCloud likes, Jellyfin, Navidrome, Plex and Yandex Music. YouTube Music sends no dates. Songs without a date stay at the end.
 
 ### Play something you copied: links
-<!-- go: set:general; tip; words: url paste open spotify youtube soundcloud -->
+<!-- go: set:general; tip; words: url paste open spotify youtube soundcloud yandex -->
 
-Copy a Spotify, YouTube Music or SoundCloud link and press `Ctrl+V` in Soranix, or drag the link onto it.
+Copy a Spotify, YouTube Music, SoundCloud or Yandex Music link and press `Ctrl+V` in Soranix, or drag the link onto it. YouTube addresses of the form `youtube.com/live/…` work too.
 
 Settings > General > **Links** can also ask to play every music link you copy.
 
@@ -253,6 +253,8 @@ Main menu > **My lists** has all of them, to play, rename or download.
 <!-- words: create edit rename delete spotify new reorder drag -->
 
 Press `Ctrl+N` for a new one. Right-click a song > **Add to playlist...**. In playlists you own, drag songs to reorder them; right-click a playlist to edit or delete it. What's possible depends on the service.
+
+On Spotify, right-click a playlist you own and choose **Make collaborative** or **Stop collaborating**. Making it collaborative also makes it private. Spotify can decline the change. Soranix shows what happened and keeps the last confirmed setting.
 
 ### Bring in a playlist from another app
 <!-- go: mylists; tip; words: import csv exportify tunemymusic soundiiz transfer move -->
@@ -333,12 +335,14 @@ Right-click it to choose bars, a line, or off. Click it to open MilkDrop.
 
 Click the small visualizer on the player, or main menu > **MilkDrop window**. Double-click the picture for full screen, and press `Esc` to leave. `Space` brings the next picture, `Backspace` the one before, `R` a random one.
 
+On Windows and Linux with X11, right-click MilkDrop > **Full screen across two displays** to span two displays that share an edge and use the same display scale. Press `Esc` to return to the window.
+
 ### Get more MilkDrop presets
-<!-- go: presets; tip; words: download butterchurn new pictures more -->
+<!-- go: presets; tip; words: download butterchurn new pictures more folder remove -->
 
-Right-click MilkDrop > **Get more presets...**. A window with more than 1,700 opens: click one, and Soranix gets it and plays it at once. **Surprise me** picks one for you.
+Right-click MilkDrop > **Get more presets...**. The **Get MilkDrop presets** window opens with more than 1,700 presets to search. Click one to try it in MilkDrop without keeping it. Press **Add** to keep it, or **Add all** to download every new preset in your search. Press **Remove** (or right-click > **Remove this preset**) to take an added preset off again, and **Open the presets folder** to view the files.
 
-You can also drop classic Winamp `.milk` files on MilkDrop. A few of them stay black, because they need pictures of their own.
+You can also drop classic Winamp `.milk` files or Butterchurn `.json` presets on MilkDrop. Some presets need their own images to draw correctly.
 
 ### Keep the presets you like
 <!-- go: milkdrop; words: favorite favourite star hold stay -->
@@ -348,7 +352,7 @@ Press `F` while one plays to make it a favorite, and `L` to keep it on the scree
 ### Lyrics on the visualizers
 <!-- go: set:lyrics; words: words comments text picture -->
 
-Right-click MilkDrop > **Lyrics on the picture**. For the Visualizer window, Settings > Lyrics and visualizers has a switch for lyrics and one for comments.
+Right-click MilkDrop and choose **Lyrics on the picture** or **Comments on the picture**. For the Visualizer window, Settings > Lyrics and visualizers also has switches for lyrics and comments.
 
 ## Sound
 
@@ -423,7 +427,7 @@ After that, Soranix connects by itself.
 ### YouTube Music
 <!-- words: google login sign in yt liked -->
 
-It works without an account. Sign in from the library to get your Liked Music, your saved albums and your playlists.
+It works without an account. Sign in from the library to get your Liked Music, saved albums and playlists. Use the thumbs in Now Playing or the song menu. In the song menu, choose **Add to YouTube Music playlist…** to add it to one of your lists.
 
 ### SoundCloud
 <!-- words: login sign in likes browser go+ -->
@@ -434,6 +438,8 @@ Searching and playing work without an account. For your likes and playlists, pre
 <!-- tip; words: local mp3 flac folder add files computer -->
 
 Pick **Local** with the logo, then drop files or folders on Soranix, or use main menu > **Add folder...**. MP3, FLAC, M4A, OGG, Opus and WAV work. New files in your folders show up by themselves.
+
+Right-click a song and choose **Remove from My music** to take it out of the library while keeping the file.
 
 ### Radio
 <!-- words: station stream live url podcast tunein genre country -->
@@ -449,6 +455,11 @@ Pick yours with the logo and sign in from the library. Navidrome also covers oth
 <!-- words: station thumbs usa -->
 
 Only in the USA. Your stations are at the left of the library. Right-click a song for **Thumbs up**, **Thumbs down** and **I'm tired of this song**.
+
+### Yandex Music
+<!-- go: services; words: yandex wave my wave oauth token music.yandex.ru -->
+
+Pick Yandex Music with the logo, then press **Sign in to Yandex Music** in the library (or **Paste token...** to sign in from your own browser; on Linux, use **Paste token...**). Once connected, **My Wave**, **My Wave settings...**, **Liked songs**, **Favorite artists**, **Favorite albums**, and **Playlists** are on the left of the library, along with search and lyrics.
 
 ### Show your music on Discord
 <!-- go: set:service; words: status rich presence activity -->
@@ -539,7 +550,17 @@ Put an empty file called `portable.txt` next to Soranix's program. Settings, log
 ### Find any setting
 <!-- go: set:; words: options preferences search -->
 
-Press `Ctrl+P` and type a word in **Find a setting**.
+Press `Ctrl+P` to open Settings and `Ctrl+F` to focus **Find a setting**. Search by name or description in your language or in English. Results are grouped by page, including settings inside submenus. Press `Esc` to clear the search and return to the current page.
+
+### After Soranix closes unexpectedly
+<!-- go: set:; words: crashed crash log report -->
+
+On the next start, Soranix offers to open the folder with `soranix.log`. You can open it later from Settings > General > **Open the log folder**. The file keeps up to 256 KiB of local reports with the time, Soranix version, system, and what went wrong. A MilkDrop renderer failure is recorded there too and music keeps playing.
+
+### Read the Rust release history
+<!-- words: version history release notes changelog update about -->
+
+Open the main menu > **About Soranix** > **Version history**. The notes for the Rust beta are included in the app and can be read offline.
 
 ### No sound
 <!-- go: set:sound; words: silent quiet mute speakers -->

@@ -301,6 +301,18 @@ impl App {
 
     // ---- the song -----------------------------------------------------------------------------
 
+    /// Whether the visualizer or MilkDrop shows comments.
+    fn comments_on_top(&self) -> bool {
+        let cfg = self.cfg.borrow();
+        cfg.overlay_comments || cfg.milk.comments && self.milk_seen()
+    }
+    /// The comment to show over a picture, so far into the song.
+    pub(super) fn comment_at(&self, time: u64) -> Option<String> {
+        const EACH: u64 = 8_000_000_000;
+        let feed = self.comments_feed.borrow();
+        let i = (time / EACH).checked_rem(feed.len() as u64)?;
+        feed.get(i as usize).cloned()
+    }
     fn comments_seen(&self) -> bool {
         self.now.comments.get().is_some_and(|w| w.is_visible())
     }
@@ -333,7 +345,7 @@ impl App {
     /// The song that plays has changed, or begins again. `now`: the user waits for them.
     pub(super) fn song_comments(self: &Rc<Self>, now: bool) {
         let chat = &self.now.chat;
-        if !self.comments_seen() && !self.cfg.borrow().overlay_comments {
+        if !self.comments_seen() && !self.comments_on_top() {
             // (whoever opens the window asks)
             return;
         }
@@ -526,7 +538,7 @@ impl App {
         chat.said.set(0);
         let Some(data) = data else { return };
         if tube {
-            if self.cfg.borrow().overlay_comments {
+            if self.comments_on_top() {
                 let data = data.borrow();
                 let items = data["items"].as_array().into_iter().flatten();
                 let texts = items.filter_map(|r| r["text"].as_str()).take(50);
@@ -564,7 +576,7 @@ impl App {
         if let Some(parts) = chat.parts.get() {
             lines[from..upto].iter().for_each(|l| parts.log.add(l))
         }
-        if self.cfg.borrow().overlay_comments {
+        if self.comments_on_top() {
             let last = &lines[upto - 1];
             let text = format!("<{}> {}", last.user, last.text);
             self.comments_feed
@@ -575,7 +587,7 @@ impl App {
     pub(super) fn comments_tick(self: &Rc<Self>) {
         let chat = &self.now.chat;
         let seen = self.comments_seen();
-        if !seen && !self.cfg.borrow().overlay_comments {
+        if !seen && !self.comments_on_top() {
             return;
         }
         // (a song can also change without being started here; a video that gives way to its

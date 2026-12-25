@@ -1,3 +1,4 @@
+pub mod cursor;
 mod colors;
 #[cfg(test)]
 mod export;
@@ -109,6 +110,8 @@ impl Sheet {
 pub struct Sheets {
     map: HashMap<String, Sheet>,
     pub look: Look,
+    /// The files of its mouse cursors, by name.
+    pub cursors: HashMap<String, Vec<u8>>,
     palette: SkinPalette,
     logo: RefCell<Option<(usize, Pixbuf)>>,
     /// What a modern skin has beside the classic pictures: whoever puts the skin on takes it.
@@ -439,12 +442,16 @@ fn dress(bytes: &[u8], framed: bool) -> Result<Sheets, String> {
         }
     };
     let palette = SkinPalette::of(&look.colors);
+    let cursors = std::mem::take(&mut own.files).into_iter();
+    let cursors = cursors.filter_map(|(n, b)| Some((n.strip_suffix(".cur")?.to_owned(), b)));
+    let cursors = cursors.collect();
     let pics = own.pics.drain();
     let pieces = look.pieces.iter().map(|(k, p)| (k.clone(), p.clone()));
     let map = pics.chain(pieces).map(|(k, p)| (k, Sheet::new(p)));
     Ok(Sheets {
         map: map.collect(),
         look,
+        cursors,
         palette,
         logo: RefCell::default(),
         modern: RefCell::new(modern),

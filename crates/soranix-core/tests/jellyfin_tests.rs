@@ -29,6 +29,7 @@ struct Server {
 fn audio(id: &str) -> Value {
     json!({"Id":id,"Type":"Audio","Name":format!("Song {id}"),"Artists":["Artist"],"Album":"Album",
         "AlbumId":"al1","AlbumPrimaryImageTag":"tag","RunTimeTicks":1800000000u64,
+        "DateCreated":"2026-01-02T00:00:00.1234567Z",
         "UserData":{"IsFavorite":id=="s1"},"PlaylistItemId":format!("entry-{id}"),
         "MediaSources":[{"Container":"flac","Size":42}]})
 }
@@ -280,6 +281,7 @@ async fn search_discover_and_lists_use_the_players_shapes() {
     ] {
         let v = s.call(f, json!([id])).await.unwrap();
         assert!(!v.as_array().unwrap().is_empty(), "{f}");
+        assert_eq!(v[0]["added"], 1_767_312_000, "{f}");
     }
     assert_eq!(
         s.call("playlists", json!([])).await.unwrap()[0]["name"],

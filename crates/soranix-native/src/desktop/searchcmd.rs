@@ -42,6 +42,16 @@ fn years(v: &str) -> Option<(u32, u32)> {
     let (a, b): (u32, u32) = (year(a)?, year(b)?);
     Some((a.min(b), a.max(b)))
 }
+/// Album rows can already carry the release year in their subtitle.
+pub(super) fn album_year(t: &Track) -> Option<u32> {
+    if t.kind != "album" {
+        return None;
+    }
+    t.artist.rsplit('•').find_map(|part| {
+        let (a, b) = years(part.trim())?;
+        (a == b && a > 0).then_some(a)
+    })
+}
 /// `name:` at the start of `s`, and what follows the colon.
 fn command(s: &str) -> Option<(&'static str, &str)> {
     NAMES.iter().find_map(|n| {
@@ -191,7 +201,7 @@ fn fits(t: &Track, c: &Cmd) -> Option<bool> {
         "track" => (t.kind == "track").then(|| text(&t.title)).flatten(),
         "year" => {
             let (from, to) = years(&c.value)?;
-            let year: u32 = t.artist.rsplit('•').find_map(|p| years(p.trim()))?.0;
+            let year = t.artist.rsplit('•').find_map(|p| years(p.trim()))?.0;
             (t.kind != "track").then_some((from..=to).contains(&year))
         }
         _ => None,

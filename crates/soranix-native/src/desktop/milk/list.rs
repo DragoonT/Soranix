@@ -53,25 +53,45 @@ pub fn find(all: &[String], words: &str, favorites: &[String]) -> Vec<String> {
     found.sort_by_key(|id| !favorites.contains(id));
     found
 }
+/// Whether the user's own file can be a preset, by its name.
+pub fn can_be(file: &str) -> bool {
+    ends_in(file, "milk") || ends_in(file, "json")
+}
+fn ends_in(file: &str, end: &str) -> bool {
+    Path::new(file).extension().is_some_and(|e| e.eq_ignore_ascii_case(end))
+}
+/// Reads a saved Butterchurn JSON preset from disk with the same size cap as downloads.
+pub(super) fn read_json_file(path: &Path) -> Result<Preset, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(more::MAX_PRESET_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > more::MAX_PRESET_BYTES {
+        return Err("preset is too big".into());
+    }
+    more::parse_preset(&bytes)
+}
 /// Reads one. (On a thread: files can be slow.)
 pub fn read(id: &str) -> Result<Preset, String> {
-    match own().get(id) {
-        Some(v) => from_value(v),
-        None if more::file(id).is_some() => {
-            let text = std::fs::read(more::file(id).unwrap_or_default()).map_err(|e| e.to_string())?;
-            from_value(&serde_json::from_slice(&text).map_err(|e| e.to_string())?)
-        }
-        None => {
-            let file = std::fs::File::open(id).map_err(|e| e.to_string())?;
-            let mut bytes = vec![];
-            file.take(milk::LARGEST as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            let (preset, left_out) = milk::read(&bytes)?;
-            for what in left_out {
-                eprintln!("MilkDrop: {id}: left out: {what}")
-            }
-            Ok(preset)
-        }
+    if let Some(v) = own().get(id) {
+        return from_value(v);
     }
+    if let Some(path) = more::file(id) {
+        return read_json_file(&path);
+    }
+    // (in the form the ones in the program have, as Soranix (Electron) keeps its own)
+    if ends_in(id, "json") {
+        return read_json_file(Path::new(id));
+    }
+    let file = std::fs::File::open(id).map_err(|e| e.to_string())?;
+    let mut bytes = vec![];
+    file.take(milk::LARGEST as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    let (preset, left_out) = milk::read(&bytes)?;
+    for what in left_out {
+        eprintln!("MilkDrop: {id}: left out: {what}")
+    }
+    Ok(preset)
 }
 
 /// What was shown, to go back.
@@ -179,6 +199,23 @@ fn next_back_and_random() {
     assert_eq!((p.random(&one, &mut dice), p.next(&one)), (Some("a".into()), Some("a".into())));
 }
 #[test]
+fn an_own_json_preset_is_read_and_another_json_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str, text: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let (name, preset) = own().iter().next().unwrap();
+    let mine = file("Mine.JSON", preset.to_string().as_bytes());
+    assert!(can_be(&mine) && can_be("a.milk") && !can_be("a.mp3") && !can_be("json"));
+    assert_eq!(title(&mine), "Mine");
+    let (a, b) = (read(&mine).unwrap(), read(name).unwrap());
+    assert_eq!((a.warp, a.comp), (b.warp, b.comp));
+    assert!(read(&file("settings.json", b"{\"volume\": 1}")).is_err());
+    assert!(read(&file("broken.json", b"{")).is_err());
+}
+#[test]
 fn the_presets_in_the_program_are_found_and_can_be_read() {
     let all = all(&["C:/not/there.milk".into()]);
     assert!((55..=70).contains(&all.len()), "{}", all.len());
@@ -195,4 +232,18 @@ fn the_presets_in_the_program_are_found_and_can_be_read() {
     let found = find(&all, " ", std::slice::from_ref(&last));
     assert_eq!((found.len(), &found[0]), (all.len(), &last));
     assert!(find(&all, "nothing like it", &[]).is_empty());
+}
+#[test]
+fn saved_json_presets_obey_the_size_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("good.json");
+    std::fs::write(&good, br#"{"baseVals":{"zoom":1.0},"waves":[],"shapes":[],"warp":"","comp":""}"#).unwrap();
+    assert!(read_json_file(&good).is_ok());
+
+    let huge = dir.path().join("huge.json");
+    let mut pad = vec![b' '; more::MAX_PRESET_BYTES + 64];
+    let head = br#"{"baseVals":{"zoom":1.0},"waves":[],"shapes":[],"warp":"","comp":""}"#;
+    pad[..head.len()].copy_from_slice(head);
+    std::fs::write(&huge, &pad).unwrap();
+    assert!(read_json_file(&huge).is_err());
 }

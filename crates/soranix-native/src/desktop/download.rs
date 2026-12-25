@@ -827,7 +827,7 @@ impl App {
         })
     }
 }
-fn open_folder(dir: &Path) -> bool {
+pub(super) fn open_folder(dir: &Path) -> bool {
     #[cfg(windows)]
     return std::process::Command::new("explorer.exe").arg(dir).spawn().is_ok();
     #[cfg(not(windows))]

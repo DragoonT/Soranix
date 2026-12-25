@@ -1198,7 +1198,10 @@ mod tests {
         }
         if path == "/v1/me/tracks" {
             let body = json!({
-                "items": [{ "track": fake_track_json("5555555555555555555555", "Liked Song") }],
+                "items": [{
+                    "track": fake_track_json("5555555555555555555555", "Liked Song"),
+                    "added_at": "2026-01-02T00:00:00Z"
+                }],
                 "next": null
             })
             .to_string();
@@ -1206,6 +1209,12 @@ mod tests {
             return;
         }
         if let Some(rest) = path.strip_prefix("/v1/playlists/") {
+            if method == "PUT" && !rest.contains('/') {
+                let forbidden = state.lock().unwrap().forbidden_playlists.contains(rest);
+                let code = if forbidden { 403 } else { 200 };
+                write_http_response(stream, code, "application/json", &[], "{}").await;
+                return;
+            }
             if let Some(id) = rest.strip_suffix("/items") {
                 let forbidden = state.lock().unwrap().forbidden_playlists.contains(id);
                 if forbidden {
@@ -1224,8 +1233,16 @@ mod tests {
                     write_http_response(stream, 200, "application/json", &[], body).await;
                     return;
                 }
+                let items = if id == "4444444444444444444448" {
+                    vec![]
+                } else {
+                    vec![json!({
+                        "item": fake_track_json("6666666666666666666666", "Playlist Song"),
+                        "added_at": "2025-11-02T00:00:00Z"
+                    })]
+                };
                 let body = json!({
-                    "items": [{ "item": fake_track_json("6666666666666666666666", "Playlist Song") }],
+                    "items": items,
                     "next": null
                 })
                 .to_string();
@@ -2172,6 +2189,45 @@ mod tests {
     // ---- 9. Request-count measurements against pretend server ----
 
     #[tokio::test]
+    async fn collaborative_playlists_send_one_write_per_change() {
+        let mut state = PretendState::default();
+        state.valid_access_tokens.insert("fixture".into());
+        let own = "4444444444444444444444";
+        let shared = "4444444444444444444445";
+        state.forbidden_playlists.insert(shared.into());
+        let server = PretendSpotify::start(state).await;
+        let endpoints = server.endpoints();
+        let gate = RefreshGate::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = limit::Answers::new(tmp.path().join("cache"));
+        let tok = Token {
+            access: "fixture".into(),
+            auth: SpotifyAuth::OAuth { client_id: "1".repeat(32), refresh: String::new() },
+            until: Instant::now() + Duration::from_secs(600),
+        };
+        let owner = json!({"owner": {"id": "me"}, "collaborative": true});
+        assert!(spotify::owns_playlist(&owner, Some("me")));
+        assert!(!spotify::owns_playlist(&owner, Some("another")));
+        assert!(!spotify::owns_playlist(&owner, None));
+        for on in [true, false] {
+            assert!(spotify::set_collaboration_with(&tok, own, on, &kept, &gate, &endpoints, &|_| {}).await.is_ok());
+        }
+        let refused =
+            spotify::set_collaboration_with(&tok, shared, true, &kept, &gate, &endpoints, &|_| {})
+                .await.err().expect("the fixture refuses this playlist");
+        assert!(refused.contains("Spotify refused"));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 3);
+        let changes: Vec<_> = requests[..2].iter().map(|r| {
+            let (method, body) = r.change.as_ref().unwrap();
+            assert_eq!(method, "PUT");
+            assert_eq!(r.path, format!("/v1/playlists/{own}"));
+            serde_json::from_str::<Value>(body).unwrap()
+        }).collect();
+        assert_eq!(changes, [json!({"collaborative": true, "public": false}), json!({"collaborative": false})]);
+    }
+
+    #[tokio::test]
     async fn request_counts_for_common_flows() {
         let mut st = PretendState::default();
         st.valid_access_tokens.insert("tok-count".into());
@@ -2193,7 +2249,7 @@ mod tests {
             until: Instant::now() + Duration::from_secs(600),
         };
 
-        // Flow 1: Sign-in -> full library (verify_me, playlists, concurrent prefetch + liked).
+        // Signing in prepares the sidebar. The Liked Songs page comes when the library loads.
         let (aid, _, _) = verify_me(&tok, &endpoints, &kept).await.unwrap();
         assert_eq!(aid.as_deref(), Some("demo_user_1"));
         let lists_url = format!("{}/me/playlists?limit=50", endpoints.api_base);
@@ -2209,33 +2265,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let liked_url = format!("{}/me/tracks?limit=50", endpoints.api_base);
-        let (l1, l2) = tokio::join!(
-            catalog::spotify_get_with(
-                &tok,
-                &liked_url,
-                &[],
-                &kept,
-                &gate,
-                &in_flight,
-                &endpoints,
-                &noop,
-            ),
-            catalog::spotify_get_with(
-                &tok,
-                &liked_url,
-                &[],
-                &kept,
-                &gate,
-                &in_flight,
-                &endpoints,
-                &noop,
-            ),
-        );
-        assert!(l1.is_ok() && l2.is_ok());
-        assert_eq!(server.count_prefix("/v1/"), 3, "me + playlists + coalesced liked");
+        assert_eq!(server.count_prefix("/v1/"), 2, "me + playlists");
 
-        // Flow 2: Opening Liked Songs again hits fresh cache (0 new Web API requests).
+        // Opening Liked Songs twice costs one page in total.
         let before = server.count_prefix("/v1/");
         let liked_item = Track {
             service: catalog::SP,
@@ -2243,20 +2275,16 @@ mod tests {
             title: "Liked Songs".into(),
             ..Track::empty()
         };
-        let (rows, _, _) = spotify::page_with(
-            &tok,
-            &liked_item,
-            None,
-            &kept,
-            &gate,
-            &in_flight,
-            &endpoints,
-            &noop,
-        )
-        .await
-        .unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(server.count_prefix("/v1/") - before, 0);
+        for _ in 0..2 {
+            let (rows, _, _) = spotify::page_with(
+                &tok, &liked_item, None, &kept, &gate, &in_flight, &endpoints, &noop,
+            )
+            .await
+            .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].added.is_some());
+        }
+        assert_eq!(server.count_prefix("/v1/") - before, 1);
 
         // Flow 3: Opening an owned playlist twice -> 1 Web API request total.
         let before = server.count_prefix("/v1/");
@@ -2282,9 +2310,22 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(rows.len(), 1);
+            assert!(rows[0].added.is_some());
             assert!(!part);
         }
         assert_eq!(server.count_prefix("/v1/") - before, 1);
+
+        // An empty playlist is a successful answer and needs no public fallback.
+        let before_embed = server.count_prefix("/embed/");
+        let empty_pl = Track { id: "4444444444444444444448".into(), ..own_pl };
+        let (rows, next, _, part) = spotify::open_item_page_with(
+            Some(&tok), &empty_pl, None, &server.base_url, &kept,
+            &gate, &in_flight, &endpoints, &noop,
+        )
+        .await
+        .unwrap();
+        assert!(rows.is_empty() && next.is_none() && !part);
+        assert_eq!(server.count_prefix("/embed/"), before_embed);
 
         // Flow 4: Opening a non-owned playlist twice (403 -> cached embed) -> 1 Web API + 1 embed.
         let before_api = server.count_prefix("/v1/");
@@ -2342,9 +2383,10 @@ mod tests {
             .unwrap();
         assert!(search_req.query.contains("limit=10"), "{}", search_req.query);
 
-        // Flow 6: Album link open (< 100 tracks in public embed) -> 0 Web API requests.
+        // An album link with a short list shares one public request on repeated opens.
         let before_api = server.count_prefix("/v1/");
-        let (_, rows, _) = spotify::open_with(
+        let before_embed = server.count_prefix("/embed/");
+        let open_album = || spotify::open_with(
             Some(tok.clone()),
             "album",
             "2222222222222222222222",
@@ -2354,11 +2396,13 @@ mod tests {
             &in_flight,
             &endpoints,
             &noop,
-        )
-        .await
-        .unwrap();
-        assert_eq!(rows.len(), 12);
+        );
+        let (first, second) = tokio::join!(open_album(), open_album());
+        assert_eq!(first.unwrap().1.len(), 12);
+        assert_eq!(second.unwrap().1.len(), 12);
+        assert_eq!(open_album().await.unwrap().1.len(), 12);
         assert_eq!(server.count_prefix("/v1/") - before_api, 0);
+        assert_eq!(server.count_prefix("/embed/") - before_embed, 1);
 
         // Flow 7: Artist albums OAuth uses limit=10 (Personal Tier 2026 cap).
         let before = server.count_prefix("/v1/");

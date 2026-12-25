@@ -82,7 +82,7 @@ impl App {
         let n = &self.now_bars;
         let shown = |a: &App| {
             let there = a.now_bars.button.borrow();
-            there.as_ref().is_some_and(|b| b.is_mapped())
+            a.on_show(3) && there.as_ref().is_some_and(|b| b.is_mapped())
         };
         let draw = |a: &App| {
             if let Some(b) = a.now_bars.button.borrow().as_ref() {

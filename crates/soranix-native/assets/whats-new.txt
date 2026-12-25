@@ -4,6 +4,9 @@ PLAYER
 • The playlist and the position come back at the next start
 • Links from Spotify, YouTube Music and SoundCloud open in Soranix: paste, drop or search
 • A queue window, song info with the cover, Winamp playlists with titles
+• Short streams can pick up from where they stopped. Repeat goes on when the last song can't play, and a failed song doesn't count as a skip.
+• Soranix keeps the settings and playlist entries it can read from a damaged file.
+• Hidden or paused displays do less work. Normal system shutdowns clear the crash marker.
 
 LIBRARY
 • Favorites and Recent across all your services
@@ -11,20 +14,33 @@ LIBRARY
 • My lists: mix songs of all services, or import a playlist from another program (CSV)
 • About the artist: right-click a song, or click the name in Now Playing
 • Jellyfin, larger lists, playlists to rename, reorder and delete
+• Yandex Music: My Wave with mood, character and language settings, liked songs, favorite artists and albums, playlists, search and lyrics
 • Spotify: likes, playlist changes, next songs prepared; another version plays when a song is not available in your country
+• YouTube Music: thumbs up and down, add to your playlists, open live links, and keep playing after your list ends
+• Pin playlists, remove a song from My music, and click a library column a third time to restore the list's order
+• Sort albums by year when it's available. Spotify artists can be followed or unfollowed.
+• Spotify reuses more answers. You can change collaboration on a playlist you own.
+• Sort by Date added: your own files, and songs of Spotify, SoundCloud, Jellyfin, Navidrome, Plex and Yandex Music that come with a date
+• More of the Library uses the language you picked.
 
 LYRICS
 • Timing kept per song, "Sync" by clicking the line being sung, a list of lyrics to pick from
 
 LOOK
 • MilkDrop: 62 presets, your own .milk files, favorites, full screen, and the lyrics on the picture if you like
+• Get MilkDrop presets: search over 1,700 free presets, click to try one without keeping it, Add or Add all, remove them again, and open the presets folder
 • MilkDrop gives all its memory back as soon as you close it, and minimized windows cost next to nothing
 • Classic skins colour the playlist, the visualizer and the frames of the other windows
+• Classic skin cursors are optional. MilkDrop opens .json presets and can show comments.
+• MilkDrop can fill two touching displays at the same scale on Windows and X11. About Soranix includes Rust version history you can read offline.
 
 WINDOWS
 • Media keys, the system's media display, taskbar buttons, start with Windows, a single copy, lower music while someone talks
+• A taskbar that hides itself stays hidden while you use Soranix
 • A new Soranix starts in the language of your system
 • New versions install themselves when you say yes; settings and logins stay
+• Find settings by name or description in your language or English. Ctrl+F focuses the search, and Esc clears it.
+• After an unexpected close, Soranix can open its local crash log folder. Find it later in Settings > General.
 
 SHARING
 • Discord shows the cover and how far the song is; Last.fm songs wait on this computer while you are offline

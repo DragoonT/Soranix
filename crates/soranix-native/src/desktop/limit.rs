@@ -70,6 +70,7 @@ pub struct Answers {
     held: Mutex<Option<bool>>,
     /// The kind of request that was held back last.
     held_kind: Mutex<String>,
+    held_changed: tokio::sync::watch::Sender<()>,
     line: Mutex<Line>,
     /// Serializes callers sitting out a short wait on this store.
     turn: tokio::sync::Mutex<()>,
@@ -156,6 +157,7 @@ impl Answers {
             known: Mutex::new(known),
             held: Mutex::new(None),
             held_kind: Default::default(),
+            held_changed: tokio::sync::watch::channel(()).0,
             line: Default::default(),
             turn: tokio::sync::Mutex::new(()),
         };
@@ -334,6 +336,7 @@ impl Answers {
         let v = key.and_then(|k| self.read(k));
         let mut held = self.held.lock().unwrap();
         *held = Some(v.is_some() || *held == Some(true));
+        self.held_changed.send_replace(());
         v
     }
     fn read(&self, key: &str) -> Option<Value> {
@@ -396,8 +399,31 @@ impl Answers {
     }
 }
 impl App {
-    /// Counts the wait down in the library, once a second.
-    pub(super) fn limit_tick(self: &Rc<Self>) {
+    pub(super) fn watch_spotify_wait(self: &Rc<Self>) {
+        let mut changes = answers().held_changed.subscribe();
+        self.views[3].connect_map(|_| answers().held_changed.send_replace(()));
+        self.views[3].connect_unmap(|_| answers().held_changed.send_replace(()));
+        self.windows[3].connect_window_state_event(|_, event| {
+            if event.changed_mask().contains(gtk::gdk::WindowState::ICONIFIED) {
+                answers().held_changed.send_replace(());
+            }
+            glib::Propagation::Proceed
+        });
+        let app = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            while let Some(delay) = app.upgrade().map(|a| a.limit_tick()) {
+                match delay {
+                    Some(seconds) => tokio::select! {
+                        _ = glib::timeout_future_seconds(seconds) => {}
+                        changed = changes.changed() => if changed.is_err() { break },
+                    },
+                    None => if changes.changed().await.is_err() { break },
+                }
+            }
+        });
+    }
+    /// Updates the visible countdown or waits until the service is due to answer again.
+    fn limit_tick(self: &Rc<Self>) -> Option<u32> {
         let held = answers().held();
         let shows = self.lib.status.text();
         let ours = self.limit_says.borrow().as_ref().is_some_and(|s| *s == shows);
@@ -406,7 +432,7 @@ impl App {
             .flatten()
         else {
             self.limit_says.take();
-            return;
+            return None;
         };
         let left = answers().left_held(tok.app_id());
         if left == 0 {
@@ -420,12 +446,12 @@ impl App {
                         self.spotify_bootstrap()
                     }
                     let empty = self.lib.rows.borrow().is_empty();
-                    if empty && self.lib.heading.text() == "Liked Songs" {
+                    if empty && self.lib.title() == "Liked Songs" {
                         self.spotify_liked(None)
                     }
                 }
             }
-            return;
+            return None;
         }
         if let Some(saved) = held {
             self.limit_saved.set(saved)
@@ -446,6 +472,7 @@ impl App {
         }
         // Something else is shown now: stay quiet, but notice the end.
         self.limit_says.replace(Some(text));
+        Some(if self.on_show(3) { 1 } else { left as u32 })
     }
 }
 
@@ -453,6 +480,18 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn only_a_held_request_wakes_the_wait_display() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Answers::new(dir.path().to_path_buf());
+        let mut changes = a.held_changed.subscribe();
+        a.wait("mine", Some(30));
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(a.saved(None, "/me/tracks"), None);
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        assert!(!changes.has_changed().unwrap());
+    }
     #[test]
     fn answers_are_kept_and_the_wait_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();

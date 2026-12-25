@@ -1,0 +1,16 @@
+1.0.351 · 2026-12-25
+Yandex Music is here: My Wave, liked songs, artists, albums, playlists, search and lyrics.
+YouTube Music: thumbs up and down, songs into your own playlists, live links, and music that goes on after your list.
+Library: pin playlists, sort by date added and by year, remove one song from My music, follow Spotify artists.
+MilkDrop: try presets before you keep them, .json presets, comments on the picture, and full screen over two displays.
+A taskbar that hides itself stays hidden while you use Soranix. A song that is cut off goes on where it stopped, and a damaged settings file no longer costs you everything.
+
+1.0.350 · 2026-12-25
+The first Rust beta download for Windows and Linux. It runs alongside Soranix (Electron), with its own settings and sign-in.
+The library includes Favorites and Recent across services, playlists that can mix services, and pages about artists.
+MilkDrop can open your own .milk presets. The player announces updates and installs them when you say yes.
+
+1.0.349 · 2026-12-22
+The GTK player starts sooner, uses less processor time while playing, and reads large music folders in the background.
+Favorites and Recent bring music from different services into one place. My music reads your files by album, artist, and folder.
+Classic skins colour the player, playlist, visualizer, and the frames of other windows.

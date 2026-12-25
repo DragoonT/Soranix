@@ -54,6 +54,14 @@ fn fits(t: &Track, seed: &Track) -> bool {
         .iter()
         .all(|words| !has(t, words) || has(seed, words))
 }
+/// The last song of a list is one of YouTube Music, and nothing says what comes after it: then
+/// YouTube Music goes on. All the songs that were there, so that none of them comes again.
+fn last_of_all(q: &Queue) -> Option<Vec<String>> {
+    let now = q.current()?;
+    let music = now.service == YT && now.kind == "track" && !now.episode() && !now.live();
+    let ends = q.upcoming().is_empty() && !q.repeat && !q.one && !q.shuffle;
+    (music && ends).then(|| q.tracks.iter().map(song_key).collect())
+}
 /// No artist again within four songs, as far as the songs allow it.
 fn spread(mut left: Vec<Track>, before: &[Track]) -> Vec<Track> {
     let artist = |t: &Track| plain(first_artist(&t.artist));
@@ -121,13 +129,16 @@ async fn spotify_mix(
         found.shuffle(&mut rand::thread_rng());
         names.extend(found.into_iter().take(take));
     }
-    let more = if names.is_empty() { 12 } else { 2 };
+    let mut asked = HashSet::new();
+    names.retain(|name| plain(name) != plain(&seed) && asked.insert(plain(name)));
+    let more = if names.is_empty() { 10 } else { 2 };
     names.push(seed);
     let last = names.len() - 1;
     let mut out = vec![];
     for (i, name) in names.iter().enumerate() {
         let q = format!("artist:\"{}\"", name.replace('"', " "));
-        let Ok((v, _)) = spotify::search(&tok, &q, "track", None).await else {
+        // A mix uses at most ten candidates per artist. Start with one service page.
+        let Ok((v, _)) = spotify::search_page(&tok, &q, "track", None).await else {
             break;
         };
         let mut rows: Vec<Track> = v["items"]
@@ -168,6 +179,16 @@ impl App {
     }
     /// Another song started: more music when the mix runs out of it.
     pub(super) fn mix_step(self: &Rc<Self>) {
+        if self.mix.borrow().is_none() && self.cfg.borrow().yt_goes_on {
+            let last = last_of_all(&self.p.borrow().queue);
+            if let Some(seen) = last {
+                self.mix_start();
+                if let Some(mix) = self.mix.borrow_mut().as_mut() {
+                    mix.seen.extend(seen)
+                }
+                return;
+            }
+        }
         if self.mix.borrow().is_some() && self.p.borrow().queue.upcoming().len() < 3 {
             self.mix_more()
         }
@@ -291,7 +312,7 @@ impl App {
             // (the song itself is only copied when there is something to do)
             let due = match service {
                 Some(3 | 4) => self.air_at.get().is_none_or(|t| Instant::now() >= t),
-                Some(1 | 2 | JF) => self.counted.get() < 2,
+                Some(1 | 2 | JF | YM) => self.counted.get() < 2,
                 _ => false,
             };
             let Some(t) = p.queue.current().filter(|_| due) else {
@@ -398,6 +419,22 @@ mod tests {
             song("björk", "Its oh so quiet"),
         ];
         assert_eq!(song_key(&same[0]), song_key(&same[1]));
+    }
+    #[test]
+    fn youtube_music_goes_on_after_the_last_song_only() {
+        let on = |title: &str, service| Track { service, kind: "track".into(), ..song("A", title) };
+        let mut q = Queue::default();
+        q.replace(vec![on("one", YT), on("two", YT)]);
+        q.select(0);
+        assert!(last_of_all(&q).is_none(), "another song of the list follows");
+        q.select(1);
+        assert_eq!(last_of_all(&q).map(|s| s.len()), Some(2));
+        q.repeat = true;
+        assert!(last_of_all(&q).is_none(), "the list starts again");
+        q.repeat = false;
+        q.replace(vec![on("one", YT), on("two", SP)]);
+        q.select(1);
+        assert!(last_of_all(&q).is_none(), "a song of another service");
     }
     #[test]
     fn artists_are_spread() {

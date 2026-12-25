@@ -465,6 +465,8 @@ fn the_guide_uses_the_real_names() {
         include_str!("jingle.rs"), include_str!("integration.rs"), include_str!("social.rs"), include_str!("classic.rs"),
         include_str!("about.rs"), include_str!("soloist.rs"), include_str!("kept.rs"), include_str!("logo.rs"),
         include_str!("mod.rs"), include_str!("ui.rs"), include_str!("now_button.rs"), include_str!("equalizer.rs"),
+        include_str!("ym_login.rs"), include_str!("ym_wave.rs"), include_str!("yt_thumbs.rs"), include_str!("crash.rs"),
+        include_str!("spotify.rs"),
     ];
     let code = sources.concat().to_lowercase().replace('…', "...");
     // Not a name of anything, or of something on a web page.
@@ -472,7 +474,7 @@ fn the_guide_uses_the_real_names() {
     let mut wrong = vec![];
     for e in &guide().entries {
         for name in e.text.split("**").skip(1).step_by(2) {
-            let name = name.to_lowercase();
+            let name = name.to_lowercase().replace('…', "...");
             if !own.contains(&name.as_str()) && !code.contains(&name) {
                 wrong.push(format!("{}: {name}", e.name))
             }

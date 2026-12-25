@@ -256,6 +256,21 @@ impl App {
 
     /// The lyrics in their scrolling place.
     pub(super) fn lyrics_view(self: &Rc<Self>, scroll: &gtk::ScrolledWindow) {
+        let weak = Rc::downgrade(self);
+        self.timing.view.on_map(move || {
+            if let Some(a) = weak.upgrade() {
+                a.run_lyrics();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.windows[6].connect_window_state_event(move |_, event| {
+            if event.changed_mask().contains(gtk::gdk::WindowState::ICONIFIED) {
+                if let Some(a) = weak.upgrade() {
+                    a.run_lyrics();
+                }
+            }
+            glib::Propagation::Proceed
+        });
         let a = Rc::downgrade(self);
         self.timing.view.build(
             scroll,
@@ -354,16 +369,11 @@ impl App {
             });
         } else {
             t.badge.set_text("SYNCED");
-            let weak = Rc::downgrade(self);
-            t.timer.replace(Some(t.view.each_frame(move || {
-                if let Some(app) = weak.upgrade().filter(|a| a.timing.view.is_seen()) {
-                    app.tick_lyrics()
-                }
-            })));
         }
         t.view.set(&lines, &self.lyrics_text);
         t.lines.replace(lines);
         self.tick_lyrics();
+        self.run_lyrics();
     }
     /// Show a song's lyrics with its own timing, and keep them with it.
     /// `picked`: chosen by hand, with the number LRCLIB has for them.
@@ -485,6 +495,7 @@ impl App {
         let to = own.map_or(0, |ms| (ms - i64::from(t.offset.get())).min(end).max(0));
         self.seek_to(to as f64 * 1e6 / len as f64);
         t.goal.set(Some((to, Instant::now())));
+        self.run_lyrics();
         self.flash(
             &format!("SEEK: {}:{:02}", to / 60_000, to / 1000 % 60),
             1200,
@@ -495,6 +506,12 @@ impl App {
     /// The song was moved in another way than by a line.
     pub(super) fn forget_goal(&self) {
         self.timing.goal.take();
+    }
+    pub(super) fn lyrics_seek(self: &Rc<Self>, to: i64) {
+        if !self.timing.lines.borrow().is_empty() {
+            self.timing.goal.set(Some((to, Instant::now())));
+            self.run_lyrics();
+        }
     }
     /// Where the song is, in milliseconds. After a click on a line it is there at once, also
     /// while the player is still on its way.
@@ -559,6 +576,39 @@ impl App {
         let fill = fill_index(&t.view.text(idx), (ms - start).max(0), gap);
         t.current.set(Some(idx));
         t.view.step(idx, fill, gap)
+    }
+    fn lyrics_visible(&self) -> bool {
+        self.on_show(6) && self.timing.view.is_seen() && !self.timing.lines.borrow().is_empty()
+    }
+    pub(super) fn run_lyrics(self: &Rc<Self>) {
+        let t = &self.timing;
+        if !self.lyrics_visible() {
+            if let Some(timer) = t.timer.take() {
+                timer.remove();
+            }
+            return;
+        }
+        self.tick_lyrics();
+        let moving = |a: &App| {
+            a.p.borrow().state() == State::Playing
+                || a.timing.goal.get().is_some()
+                || a.timing.view.moving()
+        };
+        if t.timer.borrow().is_some() || !moving(self) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        t.timer.replace(Some(t.view.each_frame(move || {
+            let Some(a) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !a.lyrics_visible() || !moving(&a) {
+                a.timing.timer.take();
+                return glib::ControlFlow::Break;
+            }
+            a.tick_lyrics();
+            glib::ControlFlow::Continue
+        })));
     }
 }
 

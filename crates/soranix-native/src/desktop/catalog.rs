@@ -935,6 +935,11 @@ pub(super) fn decode_sp_episode(item: &Value, show_name: &str, show_cover: &str)
     })
 }
 
+pub(super) fn added_at(row: &Value) -> Option<i64> {
+    let date = row["added_at"].as_str().or_else(|| row.pointer("/addedAt/isoString")?.as_str())?;
+    glib::DateTime::from_iso8601(date, None).ok().map(|date| date.to_unix())
+}
+
 pub(super) fn decode(svc: usize, data: &Value) -> Vec<Track> {
     data.pointer("/tracks/items")
         .or_else(|| data.get("items"))
@@ -954,7 +959,9 @@ pub(super) fn decode(svc: usize, data: &Value) -> Vec<Track> {
                 t.artist = s["channelTitle"].as_str().unwrap_or_default().into();
                 Some(t)
             } else {
-                decode_sp_track(item, "", "")
+                let mut t = decode_sp_track(item, "", "")?;
+                t.added = added_at(row);
+                Some(t)
             }
         })
         .collect()
@@ -1806,6 +1813,7 @@ fn pf_map_library_playlist(x: &Value) -> Option<Value> {
         "uri": uri,
         "name": d["name"].as_str().unwrap_or(""),
         "owner": { "display_name": owner_name, "id": owner },
+        "collaborative": d["collaborative"],
         "images": pf_imgs(imgs),
     }))
 }
@@ -1983,7 +1991,7 @@ async fn spotify_pathfinder_get(
                             }
                         }
                         let t = pf_map_track(&raw_owned, None)?;
-                        Some(json!({ "track": t }))
+                        Some(json!({ "track": t, "added_at": x["addedAt"]["isoString"] }))
                     })
                     .collect();
                 let total = tracks["totalCount"]
@@ -2149,7 +2157,9 @@ async fn spotify_pathfinder_get(
                             .flatten()
                             .filter_map(|x| {
                                 let t = pf_map_track(x.pointer("/itemV2/data")?, None)?;
-                                Some(json!({ "track": t, "uid": x["uid"] }))
+                                Some(json!({
+                                    "track": t, "uid": x["uid"], "added_at": x["addedAt"]["isoString"]
+                                }))
                             })
                             .collect();
                         let total = content["totalCount"]
@@ -2917,6 +2927,8 @@ impl App {
             self.lib.sp_playlists.borrow_mut().clear();
             self.lib.sp_user.take();
             self.lib.sp_own.take();
+            self.lib.sp_collaboration.take();
+            self.lib.sp_collaboration_pending.take();
             self.lib.sp_albums.take();
             self.lib.sp_artists.take();
             self.lib.sp_shows.take();
@@ -3978,6 +3990,7 @@ impl App {
         let need_me = self.lib.sp_account.borrow().is_none() || user.is_none();
         let app = self.clone();
         let login = self.catalog.login.get();
+        let collab_version = self.lib.sp_collaboration_version.get();
         // (it is on its way already)
         if self.catalog.sp_loading.replace(Some(login)) == Some(login) {
             return;
@@ -4019,18 +4032,24 @@ impl App {
                 let (lists, t) = pl_res.unwrap_or_default();
                 refreshed = t.or(refreshed);
                 let mut own = std::collections::HashSet::new();
+                let mut collaboration = std::collections::HashMap::new();
                 for p in &lists {
-                    let owner = p["owner"]["id"].as_str().filter(|s| !s.is_empty());
-                    if owner.is_some() && owner == user.as_deref()
-                        || p["collaborative"].as_bool() == Some(true)
-                    {
-                        own.extend(p["id"].as_str().map(String::from));
+                    let Some(id) = p["id"].as_str() else { continue };
+                    let collaborative = p["collaborative"].as_bool();
+                    let mine = spotify::owns_playlist(p, user.as_deref());
+                    if mine || collaborative == Some(true) {
+                        own.insert(id.to_owned());
+                    }
+                    if mine {
+                        if let Some(on) = collaborative {
+                            collaboration.insert(id.to_owned(), on);
+                        }
                     }
                 }
                 let pls: Vec<Track> = lists.iter().filter_map(decode_sp_playlist).collect();
-                (name, product, (user, pls, own), refreshed, me_err, came)
+                (name, product, (user, pls, own, collaboration), refreshed, me_err, came)
             },
-            move |(name, product, (user, pls, own), tok, me_err, came)| {
+            move |(name, product, (user, pls, own, collaboration), tok, me_err, came)| {
                 if app.catalog.login.get() != login {
                     return;
                 }
@@ -4056,25 +4075,15 @@ impl App {
                 if came {
                     app.lib.sp_own.replace(own);
                     app.lib.sp_playlists.replace(pls);
+                    if app.lib.sp_collaboration_version.get() == collab_version {
+                        app.lib.sp_collaboration.replace(collaboration);
+                    }
                 }
                 app.catalog.sp_loading.take();
                 #[cfg(windows)]
                 app.soloist_page();
                 if app.svc() == SP {
                     app.render_sp_sidebar();
-                }
-                // Behind the page that connects, so the library is full when it opens.
-                if let Some(creds) = app.sp_creds().filter(|_| app.lib.sp_login.visible.get()) {
-                    let a = app.clone();
-                    app.services.task(
-                        async move { spotify_get(&creds, LIKED, &[]).await },
-                        move |res| match res {
-                            Ok((_, Some(t))) if a.catalog.login.get() == login => {
-                                a.catalog.spotify.replace(Some(t));
-                            }
-                            _ => {}
-                        },
-                    )
                 }
             },
         );
@@ -4085,12 +4094,16 @@ impl App {
             return;
         };
         let append = next.is_some();
+        let retry_url = next.clone();
         let url = next.unwrap_or_else(|| LIKED.into());
+        if append {
+            self.lib.next.take();
+        }
         let app = self.clone();
         let serial = self.lib.request_id();
         let login = self.catalog.login.get();
         if !append {
-            self.lib.show(vec![], "Liked Songs");
+            self.lib.show_page(vec![], "Liked Songs");
         }
         self.lib.count.set_text("Spotify");
         self.status("Loading Liked Songs…");
@@ -4111,7 +4124,11 @@ impl App {
                         let mut rows = if append { app.lib.rows.take() } else { vec![] };
                         rows.extend(decode(SP, &v));
                         let next_url = v["next"].as_str().map(String::from);
-                        app.lib.show(rows, "Liked Songs");
+                        if append {
+                            app.lib.show_longer(rows, "Liked Songs");
+                        } else {
+                            app.lib.show_page(rows, "Liked Songs");
+                        }
                         app.lib.count.set_text("Spotify");
                         let liked = Track {
                             service: SP,
@@ -4121,7 +4138,10 @@ impl App {
                         };
                         app.lib.came_from(&liked, next_url);
                     }
-                    Err(msg) => app.status(msg),
+                    Err(msg) => {
+                        app.lib.next.replace(retry_url);
+                        app.status(msg)
+                    }
                 }
             },
         );
@@ -4134,7 +4154,7 @@ impl App {
         let app = self.clone();
         let serial = self.lib.request_id();
         let login = self.catalog.login.get();
-        self.lib.show(vec![], "Recently Played");
+        self.lib.show_page(vec![], "Recently Played");
         self.lib.count.set_text("Spotify");
         self.status("Loading Recently Played…");
         self.services.task(
@@ -4158,7 +4178,7 @@ impl App {
                         if let Some(t) = tok {
                             app.catalog.spotify.replace(Some(t));
                         }
-                        app.lib.show(decode(SP, &v), "Recently Played");
+                        app.lib.show_page(decode(SP, &v), "Recently Played");
                         app.lib.count.set_text("Spotify");
                     }
                     Err(msg) => app.status(msg),
@@ -4185,7 +4205,7 @@ impl App {
         let app = self.clone();
         let serial = self.lib.request_id();
         let login = self.catalog.login.get();
-        self.lib.show(vec![], heading);
+        self.lib.show_page(vec![], heading);
         self.lib.count.set_text("Spotify");
         self.status("Loading…");
         let url = format!("https://api.spotify.com/v1/me/top/{kind_path}");
@@ -4212,9 +4232,9 @@ impl App {
                                 .flatten()
                                 .filter_map(decode_sp_artist)
                                 .collect();
-                            app.show_cards(rows, heading, "Spotify");
+                            app.show_cards_page(rows, heading, "Spotify");
                         } else {
-                            app.lib.show(decode(SP, &v), heading);
+                            app.lib.show_page(decode(SP, &v), heading);
                             app.lib.count.set_text("Spotify");
                         }
                         let a = app.clone();
@@ -4247,7 +4267,7 @@ impl App {
         let serial = self.lib.request_id();
         let login = self.catalog.login.get();
         if !append {
-            self.lib.show(vec![], "Saved Albums");
+            self.lib.show_page(vec![], "Saved Albums");
         }
         self.lib.count.set_text("Spotify");
         self.status("Loading Saved Albums…");
@@ -4274,7 +4294,7 @@ impl App {
                                 .filter_map(|row| decode_sp_album(&row["album"])),
                         );
                         let next_url = v["next"].as_str().map(String::from);
-                        app.show_cards(rows, "Saved Albums", "Spotify");
+                        app.show_cards_page(rows, "Saved Albums", "Spotify");
                         app.lib.next.replace(next_url);
                     }
                     Err(msg) => {
@@ -4296,7 +4316,7 @@ impl App {
         let app = self.clone();
         let serial = self.lib.request_id();
         let login = self.catalog.login.get();
-        self.lib.show(vec![], "Discover new music");
+        self.lib.show_page(vec![], "Discover new music");
         self.lib.count.set_text("Spotify");
         self.status("Loading Discover…");
         self.services.task(
@@ -4393,7 +4413,7 @@ impl App {
         let app = self.clone();
         let serial = self.lib.request_id();
         let login = self.catalog.login.get();
-        self.lib.show(vec![], "Discover podcasts");
+        self.lib.show_page(vec![], "Discover podcasts");
         self.lib.count.set_text("Spotify");
         self.status("Loading podcasts…");
         self.services.task(
@@ -4416,7 +4436,7 @@ impl App {
                             .flatten()
                             .filter_map(decode_sp_show)
                             .collect();
-                        app.show_cards(rows, "Discover podcasts", "Spotify");
+                        app.show_cards_page(rows, "Discover podcasts", "Spotify");
                         let a = app.clone();
                         app.show_tabs(
                             TOPICS.iter().map(|(_, lbl)| (*lbl).into()).collect(),

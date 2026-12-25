@@ -459,6 +459,7 @@ impl NavidromeClient {
         t.album_id = Some(val_str(s.get("albumId")));
         t.artist_id = Some(val_str(s.get("artistId")));
         t.starred = Some(s.get("starred").is_some_and(|v| !v.is_null() && v != false));
+        t.added = crate::models::date_added(&s["created"]);
         Some(t)
     }
 

@@ -161,6 +161,17 @@ fn name_of(t: &Track) -> String {
 pub(super) fn page_of(t: &Track) -> Option<String> {
     items::link_of("", t)
 }
+/// The address Spotify's own apps use for a song.
+fn spotify_uri(t: &Track) -> Option<String> {
+    let kind = if t.episode() { "episode" } else { "track" };
+    (t.service == SP && t.kind == "track" && !t.id.is_empty()).then(|| format!("spotify:{kind}:{}", t.id))
+}
+#[test]
+fn spotify_uris() {
+    let song = |service, id: &str| Track { service, id: id.into(), ..Track::empty() };
+    assert_eq!(spotify_uri(&song(SP, "4uLU6")).as_deref(), Some("spotify:track:4uLU6"));
+    assert_eq!(spotify_uri(&song(YT, "4uLU6")), None);
+}
 /// The letter on a key, also on a keyboard set to Russian, say, or with Caps Lock on.
 fn letter(e: &gtk::gdk::EventKey) -> Option<char> {
     // (a key can type nothing GTK knows, or two characters, like B on an Arabic keyboard)
@@ -611,6 +622,11 @@ impl App {
         self.item(&m, "Sort by artist", |a| {
             a.arrange(|q| q.sort_by(|t| natural(&t.artist)))
         });
+        self.item(&m, "Sort by album", |a| {
+            a.arrange(|q| q.sort_by(|t| (t.album.is_empty(), natural(&t.album))))
+        });
+        self.item(&m, "Sort by time", |a| a.arrange(|q| q.sort_by(|t| t.dur)));
+        self.item(&m, "Sort by service", |a| a.arrange(|q| q.sort_by(|t| NAMES[t.service])));
         self.item(&m, "Sort by file name", |a| {
             a.arrange(|q| {
                 q.sort_by(|t| {
@@ -743,6 +759,13 @@ impl App {
                 n => format!("Copy {n} song links"),
             };
             self.item(&share, &label, move |a| a.copy_links(paged.clone()));
+        }
+        let uris: Vec<String> = songs.iter().filter_map(spotify_uri).collect();
+        if !uris.is_empty() {
+            self.item(&share, "Copy Spotify URI", move |a| {
+                copy(&uris.join("\n"));
+                a.flash("SPOTIFY URI COPIED", 1500)
+            });
         }
         let names: Vec<String> = songs.iter().map(name_of).collect();
         self.item(&share, "Copy \"Artist - Title\"", move |a| {

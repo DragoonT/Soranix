@@ -296,13 +296,16 @@ impl JellyfinClient {
     }
     async fn items(&self, l: &JellyfinLogin, params: Params<'_>) -> CoreResult<Vec<Value>> {
         let mut all: Params = vec![("userId", l.user_id.clone()), ("Recursive", "true".into())];
+        if params.iter().any(|(key, value)| *key == "IncludeItemTypes" && value == "Audio") {
+            all.push(("Fields", "DateCreated".into()));
+        }
         all.extend(params);
         Ok(rows(self.get("/Items", all).await?))
     }
     async fn entries(&self, l: &JellyfinLogin, id: &str) -> CoreResult<Vec<Value>> {
         let path = format!("/Playlists/{}/Items", seg(id));
         Ok(rows(
-            self.get(&path, vec![("userId", l.user_id.clone())]).await?,
+            self.get(&path, vec![("userId", l.user_id.clone()), ("Fields", "DateCreated".into())]).await?,
         ))
     }
     fn link(&self, l: &JellyfinLogin, path: &str, params: &[(&str, &str)]) -> CoreResult<String> {
@@ -1003,6 +1006,7 @@ fn song(l: &JellyfinLogin, s: &Value) -> Option<Track> {
     t.album_id = Some(text(&s["AlbumId"]));
     t.artist_id = Some(text(&s["ArtistItems"][0]["Id"]));
     t.starred = Some(s["UserData"]["IsFavorite"].as_bool().unwrap_or(false));
+    t.added = crate::models::date_added(&s["DateCreated"]);
     t.playlist_item_id = Some(text(&s["PlaylistItemId"])).filter(|p| !p.is_empty());
     Some(t)
 }

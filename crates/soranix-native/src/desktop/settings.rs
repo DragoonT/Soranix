@@ -1,7 +1,6 @@
 //! The Settings window: groups on the left, the settings of one on the right, and a box that finds
-//! a setting by its name. The settings are written as menus (`settings_groups`), so that the ones
-//! that were made for a menu can be used here too; the window shows what such a menu says and
-//! presses its items.
+//! a setting by its name or description. The window shows settings from the same menus that
+//! provide the actions.
 use super::{about::Asked, popup::*, *};
 use gtk::gdk::keys::constants as key;
 use gtk::glib::Propagation;
@@ -76,16 +75,26 @@ struct Setting {
     deep: i32,
     letters: Option<gtk::pango::AttrList>,
     item: MenuItem,
+    /// The submenus above a search result, from the group down.
+    parents: Vec<(String, String)>,
 }
 impl PartialEq for Setting {
     fn eq(&self, o: &Self) -> bool {
-        (&self.way, &self.parts, self.tick, self.open, self.live, self.deep)
-            == (&o.way, &o.parts, o.tick, o.open, o.live, o.deep)
+        (&self.way, &self.parts, self.tick, self.open, self.live, self.deep, &self.parents)
+            == (&o.way, &o.parts, o.tick, o.open, o.live, o.deep, &o.parents)
     }
 }
 
-/// The rows of a menu, and of the menus in it that are open.
-fn rows(m: &Menu, way: &str, deep: i32, language: usize, open: &HashSet<String>, find: &str, out: &mut Vec<Row>) {
+fn matches_setting(find: &str, english: &str, translated: &str, opens: bool) -> bool {
+    [english, translated].iter().any(|label| {
+        let [name, _, note] = parts(label, opens);
+        format!("{name} {note}").to_lowercase().contains(find)
+    })
+}
+
+/// The rows of a menu. Search also walks closed submenus.
+fn rows(m: &Menu, way: &str, deep: i32, view: &View<'_>, parents: &mut Vec<(String, String)>, out: &mut Vec<Row>) {
+    let View { language, open, find } = *view;
     for item in m.children() {
         if item.is::<gtk::SeparatorMenuItem>() {
             if find.is_empty() && matches!(out.last(), Some(Row::One(_) | Row::Many(_))) {
@@ -96,26 +105,32 @@ fn rows(m: &Menu, way: &str, deep: i32, language: usize, open: &HashSet<String>,
         let Ok(item) = item.downcast::<MenuItem>() else { continue };
         let label = item.label().unwrap_or_default();
         let text = told(language, &label);
-        if !find.is_empty() && !format!("{text} {label}").to_lowercase().contains(find) {
-            continue;
-        }
         let way = format!("{way}/{}", named(&label));
         let inner = item.submenu().and_then(|s| s.downcast::<Menu>().ok());
-        let shown = inner.is_some() && item.is_sensitive() && open.contains(&way);
-        let letters = item.child().and_then(|l| l.downcast::<gtk::Label>().ok());
-        out.push(Row::One(Setting {
-            parts: parts(&text, inner.is_some()),
-            tick: item.downcast_ref::<gtk::CheckMenuItem>().map(|c| c.is_active()),
-            open: inner.is_some().then_some(shown),
-            live: item.is_sensitive(),
-            deep,
-            letters: letters.and_then(|l| l.attributes()),
-            item,
-            way: way.clone(),
-        }));
-        if let Some(inner) = inner.filter(|_| shown) {
+        let live = item.is_sensitive();
+        let shown = find.is_empty() && inner.is_some() && live && open.contains(&way);
+        if find.is_empty() || matches_setting(find, &label, &text, inner.is_some()) {
+            let letters = item.child().and_then(|l| l.downcast::<gtk::Label>().ok());
+            out.push(Row::One(Setting {
+                parts: parts(&text, inner.is_some()),
+                tick: item.downcast_ref::<gtk::CheckMenuItem>().map(|c| c.is_active()),
+                open: inner.is_some().then_some(shown),
+                live,
+                deep,
+                letters: letters.and_then(|l| l.attributes()),
+                item,
+                way: way.clone(),
+                parents: parents.clone(),
+            }));
+        }
+        if let Some(inner) = inner.as_ref().filter(|_| live && !find.is_empty()) {
+            let [name, _, _] = parts(&text, true);
+            parents.push((way.clone(), name));
+            rows(inner, &way, 0, view, parents, out);
+            parents.pop();
+        } else if let Some(inner) = inner.filter(|_| shown) {
             let from = out.len();
-            rows(&inner, &way, deep + 1, language, open, "", out);
+            rows(&inner, &way, deep + 1, view, parents, out);
             let plain = out[from..].iter().all(|r| matches!(r, Row::One(s) if s.open.is_none()));
             if plain && out.len() - from > MANY {
                 let all = out.drain(from..).filter_map(|r| match r {
@@ -130,6 +145,12 @@ fn rows(m: &Menu, way: &str, deep: i32, language: usize, open: &HashSet<String>,
     if out.last() == Some(&Row::Line) {
         out.pop();
     }
+}
+
+struct View<'a> {
+    language: usize,
+    open: &'a HashSet<String>,
+    find: &'a str,
 }
 
 struct Page {
@@ -177,6 +198,10 @@ fn drawn(s: &Setting) -> gtk::Box {
     let title = text(name, "set-name");
     title.set_attributes(s.letters.as_ref());
     words.pack_start(&title, false, false, 0);
+    if !s.parents.is_empty() {
+        let path = s.parents.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(" › ");
+        words.pack_start(&text(&path, "set-note"), false, false, 0);
+    }
     if !note.is_empty() {
         words.pack_start(&text(note, "set-note"), false, false, 0)
     }
@@ -202,14 +227,11 @@ impl Page {
             }
         };
         let w = with.clone();
-        self.q.connect_changed(move |_| w(&|p| p.fill()));
-        let w = with.clone();
-        self.q.connect_key_press_event(move |q, e| {
-            if e.keyval() == key::Escape && !q.text().is_empty() {
-                w(&|p| p.q.set_text(""));
-                return Propagation::Stop;
-            }
-            Propagation::Proceed
+        self.q.connect_changed(move |_| {
+            w(&|p| {
+                p.fill();
+                p.top();
+            })
         });
         let w = with.clone();
         self.nav.connect_row_activated(move |_, row| {
@@ -246,8 +268,19 @@ impl Page {
             w(&|p| p.fill());
             Propagation::Proceed
         });
-        self.d.connect_key_press_event(|d, e| {
+        let me = Rc::downgrade(self);
+        self.d.connect_key_press_event(move |d, e| {
+            let Some(p) = me.upgrade() else { return Propagation::Proceed };
             let ctrl = e.state().contains(gtk::gdk::ModifierType::CONTROL_MASK);
+            if ctrl && matches!(e.keyval(), key::f | key::F) {
+                p.q.grab_focus();
+                p.q.select_region(0, -1);
+                return Propagation::Stop;
+            }
+            if e.keyval() == key::Escape && !p.q.text().is_empty() {
+                p.q.set_text("");
+                return Propagation::Stop;
+            }
             if ctrl && matches!(e.keyval(), key::p | key::P) {
                 d.close();
                 return Propagation::Stop;
@@ -286,20 +319,23 @@ impl Page {
 
         let mut now = vec![];
         let groups = a.settings_groups(self.found.borrow().as_ref());
+        let open = self.open.borrow();
+        let view = View { language, open: &open, find: &find };
         for (i, m) in groups.iter().enumerate() {
             if find.is_empty() && i != at {
                 continue;
             }
             let mut own = vec![];
-            rows(m, &i.to_string(), 0, language, &self.open.borrow(), &find, &mut own);
+            rows(m, &i.to_string(), 0, &view, &mut Vec::new(), &mut own);
             if !own.is_empty() {
                 now.push(Row::Head(names[i].clone()));
                 now.append(&mut own)
             }
         }
         if now.is_empty() {
-            now.push(Row::Head(tr(language, "No setting has that in its name.")))
+            now.push(Row::Head(tr(language, "No matching settings.")))
         }
+        drop(open);
         // (the items are new ones, also when they say the same)
         let same = *self.rows.borrow() == now;
         let old = self.rows.replace(now);
@@ -381,6 +417,25 @@ impl Page {
             return;
         }
         if s.open.is_some() {
+            if !self.q.text().trim().is_empty() {
+                let Some(group) = s.way.split('/').next().and_then(|i| i.parse().ok()) else { return };
+                if let Some(a) = self.app.upgrade() {
+                    a.cfg.borrow_mut().settings_group = group;
+                }
+                self.open.borrow_mut().extend(s.parents.iter().map(|(way, _)| way.clone()));
+                self.open.borrow_mut().insert(s.way.clone());
+                let me = Rc::downgrade(self);
+                let outputs = s.way == OUTPUTS;
+                glib::idle_add_local_once(move || {
+                    if let Some(p) = me.upgrade() {
+                        p.q.set_text("");
+                        if outputs {
+                            p.look_for_outputs()
+                        }
+                    }
+                });
+                return;
+            }
             let opened = {
                 let mut open = self.open.borrow_mut();
                 !open.remove(&s.way) && open.insert(s.way.clone())
@@ -483,7 +538,9 @@ impl App {
         let languages = popup();
         for (i, (name, _)) in LANG.iter().enumerate() {
             self.tick(&languages, name, cfg.language == i, move |a| {
-                a.cfg.borrow_mut().language = i
+                a.cfg.borrow_mut().language = i;
+                a.library_language();
+                a.render_library_sidebar();
             });
         }
         sub(
@@ -623,6 +680,7 @@ impl App {
             ),
             |a| a.updates(Asked::ByHand),
         );
+        self.item(&general, crash::OPEN, |a| a.open_crash_logs());
 
         // ---- service
         let svc = popup();
@@ -633,6 +691,10 @@ impl App {
         }
         sep(&svc);
         self.item(&svc, "Music services...", |a| a.choose(true));
+        self.tick(&svc, "Ask every time Soranix starts", cfg.ask_service, |a| {
+            let mut c = a.cfg.borrow_mut();
+            c.ask_service = !c.ask_service;
+        });
         sub(&service, &format!("Music service: {}", NAMES[self.svc()]), svc);
         sub(&service, "Favorites", self.favorites_menu());
         self.item(&service, "Discord activity...", |a| {
@@ -758,6 +820,15 @@ impl App {
         );
         self.tick(
             &sound,
+            "After your own YouTube Music songs, play similar music",
+            cfg.yt_goes_on,
+            |a| {
+                let mut c = a.cfg.borrow_mut();
+                c.yt_goes_on = !c.yt_goes_on;
+            },
+        );
+        self.tick(
+            &sound,
             "Keep played songs on this computer (up to 1 GB)",
             cfg.keep_songs,
             |a| {
@@ -798,6 +869,9 @@ impl App {
                 a.change_skin(&name)
             },
         );
+        self.tick(&look, "The skin's mouse cursors (when the skin has its own)", cfg.skin_cursors, |a| {
+            a.turn_cursors()
+        });
         self.tick(
             &look,
             "Soranix's logo on skins (off: the skin's own logo)",
@@ -848,7 +922,8 @@ impl App {
                 if on {
                     a.comments(true)
                 } else {
-                    a.comments_feed.borrow_mut().clear()
+                    a.comments_feed.borrow_mut().clear();
+                    a.milk_comments()
                 }
             },
         );
@@ -959,6 +1034,18 @@ mod tests {
         is("Близко (очень близко)", false, ["Близко", "", "очень близко"]);
         assert_eq!(named("Sound output: Speakers (x)"), OUTPUTS.split_once('/').unwrap().1);
     }
+
+    #[test]
+    fn search_matches_the_name_and_description_in_both_languages() {
+        let english = "Close to tray (X keeps Soranix playing; right-click its icon to quit)";
+        let russian = told(3, english);
+        assert!(matches_setting("close to tray", english, &russian, false));
+        assert!(matches_setting("right-click", english, &russian, false));
+        assert!(matches_setting("области уведомлений", english, &russian, false));
+        assert!(matches_setting("правой кнопкой", english, &russian, false));
+        assert!(!matches_setting("equalizer", english, &russian, false));
+        assert!(!matches_setting("speakers", "Sound output: Speakers", "Sound output: Speakers", true));
+    }
     #[test]
     #[ignore = "needs a screen"]
     fn a_row_presses_the_item_it_shows() {
@@ -976,11 +1063,13 @@ mod tests {
         let mut open = HashSet::new();
         let all = |open: &HashSet<String>, find: &str| {
             let mut out = vec![];
-            rows(&m, "2", 0, 0, open, find, &mut out);
+            rows(&m, "2", 0, &View { language: 0, open, find }, &mut Vec::new(), &mut out);
             out
         };
         assert_eq!(all(&open, "").len(), 3);
         assert_eq!(all(&open, "sound").len(), 1);
+        let found = all(&open, "speakers");
+        assert!(matches!(found.as_slice(), [Row::One(s)] if s.parents[0].0 == OUTPUTS && s.parts[0] == "Speakers"));
         open.insert(OUTPUTS.into());
         let now = all(&open, "");
         for r in &now {
@@ -996,7 +1085,14 @@ mod tests {
     #[test]
     fn the_window_speaks_every_language() {
         for language in 1..LANG.len() {
-            for text in GROUPS.iter().chain(&["Find a setting", "No setting has that in its name.", "Sound output"]) {
+            for text in GROUPS.iter().chain(&[
+                "Find a setting",
+                "No matching settings.",
+                "Sound output",
+                crash::OPEN,
+                crash::NOTICE,
+                crash::FAILED,
+            ]) {
                 assert_ne!(tr(language, text), *text, "{language}")
             }
         }

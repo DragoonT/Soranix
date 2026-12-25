@@ -195,7 +195,12 @@ impl Covers {
 
 /// Answers of the services' reading calls, for ten minutes or until something changes there.
 #[derive(Default)]
-pub struct Lists(Mutex<HashMap<(usize, String), (Instant, Value)>>);
+struct ListAnswers {
+    entries: HashMap<(usize, String), (Instant, Value)>,
+    revisions: HashMap<usize, u64>,
+}
+#[derive(Default)]
+pub struct Lists(Mutex<ListAnswers>);
 impl Lists {
     pub fn cacheable(service: usize, op: &str) -> bool {
         // Pandora hands out the next songs of a station: never the same list twice.
@@ -208,6 +213,8 @@ impl Lists {
                     | "artist"
                     | "playlist"
                     | "liked"
+                    | "likedAlbums"
+                    | "likedArtists"
                     | "starredMore"
                     | "browse"
             )
@@ -237,18 +244,30 @@ impl Lists {
                 | "trackLink"
                 | "postComment"
                 | "startPinAuth"
+                | "wave"
+                | "waveFeedback"
+                | "getWaveSettings"
+                | "isLiked"
+                | "likedSlice"
         )
     }
     fn key(op: &str, args: &[Value]) -> String {
         format!("{op} {}", Value::from(args.to_vec()))
     }
     pub fn get(&self, service: usize, op: &str, args: &[Value]) -> Option<Value> {
-        let map = self.0.lock().unwrap();
-        let (at, v) = map.get(&(service, Self::key(op, args)))?;
+        let lists = self.0.lock().unwrap();
+        let (at, v) = lists.entries.get(&(service, Self::key(op, args)))?;
         (at.elapsed() < LIST_AGE).then(|| v.clone())
     }
-    pub fn put(&self, service: usize, op: &str, args: &[Value], v: &Value) {
-        let mut map = self.0.lock().unwrap();
+    pub fn revision(&self, service: usize) -> u64 {
+        self.0.lock().unwrap().revisions.get(&service).copied().unwrap_or(0)
+    }
+    pub fn put(&self, service: usize, op: &str, args: &[Value], v: &Value, revision: u64) {
+        let mut lists = self.0.lock().unwrap();
+        if lists.revisions.get(&service).copied().unwrap_or(0) != revision {
+            return;
+        }
+        let map = &mut lists.entries;
         if map.len() >= 200 {
             map.retain(|_, (at, _)| at.elapsed() < LIST_AGE);
             if map.len() >= 200 {
@@ -258,7 +277,10 @@ impl Lists {
         map.insert((service, Self::key(op, args)), (Instant::now(), v.clone()));
     }
     pub fn forget(&self, service: usize) {
-        self.0.lock().unwrap().retain(|(s, _), _| *s != service)
+        let mut lists = self.0.lock().unwrap();
+        let revision = lists.revisions.entry(service).or_default();
+        *revision = revision.wrapping_add(1);
+        lists.entries.retain(|(s, _), _| *s != service)
     }
 }
 
@@ -441,12 +463,14 @@ mod tests {
     #[test]
     fn lists_are_kept_until_something_changes() {
         let l = Lists::default();
-        l.put(1, "album", &[json!("a")], &json!([1]));
+        let revision = l.revision(1);
+        l.put(1, "album", &[json!("a")], &json!([1]), revision);
         assert_eq!(l.get(1, "album", &[json!("a")]), Some(json!([1])));
         assert_eq!(l.get(1, "album", &[json!("b")]), None);
         l.forget(2);
         assert!(l.get(1, "album", &[json!("a")]).is_some());
         l.forget(1);
+        l.put(1, "album", &[json!("a")], &json!([1]), revision);
         assert!(l.get(1, "album", &[json!("a")]).is_none());
         assert!(!Lists::cacheable(6, "playlist") && !Lists::harmless("like"));
     }

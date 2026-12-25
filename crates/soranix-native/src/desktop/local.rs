@@ -74,6 +74,9 @@ fn metadata(path: &Path) -> Option<Track> {
     let mut t = Track::file(path)?;
     let at = std::fs::metadata(path).ok().map(|m| {
         let changed = m.modified().ok();
+        t.added = m.created().ok().or(changed)
+            .and_then(|date| date.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|date| i64::try_from(date.as_secs()).ok());
         let since = changed.and_then(|c| c.duration_since(std::time::UNIX_EPOCH).ok());
         (since.map_or(0., |d| d.as_secs_f64() * 1000.), m.len())
     });
@@ -109,8 +112,8 @@ fn metadata(path: &Path) -> Option<Track> {
     }
     Some(t)
 }
-/// All songs of My music: single files first, then the folders.
-fn scan(files: Vec<PathBuf>, folders: Vec<PathBuf>) -> Vec<Track> {
+/// All songs of My music: single files first, then the folders. Without those the user took out.
+fn scan(files: Vec<PathBuf>, folders: Vec<PathBuf>, out: &HashSet<PathBuf>) -> Vec<Track> {
     let mut seen = HashSet::new();
     let mut all: Vec<PathBuf> = files.into_iter().filter(|f| f.is_file()).collect();
     for d in folders {
@@ -118,7 +121,7 @@ fn scan(files: Vec<PathBuf>, folders: Vec<PathBuf>) -> Vec<Track> {
         let found = found.filter(|e| e.file_type().is_file());
         all.extend(found.map(|e| e.into_path()));
     }
-    all.retain(|p| seen.insert(p.clone()));
+    all.retain(|p| !out.contains(p) && seen.insert(p.clone()));
     let songs = read_all(&all);
     keep_known(&seen);
     songs
@@ -430,6 +433,10 @@ fn artists(songs: &[Track]) -> Vec<Group> {
 /// together in their own order.
 pub(super) fn sort(rows: &mut Vec<Track>, by: usize, back: bool) {
     use controls::natural;
+    if by == 5 {
+        library::sort_songs(rows, by, back);
+        return;
+    }
     let mut place: HashMap<String, usize> = HashMap::new();
     if matches!(by, 1 | 2) {
         let all = albums(rows).into_iter().flat_map(|g| g.songs);
@@ -456,6 +463,40 @@ pub(super) fn path_of(t: &Track) -> String {
 fn songs(n: usize) -> String {
     format!("{n} song{}", if n == 1 { "" } else { "s" })
 }
+pub(super) fn local_song_count(language: usize, n: usize) -> String {
+    let key = match (language, n % 10, n % 100) {
+        (3, 1, last) if last != 11 => "__I18N_0__ local song",
+        (3, 2..=4, last) if !(12..=14).contains(&last) => "__I18N_0__ local songs (few)",
+        (3, _, _) => "__I18N_0__ local songs",
+        _ if n == 1 => "__I18N_0__ local song",
+        _ => "__I18N_0__ local songs",
+    };
+    popup::tr(language, key).replace("__I18N_0__", &n.to_string())
+}
+#[test]
+fn local_song_counts_use_the_languages_plural_forms() {
+    for (language, one, two) in [
+        (0, "1 local song", "2 local songs"),
+        (1, "1 lagu tempatan", "2 lagu tempatan"),
+        (2, "1 música local", "2 músicas locais"),
+        (3, "1 локальная песня", "2 локальные песни"),
+        (4, "1 lokal låt", "2 lokala låtar"),
+    ] {
+        assert_eq!(local_song_count(language, 1), one);
+        assert_eq!(local_song_count(language, 2), two);
+    }
+    for (n, expected) in [
+        (0, "0 локальных песен"),
+        (5, "5 локальных песен"),
+        (11, "11 локальных песен"),
+        (14, "14 локальных песен"),
+        (21, "21 локальная песня"),
+        (24, "24 локальные песни"),
+        (111, "111 локальных песен"),
+    ] {
+        assert_eq!(local_song_count(3, n), expected);
+    }
+}
 fn folder_name(dir: &Path) -> String {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
     name.unwrap_or_else(|| dir.to_string_lossy().into_owned())
@@ -474,16 +515,17 @@ pub(super) type Watch = (Vec<PathBuf>, notify::RecommendedWatcher);
 impl App {
     /// Reads My music anew, and goes on.
     pub(super) fn read_local(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>, bool) + 'static) {
-        let (files, folders) = {
+        let (files, folders, out) = {
             let c = self.cfg.borrow();
-            (c.files.clone(), c.folders.clone())
+            let out: HashSet<_> = c.left_out.iter().cloned().collect();
+            (c.files.clone(), c.folders.clone(), out)
         };
         let turn = self.lib.local_turn.get() + 1;
         self.lib.local_turn.set(turn);
         let a = self.clone();
         self.services.task(
             async move {
-                let read = move || scan(files, folders);
+                let read = move || scan(files, folders, &out);
                 tokio::task::spawn_blocking(read).await.unwrap_or_default()
             },
             move |tracks| {
@@ -532,9 +574,10 @@ impl App {
     /// The number of songs in the side bar.
     pub(super) fn count_local(&self) {
         if let Some(h) = self.lib.playlist_heading.borrow().as_ref() {
+            let title = popup::tr(self.language(), "My music");
             h.set_text(&match self.lib.all.borrow().len() {
-                0 => "My music".into(),
-                n => format!("My music ({n})"),
+                0 => title,
+                n => format!("{title} ({n})"),
             })
         }
     }
@@ -569,10 +612,10 @@ impl App {
                 }
             })
             .ok()?;
-            for dir in &list {
-                let _ = w.watch(dir, notify::RecursiveMode::Recursive);
-            }
-            Some(w)
+            // (one that is missing now, on a disk that isn't plugged in, is tried again the next
+            // time the music is read)
+            let there = list.into_iter().filter(|dir| w.watch(dir, notify::RecursiveMode::Recursive).is_ok());
+            Some((there.collect(), w))
         };
         let a = self.clone();
         self.services.task(
@@ -581,7 +624,7 @@ impl App {
                 let Some(w) = w.filter(|_| a.cfg.borrow().folders == folders) else {
                     return;
                 };
-                a.watch.replace(Some((folders, w)));
+                a.watch.replace(Some(w));
             },
         );
         let a = Rc::downgrade(self);
@@ -665,12 +708,12 @@ impl App {
             "albums" => {
                 let rows = cards(albums(&l.all.borrow()), "album");
                 let sub = format!("{} albums", rows.len());
-                self.show_cards(rows, "Albums", &sub)
+                self.show_cards_page(rows, "Albums", &sub)
             }
             "artists" => {
                 let rows = cards(artists(&l.all.borrow()), "artist");
                 let sub = format!("{} artists", rows.len());
-                self.show_cards(rows, "Artists", &sub)
+                self.show_cards_page(rows, "Artists", &sub)
             }
             "album" | "artist" | "dir" => {
                 let rows = self.local_songs(&item);
@@ -703,9 +746,8 @@ impl App {
             _ => {
                 let mut rows = l.all.borrow().clone();
                 sort(&mut rows, l.sortby.get(), l.sort_desc.get());
-                let s = if rows.len() == 1 { "" } else { "s" };
-                let sub = format!("{} local song{s}", rows.len());
-                l.show(rows, "All songs");
+                let sub = local_song_count(self.language(), rows.len());
+                l.show_page(rows, "All songs");
                 l.count.set_text(&sub)
             }
         }
@@ -746,6 +788,8 @@ impl App {
         }
         {
             let mut c = self.cfg.borrow_mut();
+            // (songs that were taken out come back when the user opens them, or their folder)
+            c.left_out.retain(|p| !files.contains(p) && !folders.iter().any(|d| p.starts_with(d)));
             for f in &files {
                 if !c.files.contains(f) {
                     c.files.push(f.clone())
@@ -818,13 +862,45 @@ impl App {
                     d.display()
                 );
                 if a.confirm(&ask) {
-                    a.cfg.borrow_mut().folders.retain(|f| *f != d);
+                    {
+                        let mut c = a.cfg.borrow_mut();
+                        c.folders.retain(|f| *f != d);
+                        let c = &mut *c;
+                        forget_out(&mut c.left_out, &d, &c.folders);
+                    }
                     a.service(0)
                 }
             }),
         ));
         menu(items)
     }
+    /// Takes single songs out of My music. The files stay where they are.
+    pub(super) fn take_out(self: &Rc<Self>, songs: &[PathBuf]) {
+        {
+            let mut c = self.cfg.borrow_mut();
+            let c = &mut *c;
+            leave_out(&mut c.files, &mut c.left_out, &c.folders, songs)
+        }
+        let gone = |t: &Track| t.uri.to_file_path().is_ok_and(|p| songs.contains(&p));
+        self.lib.all.borrow_mut().retain(|t| !gone(t));
+        self.show_changes(true);
+        // A scan that started before this removal must not put the song back.
+        self.folders_changed();
+        self.status("Removed from My music. The files are still on your disk.")
+    }
+}
+/// A song in one of the folders has to be remembered, or the next reading brings it back.
+fn leave_out(files: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>, folders: &[PathBuf], songs: &[PathBuf]) {
+    files.retain(|f| !songs.contains(f));
+    for p in songs {
+        if folders.iter().any(|d| p.starts_with(d)) && !out.contains(p) {
+            out.push(p.clone())
+        }
+    }
+}
+/// A folder is gone from My music, and what was taken out of it with it.
+fn forget_out(out: &mut Vec<PathBuf>, gone: &Path, folders: &[PathBuf]) {
+    out.retain(|p| !p.starts_with(gone) || folders.iter().any(|d| p.starts_with(d)))
 }
 
 #[cfg(test)]
@@ -873,16 +949,45 @@ mod tests {
         let mut twice = files.clone();
         twice.push(files[0].clone());
         twice.push(dir.path().join("missing.mp3"));
-        let songs = scan(twice, vec![dir.path().to_path_buf()]);
+        let songs = scan(twice, vec![dir.path().to_path_buf()], &HashSet::new());
         let wanted = names.iter().enumerate().filter(|(i, _)| i % 10 != 9);
         let wanted: Vec<_> = wanted.map(|(_, n)| format!("Song {n}")).collect();
         let titles = |s: &[Track]| s.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
         assert_eq!(titles(&songs), wanted);
         assert_eq!(songs[0].artist, "Band 000");
         // The second time they come from the notes, and a changed file is read again.
-        assert_eq!(titles(&scan(files.clone(), vec![])), wanted);
+        assert_eq!(titles(&scan(files.clone(), vec![], &HashSet::new())), wanted);
         assert!(known().read().unwrap().files.contains_key(&files[0]));
-        assert!(scan(vec![], vec![]).is_empty());
+        assert!(scan(vec![], vec![], &HashSet::new()).is_empty());
+    }
+    #[test]
+    fn a_song_taken_out_stays_away_and_its_file_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n);
+        let songs = [at("A - One.mp3"), at("A - Two.mp3")];
+        for f in &songs {
+            std::fs::write(f, b"nothing").unwrap()
+        }
+        let folders = vec![dir.path().to_path_buf()];
+        // One of them was also opened as a single file, and another one from elsewhere.
+        let elsewhere = std::env::temp_dir().join("elsewhere.mp3");
+        let mut files = vec![songs[0].clone(), elsewhere.clone()];
+        let mut out = vec![];
+        leave_out(&mut files, &mut out, &folders, &[songs[0].clone(), elsewhere]);
+        assert_eq!((files.len(), &out[..]), (0, &songs[..1]));
+        let left = out.iter().cloned().collect();
+        for _ in 0..2 {
+            let found = scan(files.clone(), folders.clone(), &left);
+            let names: Vec<_> = found.iter().map(|t| t.title.as_str()).collect();
+            assert_eq!(names, ["Two"]);
+        }
+        assert!(songs[0].is_file());
+        // Its folder goes: nothing has to be remembered. A folder above it still needs it.
+        let mut same = out.clone();
+        forget_out(&mut same, dir.path(), &folders);
+        assert_eq!(same, out);
+        forget_out(&mut out, dir.path(), &[]);
+        assert!(out.is_empty());
     }
     #[test]
     fn discs_make_one_album() {

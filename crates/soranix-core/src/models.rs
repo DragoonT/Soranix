@@ -34,6 +34,9 @@ pub struct Track {
     pub kbps: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live: Option<bool>,
+    /// When the song was added to this list or library, as UTC Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<i64>,
 }
 
 impl Track {
@@ -58,8 +61,26 @@ impl Track {
             rating: None,
             kbps: None,
             live: None,
+            added: None,
         }
     }
+}
+
+pub fn date_added(value: &Value) -> Option<i64> {
+    let date = value.as_str()?;
+    chrono::DateTime::parse_from_rfc3339(date)
+        .or_else(|_| chrono::DateTime::parse_from_str(date, "%Y/%m/%d %H:%M:%S %z"))
+        .ok()
+        .map(|date| date.timestamp())
+}
+
+#[test]
+fn date_added_uses_the_offset_in_the_reply() {
+    let date = |s| date_added(&serde_json::json!(s));
+    assert_eq!(date("2026-01-02T01:00:00+01:00"), date("2026/01/02 00:00:00 +0000"));
+    assert_eq!(date("2026-01-02T00:00:00.1234567Z"), Some(1_767_312_000));
+    assert_eq!(date("2026"), None);
+    assert_eq!(date("yesterday"), None);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

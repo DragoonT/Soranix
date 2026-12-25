@@ -96,9 +96,10 @@ impl App {
                 | gdk::EventMask::BUTTON1_MOTION_MASK
                 | gdk::EventMask::ENTER_NOTIFY_MASK,
         );
-        grip.connect_enter_notify_event(|_, e| {
-            if let Some(w) = e.window() {
-                w.set_cursor(gdk::Cursor::from_name(&w.display(), "se-resize").as_ref());
+        let a = Rc::downgrade(self);
+        grip.connect_enter_notify_event(move |_, e| {
+            if let (Some(w), Some(a)) = (e.window(), a.upgrade()) {
+                a.grip_cursor(&w)
             }
             glib::Propagation::Proceed
         });
@@ -276,7 +277,16 @@ impl App {
                             y = top + 4 + (y - 269);
                             x = INSET + 2;
                             cw = inner - 4;
+                            if ch == 24 && y == top + 4 && self.thumbs.shown.get() {
+                                cw -= 62
+                            }
                             true
+                        }
+                        // The thumbs, at the end of the song's name.
+                        270 => {
+                            y = top + 5;
+                            x = w - INSET - if x < 430 { 56 } else { 26 };
+                            self.thumbs.shown.get()
                         }
                         320 => {
                             y = top + 56;
@@ -316,7 +326,8 @@ impl App {
         panel.fixed.move_(&panel.grip, w - 18, h - 18);
         self.views[i].set_size_request(w, h);
         if i == 3 {
-            self.fit_tabs(w)
+            self.fit_tabs(w);
+            self.lib.place_footer()
         }
         self.windows[i].resize(w, h);
         self.views[i].queue_draw();

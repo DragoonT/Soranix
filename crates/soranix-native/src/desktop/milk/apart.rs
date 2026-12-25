@@ -8,19 +8,23 @@
 //! words and of the numbers after them (4 bytes each), then both.
 use super::{
     draw::{Ready, SOFTLY},
-    list,
+    list, more,
     run::Size,
     screen::{Picture, Screen},
     sound::LONG,
     straight::{Place, Straight},
 };
-use crate::desktop::tap::Job;
+use crate::desktop::{crash, tap::Job};
 use gtk::cairo::ImageSurface;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     io::{Read, Write},
     process::{Child, Command, Stdio},
-    sync::mpsc::{channel, Receiver, Sender},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{channel, Receiver, Sender},
+        Arc,
+    },
 };
 use windows::Win32::{
     Foundation::HWND,
@@ -36,6 +40,8 @@ pub const CALLED: &str = "--milkdrop=";
 enum Ask {
     /// Reads this preset and shows it.
     Show(String),
+    /// Tries a preset sent in the trailing bytes without saving it.
+    Try(String),
     /// The next picture, so many seconds after the last one. The numbers are what sounds now.
     Next { passed: f64, rate: u32, place: Place },
     /// The same picture again: the window or the letters have changed.
@@ -87,6 +93,7 @@ pub struct Apart {
     _together: Job,
     to: Sender<(Ask, Vec<u8>)>,
     from: Receiver<Says>,
+    closing: Arc<AtomicBool>,
     /// It works on a picture: the next one is not asked for before that is done.
     busy: bool,
     words: String,
@@ -115,21 +122,31 @@ impl Apart {
             }
         });
         let (says, from) = channel();
+        let closing = Arc::new(AtomicBool::new(false));
+        let closed = closing.clone();
         std::thread::spawn(move || {
+            let mut unable = false;
             while let Some((one, _)) = receive(&mut its_out) {
+                unable |= matches!(&one, Says::Unable(_));
                 if says.send(one).is_err() {
                     return;
                 }
             }
+            if !unable && !closed.load(Ordering::Acquire) {
+                crash::milkdrop_ended();
+            }
             let _ = says.send(Says::Gone);
         });
-        Ok(Self { child, _together: together, to, from, busy: false, words: String::new(), drawn: false })
+        Ok(Self { child, _together: together, to, from, closing, busy: false, words: String::new(), drawn: false })
     }
     fn ask(&self, ask: Ask, numbers: Vec<u8>) {
         let _ = self.to.send((ask, numbers));
     }
     pub fn show(&self, id: &str) {
         self.ask(Ask::Show(id.to_owned()), vec![])
+    }
+    pub fn try_preset(&self, name: &str, bytes: Vec<u8>) {
+        self.ask(Ask::Try(name.to_owned()), bytes)
     }
     /// The next thing it said, if there is one.
     pub fn says(&mut self) -> Option<Says> {
@@ -177,6 +194,7 @@ impl Apart {
 impl Drop for Apart {
     fn drop(&mut self) {
         // (the driver needs a moment to end, and nobody waits for it)
+        self.closing.store(true, Ordering::Release);
         let _ = self.child.kill();
     }
 }
@@ -184,6 +202,7 @@ impl Drop for Apart {
 /// The other program itself: `None` when it isn't one.
 pub fn run(args: &[String]) -> Option<()> {
     let below = args.iter().find_map(|a| a.strip_prefix(CALLED))?;
+    crash::watch_milkdrop();
     let below = HWND(below.parse::<isize>().unwrap_or(0) as *mut _);
     let mut out = std::io::stdout();
     // SAFETY: only asks about a window, and says that this program sees sizes the same way as
@@ -221,6 +240,22 @@ fn read(id: String, turn: u32, p: &Picture, to: &Sender<Event>) {
         let _ = to.send(Event::Read(turn, got));
     });
 }
+/// Has an in-memory preset read by a thread, under the same limits as saved presets.
+fn read_bytes(bytes: Vec<u8>, turn: u32, p: &Picture, to: &Sender<Event>) {
+    let (now, to) = (p.moment(), to.clone());
+    std::thread::spawn(move || {
+        let got = if bytes.len() > more::MAX_PRESET_BYTES {
+            Err("preset is too big".into())
+        } else {
+            more::parse_preset(&bytes).and_then(|p| Ready::new(p, now, rand::random()))
+        };
+        let _ = to.send(Event::Read(turn, got));
+    });
+}
+enum Wait {
+    Show(String),
+    Try(Vec<u8>),
+}
 /// Does what it is asked until nobody is there any more.
 fn work(screen: &Screen, out: &mut impl Write) -> Option<()> {
     let (to, events) = channel();
@@ -234,7 +269,7 @@ fn work(screen: &Screen, out: &mut impl Write) -> Option<()> {
         let _ = asked.send(Event::End);
     });
     // The first picture says how large all this has to be; what comes before it waits.
-    let (mut picture, mut waits, mut written) = (None::<Picture>, None, None);
+    let (mut picture, mut waits, mut written) = (None::<Picture>, None::<Wait>, None);
     let (mut turn, mut shown) = (0, false);
     loop {
         match events.recv().ok()? {
@@ -247,7 +282,14 @@ fn work(screen: &Screen, out: &mut impl Write) -> Option<()> {
                 turn += 1;
                 match &picture {
                     Some(p) => read(id, turn, p, &to),
-                    None => waits = Some(id),
+                    None => waits = Some(Wait::Show(id)),
+                }
+            }
+            Event::Asked(Ask::Try(_), bytes) => {
+                turn += 1;
+                match &picture {
+                    Some(p) => read_bytes(bytes, turn, p, &to),
+                    None => waits = Some(Wait::Try(bytes)),
                 }
             }
             Event::Read(of, got) => {
@@ -275,8 +317,11 @@ fn work(screen: &Screen, out: &mut impl Write) -> Option<()> {
                     if let Some((wide, high, dots)) = written.take() {
                         screen.letters(&mut p, (wide, high), &dots)
                     }
-                    if let Some(id) = waits.take() {
-                        read(id, turn, &p, &to)
+                    if let Some(wait) = waits.take() {
+                        match wait {
+                            Wait::Show(id) => read(id, turn, &p, &to),
+                            Wait::Try(bytes) => read_bytes(bytes, turn, &p, &to),
+                        }
                     }
                     picture = Some(p)
                 }
@@ -302,11 +347,16 @@ fn what_is_said_arrives_whole() {
     let mut pipe = vec![];
     send(&mut pipe, &Ask::Next { passed: 0.016, rate: 48000, place: (1, -2, 3, 4) }, &[1, 2, 3]).unwrap();
     send(&mut pipe, &Ask::Show("a \u{2605} \0 name".into()), &[]).unwrap();
+    send(&mut pipe, &Ask::Try("demo".into()), br#"{"baseVals":{}}"#).unwrap();
     send(&mut pipe, &Says::Came(Err("why".into())), &[]).unwrap();
     let mut from = &pipe[..];
     let (first, numbers) = receive::<Ask>(&mut from).unwrap();
     assert!(matches!(first, Ask::Next { rate: 48000, place: (1, -2, 3, 4), .. }) && numbers == [1, 2, 3]);
     assert!(matches!(receive::<Ask>(&mut from), Some((Ask::Show(id), _)) if id == "a \u{2605} \0 name"));
+    assert!(matches!(
+        receive::<Ask>(&mut from),
+        Some((Ask::Try(name), bytes)) if name == "demo" && bytes == br#"{"baseVals":{}}"#
+    ));
     assert_eq!(receive::<Says>(&mut from).unwrap().0, Says::Came(Err("why".into())));
     assert!(receive::<Says>(&mut from).is_none());
     // Something cut off, or lengths that make no sense: nothing.

@@ -499,6 +499,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{collections::BTreeSet, path::Path};
     #[test]
     fn languages_of_the_system() {
         for (name, index) in [
@@ -514,5 +515,61 @@ mod tests {
         // (each of them has texts, in the script one expects)
         assert!(tr(3, "Settings").chars().any(|c| c > 'Ѐ'));
         assert_eq!(tr(0, "Settings"), "Settings");
+    }
+
+    #[test]
+    fn desktop_labels_have_translations() {
+        // Literal labels, tooltips, menu entries and calls to tr. Formatted messages and
+        // names coming from the user or from a music service are outside this check.
+        let calls = regex::Regex::new(concat!(
+            r#"\b(?:tr|label_page|with_label|set_placeholder_text|set_tooltip_text)\(\s*(?:Some\(\s*)?(?:[^"\n,]+,\s*)?"(?P<a>(?:[^"\\]|\\.)+)""#,
+            r#"|\b(?:item|tick|sub|plain_button|button)\(\s*(?:&[\w.]+,\s*)?"(?P<b>(?:[^"\\]|\\.)+)""#,
+        )).unwrap();
+        fn read_labels(dir: &Path, calls: &regex::Regex, keys: &mut BTreeSet<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    read_labels(&path, calls, keys);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let source = std::fs::read_to_string(path).unwrap();
+                    for capture in calls.captures_iter(&source) {
+                        let literal = capture.name("a").or_else(|| capture.name("b")).unwrap();
+                        if let Ok(text) = serde_json::from_str::<String>(&format!("\"{}\"", literal.as_str())) {
+                            if text.chars().any(char::is_alphabetic) {
+                                keys.insert(text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut keys = BTreeSet::new();
+        read_labels(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop"), &calls, &mut keys);
+
+        // The sidebar dispatches to actions by their original names.
+        let sidebar = include_str!("library.rs").split_once("let entries: Vec<&'static str> = match svc")
+            .unwrap().1.split_once("let dl_dir =").unwrap().0;
+        let words = regex::Regex::new(r#""([^"\\]+)""#).unwrap();
+        keys.extend(words.captures_iter(sidebar).filter(|m| &m[1] != "linux").map(|m| m[1].to_owned()));
+        keys.extend(Table::HEADERS.into_iter().filter(|name| *name != "#").map(String::from));
+        keys.extend(include_str!("../../assets/version-history.txt").lines()
+            .filter(|line| line.chars().any(char::is_lowercase)).map(String::from));
+        keys.extend([
+            "Across your services", "Favorites", "Recent", "Search or paste a track link…",
+            "Connect Yandex Music from the Account section to see Discover.",
+            "Version history", "Make collaborative", "Stop collaborating",
+            "Playlist is now collaborative.", "Playlist is no longer collaborative.",
+            "Spotify refused to change this playlist's collaboration setting.",
+        ].into_iter().map(String::from));
+        let mut missing = Vec::new();
+        for (i, (language, _)) in LANG.iter().enumerate().skip(1) {
+            for key in &keys {
+                if !dict(i)[key].as_str().is_some_and(|text| !text.trim().is_empty()) {
+                    missing.push(format!("{language}: {key}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "Missing desktop translations:\n{}", missing.join("\n"));
     }
 }

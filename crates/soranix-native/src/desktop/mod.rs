@@ -9,6 +9,8 @@ mod choose;
 mod classic;
 mod comments;
 mod controls;
+mod crash;
+mod cursors;
 mod dock;
 mod download;
 mod drag;
@@ -51,6 +53,7 @@ mod popup;
 mod queue;
 mod reorder;
 mod resize;
+mod saved;
 mod sc_login;
 mod scope;
 mod searchcmd;
@@ -69,7 +72,10 @@ mod vault;
 mod visual;
 #[cfg(windows)]
 mod win;
+mod ym_login;
+mod ym_wave;
 mod yt_login;
+mod yt_thumbs;
 mod ytm;
 use catalog::{Flow, SP, YT};
 use gstreamer::{self as gst, prelude::*, State};
@@ -77,7 +83,7 @@ use gtk::{glib, prelude::*};
 use queue::{Queue, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use services::{Services, COLORS, JF, NAMES, ORDER, SHORT_NAMES};
+use services::{Services, COLORS, JF, NAMES, ORDER, SHORT_NAMES, YM};
 use skin::SKINS;
 use std::{
     cell::{Cell, RefCell},
@@ -214,6 +220,10 @@ struct Settings {
     /// How local songs are sorted, and whether backwards.
     local_sort: (usize, bool),
     radio: bool,
+    /// Soranix asks for the music service every time it starts.
+    ask_service: bool,
+    /// YouTube Music goes on with its own picks after the user's own songs.
+    yt_goes_on: bool,
     overlay_lyrics: bool,
     overlay_comments: bool,
     duck: u8,
@@ -258,6 +268,12 @@ struct Settings {
     download_m3u: bool,
     folders: Vec<PathBuf>,
     files: Vec<PathBuf>,
+    /// Songs in `folders` that the user took out of My music.
+    left_out: Vec<PathBuf>,
+    /// The skin's own mouse cursors.
+    skin_cursors: bool,
+    /// Playlists that stand first in the side bar: the service and the id.
+    pins: Vec<(usize, String)>,
     favorites: Vec<PathBuf>,
     recent: Vec<PathBuf>,
     yt_recent: Vec<ytm::Bookmark>,
@@ -315,6 +331,8 @@ impl Default for Settings {
             logins: Default::default(),
             local_sort: (0, false),
             radio: true,
+            ask_service: false,
+            yt_goes_on: true,
             comments_geometry: None,
             comments_theme: "Player".into(),
             comments_filter: true,
@@ -357,6 +375,9 @@ impl Default for Settings {
             spotify_free: true,
             folders: vec![],
             files: vec![],
+            left_out: vec![],
+            skin_cursors: false,
+            pins: vec![],
             favorites: vec![],
             recent: vec![],
             yt_recent: vec![],
@@ -590,7 +611,37 @@ impl Player {
         }
     }
 }
+/// Where a song broke off, in milliseconds, when its end came more than ten seconds too soon.
+/// `heard`: the last place and the length, in nanoseconds. `known`: the length the service told,
+/// in milliseconds. When both are known, the shorter one counts.
+fn ended_early(heard: (u64, u64), known: u64) -> Option<u64> {
+    let (at, len) = (heard.0 / 1_000_000, heard.1 / 1_000_000);
+    let len = match (len, known) {
+        (0, known) => known,
+        (len, 0) => len,
+        (len, known) => len.min(known),
+    };
+    (at > 0 && len > 20_000 && at + 10_000 < len).then_some(at)
+}
+#[test]
+fn an_end_in_the_middle_is_none() {
+    let s = |at: u64, len: u64| (at * 1_000_000_000, len * 1_000_000_000);
+    assert_eq!(ended_early(s(60, 200), 200_000), Some(60_000));
+    assert_eq!(ended_early(s(60, 200), 0), Some(60_000));
+    assert_eq!(ended_early(s(60, 0), 200_000), Some(60_000));
+    assert_eq!(ended_early(s(60, 0), 0), None);
+    // The usual end, and one a little early.
+    assert_eq!(ended_early(s(200, 200), 200_000), None);
+    assert_eq!(ended_early(s(191, 200), 200_000), None);
+    // The service says that it is shorter than the file claims.
+    assert_eq!(ended_early(s(60, 200), 61_000), None);
+    // Jingles, and what never played.
+    assert_eq!(ended_early(s(2, 15), 15_000), None);
+    assert_eq!(ended_early((0, 0), 200_000), None);
+}
 struct App {
+    crash_session: Option<Rc<crash::Session>>,
+    exiting: Cell<bool>,
     controls: controls::Controls,
     corner: osd::Corner,
     group: group::WindowGroup,
@@ -606,7 +657,12 @@ struct App {
     duck_check: Cell<bool>,
     /// Similar music after a searched song, and that the player waits for more of it.
     mix: RefCell<Option<similar::Mix>>,
+    thumbs: yt_thumbs::Thumbs,
+    cursors: cursors::Cursors,
     mix_waits: Cell<bool>,
+    /// Whether the current queue is playing Yandex Music's My Wave.
+    ym_wave_playing: Cell<bool>,
+    ym_wave_refill: ym_wave::Refill,
     /// Counts the sign-ins in the browser: only the last one is waited for.
     sign_in: Cell<u32>,
     /// The player of the start-up sound, while it plays.
@@ -679,6 +735,8 @@ struct App {
     limit_saved: Cell<bool>,
     play_id: Cell<u64>,
     play_retry: Cell<u8>,
+    /// The last place of the song that was heard, and the song's length, in nanoseconds.
+    heard: Cell<(u64, u64)>,
     /// What plays is a song that was kept.
     from_disk: Cell<bool>,
     /// Songs in a row that would not play: after a few the player stops instead of running
@@ -766,6 +824,8 @@ impl App {
     pub(super) fn back_to_playlist(self: &Rc<Self>) {
         self.mix.take();
         self.mix_waits.set(false);
+        self.ym_wave_playing.set(false);
+        self.ym_wave_refill.clear();
         self.p.borrow_mut().back_to_own();
         self.playlist.tree.selection().unselect_all();
         self.refresh_queue();
@@ -774,6 +834,8 @@ impl App {
     fn play_list(self: &Rc<Self>, tracks: Vec<Track>, index: Option<usize>) {
         let mut p = self.p.borrow_mut();
         self.mix.take();
+        self.ym_wave_playing.set(false);
+        self.ym_wave_refill.clear();
         self.failures.set(0);
         self.resume_at.set(None);
         p.queue.replace(tracks);
@@ -787,18 +849,6 @@ impl App {
         self.learn_files()
     }
     fn advance(self: &Rc<Self>, back: bool, automatic: bool) {
-        if automatic {
-            let p = self.p.borrow();
-            let (at, len) = p.time();
-            if at < 10_000_000_000 && len > 20_000_000_000 {
-                diary(&format!(
-                    "a song of service {} was over after {} of {} s",
-                    p.queue.current().map_or(0, |t| t.service),
-                    at / 1_000_000_000,
-                    len / 1_000_000_000
-                ))
-            }
-        }
         // Where the song from last time was left says nothing about the next one.
         self.resume_at.set(None);
         if automatic && self.sleep_now() {
@@ -808,6 +858,9 @@ impl App {
             self.refresh_queue();
             self.flash("SLEEP TIMER: GOOD NIGHT", 4000);
             return;
+        }
+        if !back {
+            self.ym_wave_left(automatic);
         }
         if !back && !automatic {
             self.mix_skipped()
@@ -853,6 +906,7 @@ impl App {
         self.air_at.take();
         self.counted.set(0);
         self.live_from.set(None);
+        self.heard.set((0, 0));
         self.play_id.set(self.play_id.get() + 1);
         self.catalog.clear_connect_device();
         let mut p = self.p.borrow_mut();
@@ -876,6 +930,8 @@ impl App {
         }
         self.redraw();
         self.recolor();
+        self.forget_goal();
+        self.run_lyrics();
         self.run_now_button()
     }
     /// Once a song really plays: go to where it was left, and forget earlier failures.
@@ -883,6 +939,9 @@ impl App {
         #[cfg(windows)]
         self.soloist_line_up();
         let (pos, len) = self.p.borrow().time();
+        if pos > 0 {
+            self.heard.set((pos, len))
+        }
         if pos > 1_000_000_000 && self.live_from.get().is_none() {
             self.live_from.set(Some(std::time::Instant::now()));
             self.failures.set(0)
@@ -898,6 +957,10 @@ impl App {
         if let Some(ms) = self.resume_at.take() {
             let at = ms as f64 * 1e6;
             if at < len as f64 {
+                if self.play_retry.get() > 0 && !self.p.borrow().a.can_jump() {
+                    // (nobody wants to hear the beginning again)
+                    return self.advance(false, true);
+                }
                 self.seek_to(at / len as f64);
                 self.flash(
                     &format!("PICKED UP AT {}", controls::clock(at as u64)),
@@ -912,7 +975,7 @@ impl App {
     fn song_failed(self: &Rc<Self>, why: &str) {
         let n = self.failures.get() + 1;
         self.failures.set(n);
-        let more = !self.p.borrow().queue.upcoming().is_empty();
+        let more = self.p.borrow().queue.goes_on();
         self.stop();
         // (after YouTube's check every other song would fail as well)
         if !more || n >= 5 || why == ytm::ROBOT {
@@ -926,9 +989,104 @@ impl App {
         let a = self.clone();
         glib::timeout_add_local_once(Duration::from_millis(1500), move || {
             if a.play_id.get() == id {
-                a.advance(false, false)
+                // (not `advance`: the user didn't skip it)
+                a.resume_at.set(None);
+                a.p.borrow_mut().queue.advance(false, false);
+                a.play()
             }
         });
+    }
+    /// The kept file of this song is broken: from the network then, from the same place on.
+    fn not_from_disk(self: &Rc<Self>, at: u64) -> bool {
+        let now = self.p.borrow().queue.current().cloned();
+        let Some(t) = now.filter(|t| t.service != 0) else {
+            return false;
+        };
+        let _ = self.p.borrow_mut().a.set(State::Null);
+        self.services.songs.forget(t.service, &t.id);
+        if at > 2000 && self.resume_at.get().is_none() {
+            self.resume_at.set(Some(at))
+        }
+        self.play();
+        true
+    }
+    /// The sound ended. When that was in the middle of the song, the connection was cut: it goes
+    /// on from there. (A server that doesn't tell the size of a song gives a plain end then.)
+    fn broke_off(self: &Rc<Self>) -> bool {
+        let (service, at) = {
+            let p = self.p.borrow();
+            if p.external.is_some() || p.librespot_clock.is_some() || p.a.is_live() {
+                return false;
+            }
+            // (the length that a file on this computer tells is often wrong)
+            let song = p.queue.current().filter(|t| t.service != 0 && !t.live());
+            let Some(at) = song.and_then(|t| ended_early(self.heard.get(), t.dur)) else {
+                return false;
+            };
+            (song.map_or(0, |t| t.service), at)
+        };
+        let again = if self.from_disk.take() {
+            self.not_from_disk(at)
+        } else {
+            self.get_again(at)
+        };
+        let then = if again { "it goes on" } else { "the next one plays" };
+        let len = self.heard.get().1 / 1_000_000_000;
+        diary(&format!("a song of service {service} was over after {} of {len} s: {then}", at / 1000));
+        again
+    }
+    /// Gets the sound of this song anew and goes on at `at` (milliseconds). At most twice for a
+    /// song; false when there is no use in it.
+    fn get_again(self: &Rc<Self>, at: u64) -> bool {
+        let attempt = self.play_retry.get() + 1;
+        let found = {
+            let p = self.p.borrow();
+            // (one that never made a sound isn't there: asking again only takes time)
+            let played = at > 2000 || p.a.player.current_state() >= State::Paused;
+            p.queue.current().filter(|_| attempt <= 2).and_then(|t| match t.service {
+                YT => {
+                    let movie = self.now.movie.borrow().clone();
+                    Some((t.clone(), Some(movie.unwrap_or_else(|| t.id.clone()))))
+                }
+                SP => self.catalog.ytm_id(&t.id).map(|vid| (t.clone(), Some(vid))),
+                1 | 2 | 4 | 5 | JF | YM if played && !t.live() => Some((t.clone(), None)),
+                _ => None,
+            })
+        };
+        let Some((mut track, video)) = found else {
+            return false;
+        };
+        self.play_retry.set(attempt);
+        if at > 2000 && self.resume_at.get().is_none() {
+            self.resume_at.set(Some(at))
+        }
+        let _ = self.p.borrow_mut().a.set(State::Null);
+        self.status("Retrying stream…");
+        let id = self.play_id.get();
+        let (app, s) = (self.clone(), self.services.clone());
+        self.services.task(
+            async move {
+                let uri = match video {
+                    Some(video) => ytm::stream_fallback(&video, attempt).await,
+                    None => s.resolve(&mut track).await.ok(),
+                };
+                (track, uri)
+            },
+            move |(mut track, uri)| {
+                if app.play_id.get() != id {
+                    return;
+                }
+                if let Some(url) = uri {
+                    track.uri = url;
+                    app.start(track);
+                } else if app.now.movie.borrow().is_some() {
+                    app.video_error()
+                } else {
+                    app.song_failed("Playback failed.");
+                }
+            },
+        );
+        true
     }
     fn update_timer(self: &Rc<Self>) {
         if let Some(timer) = self.progress.borrow_mut().take() {
@@ -937,6 +1095,8 @@ impl App {
         self.discord_update();
         self.recolor();
         self.run_now_button();
+        self.run_video();
+        self.run_lyrics();
         if self.p.borrow().state() == State::Paused {
             self.blink()
         }
@@ -955,7 +1115,7 @@ impl App {
                     app.discord_update();
                     app.settle();
                     app.comments_tick();
-                    if app.views[6].is_mapped() || app.lyrics_on_top() {
+                    if app.lyrics_on_top() {
                         app.tick_lyrics();
                     }
                     if app.on_show(0) {
@@ -975,7 +1135,7 @@ impl App {
     }
     /// The time blinks for as long as the song is paused, like Winamp's.
     fn blink(self: &Rc<Self>) {
-        if self.blinks.replace(true) {
+        if !self.on_show(0) || self.p.borrow().state() != State::Paused || self.blinks.replace(true) {
             return;
         }
         let weak = Rc::downgrade(self);
@@ -983,7 +1143,12 @@ impl App {
             let Some(a) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            a.views[0].queue_draw();
+            if a.on_show(0) {
+                a.views[0].queue_draw();
+            } else {
+                a.blinks.set(false);
+                return glib::ControlFlow::Break;
+            }
             if a.p.borrow().state() == State::Paused {
                 return glib::ControlFlow::Continue;
             }
@@ -1180,6 +1345,7 @@ impl App {
             return;
         }
         self.pandora_refill(&t);
+        self.ym_wave_refill(&t);
         match t.service {
             3 | 4 => self.note_played(&t, 0, &[]),
             6 => self.station_played(&t.station),
@@ -1434,10 +1600,18 @@ impl App {
         }
     }
     fn exit(self: &Rc<Self>) {
+        if self.exiting.replace(true) {
+            return;
+        }
         self.desktop.api.stop_server();
         self.save();
         self.stop();
-        gtk::main_quit()
+        if let Some(session) = &self.crash_session {
+            session.finish();
+        }
+        if gtk::main_level() > 0 {
+            gtk::main_quit();
+        }
     }
 }
 /// Names the copy of Soranix with these settings.
@@ -1511,18 +1685,27 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(inbox) => inbox,
         None => return Ok(()), // the copy that runs already does the rest
     };
-    font::install(&root());
-    gtk::init()?;
+    let crash_session = (!checks).then(|| crash::watch(&root())).flatten().map(Rc::new);
+    // GTK takes a while to begin and asks for no text yet: Windows gets the fonts meanwhile.
+    // (fontconfig, on the other systems, wants one thing at a time)
+    if cfg!(windows) {
+        std::thread::scope(|s| {
+            s.spawn(|| font::install(&root()));
+            gtk::init()
+        })?
+    } else {
+        font::install(&root());
+        gtk::init()?
+    }
     gst::init()?;
     #[cfg(unix)]
     package::trust();
     if checks {
         return package::check(args.iter().any(|a| a == "--offline"));
     }
-    let mut cfg: Settings = std::fs::read(config())
-        .ok()
-        .and_then(|s| serde_json::from_slice(&s).ok())
-        .unwrap_or_default();
+    // The services get ready while the windows are made.
+    let services = std::thread::spawn(|| Services::new(root(), cover_dir()).map_err(|e| e.to_string()));
+    let (mut cfg, hurt) = saved::read::<Settings>(&config());
     if bare || skin_browser::fell(&root(), &cfg.skin) {
         // (a way out of a skin that can't be used)
         cfg.skin = "Soranix".into()
@@ -1538,10 +1721,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     queue.shuffle = cfg.shuffle;
     queue.repeat = cfg.repeat;
     queue.one = cfg.repeat_one;
-    let kept: SavedQueue = std::fs::read(queue_file())
-        .ok()
-        .and_then(|s| serde_json::from_slice(&s).ok())
-        .unwrap_or_default();
+    let (kept, list_hurt) = saved::read::<SavedQueue>(&queue_file());
     let songs = |list: &[SavedTrack]| list.iter().filter_map(SavedTrack::to_track).collect();
     queue.replace(songs(&kept.tracks));
     let mut own = None;
@@ -1614,6 +1794,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         &css,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    #[cfg(windows)]
+    win::name_owners();
     let mut windows = vec![];
     let mut views = vec![];
     let screen = workarea();
@@ -1649,7 +1831,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         views.push(area);
     }
     yt_login::restore();
+    ym_login::restore();
     let app = Rc::new(App {
+        crash_session: crash_session.clone(),
+        exiting: Cell::new(false),
         controls,
         corner: Default::default(),
         group: Default::default(),
@@ -1660,8 +1845,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         comments_feed: Default::default(),
         milk: Default::default(),
         duck_check: Cell::new(false),
+        thumbs: Default::default(),
+        cursors: Default::default(),
         mix: Default::default(),
         mix_waits: Default::default(),
+        ym_wave_playing: Cell::new(false),
+        ym_wave_refill: Default::default(),
         sign_in: Default::default(),
         jingle: Default::default(),
         blinks: Default::default(),
@@ -1705,7 +1894,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         timing: Default::default(),
         lyrics_text: gtk::Label::new(None),
         cover: gtk::DrawingArea::new(),
-        services: Services::new(root(), cover_dir())?,
+        services: services.join().map_err(|_| "The services could not start")??,
         cfg: RefCell::new(cfg),
         p: RefCell::new(p),
         css,
@@ -1719,6 +1908,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         limit_saved: Cell::new(false),
         play_id: Cell::new(0),
         play_retry: Cell::new(0),
+        heard: Default::default(),
         from_disk: Default::default(),
         failures: Cell::new(0),
         resume_at: Cell::new(resume_at),
@@ -1733,6 +1923,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.theme();
     app.layout(true);
     app.wear_modern();
+    if app.cfg.borrow().skin_cursors {
+        app.wear_cursors()
+    }
     skin_browser::stands();
     if app.cfg.borrow().mini {
         app.mini_mode()
@@ -1763,14 +1956,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => glib::ControlFlow::Break,
     });
-    let weak = Rc::downgrade(&app);
-    glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
-        Some(a) => {
-            a.limit_tick();
-            glib::ControlFlow::Continue
-        }
-        None => glib::ControlFlow::Break,
-    });
+    app.watch_spotify_wait();
     let a = app.clone();
     let _watch = bus.add_watch_local(move |_, msg| {
         match msg.view() {
@@ -1785,66 +1971,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             gst::MessageView::Eos(_) if a.station_again() => {}
+            gst::MessageView::Eos(_) if a.broke_off() => {}
             gst::MessageView::Eos(_) => a.advance(false, true),
             gst::MessageView::Error(err) => {
                 eprintln!("GStreamer playback error: {}", err.error());
                 if a.station_again() {
                     return glib::ControlFlow::Continue;
                 }
-                if a.from_disk.take() {
-                    // The kept file is broken: from the network then.
-                    let now = a.p.borrow().queue.current().cloned();
-                    if let Some(t) = now.filter(|t| t.service != 0) {
-                        let _ = a.p.borrow_mut().a.set(State::Null);
-                        a.services.songs.forget(t.service, &t.id);
-                        a.play();
-                        return glib::ControlFlow::Continue;
-                    }
+                let clock = a.p.borrow().time().0;
+                // An error can make the pipeline drop its position before the bus reports it.
+                let at = (if clock > 0 { clock } else { a.heard.get().0 }) / 1_000_000;
+                if a.from_disk.take() && a.not_from_disk(at) {
+                    return glib::ControlFlow::Continue;
                 }
-                let retry_track = {
-                    let p = a.p.borrow();
-                    p.queue
-                        .current()
-                        .filter(|_| a.play_retry.get() < 2)
-                        .and_then(|t| {
-                            if t.service == YT {
-                                let movie = a.now.movie.borrow().clone();
-                                Some((t.clone(), movie.unwrap_or_else(|| t.id.clone())))
-                            } else if t.service == SP {
-                                a.catalog.ytm_id(&t.id).map(|vid| (t.clone(), vid))
-                            } else {
-                                None
-                            }
-                        })
-                };
-                if let Some((mut track, vid)) = retry_track {
-                    let attempt = a.play_retry.get() + 1;
-                    a.play_retry.set(attempt);
-                    // It goes on where it broke off.
-                    let at = a.p.borrow().time().0 / 1_000_000;
-                    if at > 2000 && a.resume_at.get().is_none() {
-                        a.resume_at.set(Some(at))
-                    }
-                    let _ = a.p.borrow_mut().a.set(State::Null);
-                    a.status("Retrying stream…");
-                    let id = a.play_id.get();
-                    let app = a.clone();
-                    a.services.task(
-                        async move { ytm::stream_fallback(&vid, attempt).await },
-                        move |uri| {
-                            if app.play_id.get() != id {
-                                return;
-                            }
-                            if let Some(url) = uri {
-                                track.uri = url;
-                                app.start(track);
-                            } else if app.now.movie.borrow().is_some() {
-                                app.video_error()
-                            } else {
-                                app.song_failed("Playback failed.");
-                            }
-                        },
-                    );
+                if a.get_again(at) {
                 } else if a.now.movie.borrow().is_some() {
                     a.video_error()
                 } else {
@@ -1886,18 +2026,51 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let svc = app.p.borrow().service;
     app.service(svc);
     app.after_update(&mut args);
-    if !app.open_args(&args) && app.cfg.borrow().allowed.is_empty() {
+    let (first, ask) = (app.cfg.borrow().allowed.is_empty(), app.cfg.borrow().ask_service);
+    // (with only one service there is nothing to choose)
+    if !app.open_args(&args) && (first || ask && app.cfg.borrow().allowed.len() > 1) {
         let a = app.clone();
-        glib::idle_add_local_once(move || a.choose(true));
+        glib::idle_add_local_once(move || a.choose(first));
     }
     // The start-up sound, unless the program was opened with a song to play.
     if !app.cfg.borrow().startup_off && app.p.borrow().a.state == State::Null {
         app.play_jingle()
     }
     app.first_minutes(waits);
+    if crash::take_notice(&root()) {
+        let weak = Rc::downgrade(&app);
+        glib::idle_add_local_once(move || {
+            if let Some(app) = weak.upgrade() {
+                app.crash_notice();
+            }
+        });
+    }
+    if let Some(text) = hurt.max(list_hurt).says() {
+        // (after what the service has to say)
+        let weak = Rc::downgrade(&app);
+        glib::timeout_add_local_once(Duration::from_secs(2), move || {
+            if let Some(a) = weak.upgrade() {
+                a.say(&popup::tr(a.language(), text), 12_000)
+            }
+        });
+    }
+    #[cfg(unix)]
+    // GLib dispatches SIGHUP (1) and SIGTERM (15) on the GTK thread.
+    for signal in [1, 15] {
+        let weak = Rc::downgrade(&app);
+        glib::unix_signal_add_local(signal, move || {
+            if let Some(app) = weak.upgrade() {
+                app.exit();
+            }
+            glib::ControlFlow::Break
+        });
+    }
     gtk::main();
     skin_browser::ended();
     app.services.clear_session_files();
+    if let Some(session) = crash_session {
+        session.finish();
+    }
     update::hand_over();
     if app.desktop.restart.get() {
         let exe = std::env::var_os("APPIMAGE")

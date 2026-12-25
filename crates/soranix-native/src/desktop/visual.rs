@@ -652,6 +652,10 @@ impl App {
             let Some(a) = a.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            if !shown(&a) {
+                a.mini_runs.set(false);
+                return glib::ControlFlow::Break;
+            }
             // (bars this small don't get smoother with the 120 pictures a second of some screens)
             if last.get().elapsed().as_secs_f32() < 1. / 75. {
                 return glib::ControlFlow::Continue;
@@ -676,7 +680,7 @@ impl App {
                     list.queue_draw_area(w - 450, h - 76, 150, 76)
                 }
             }
-            if !shown(&a) || (still && !a.visual_plays()) {
+            if still && !a.visual_plays() {
                 a.mini_runs.set(false);
                 return glib::ControlFlow::Break;
             }
@@ -696,7 +700,10 @@ impl App {
             let Some(a) = a.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if a.p.borrow().state() != State::Paused || left == 0 {
+            if a.p.borrow().state() != State::Paused
+                || left == 0
+                || ![0, 5].into_iter().any(|i| a.on_show(i))
+            {
                 return glib::ControlFlow::Break;
             }
             left -= 1;
@@ -782,9 +789,8 @@ impl App {
             }
         }
         if cfg.overlay_comments {
-            let feed = self.comments_feed.borrow();
-            if !feed.is_empty() {
-                overlay(&feed[(p.time().0 / 8000000000) as usize % feed.len()], 55.)
+            if let Some(line) = self.comment_at(p.time().0) {
+                overlay(&line, 55.)
             }
         }
         if p.classic {

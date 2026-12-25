@@ -98,6 +98,7 @@ pub fn home(service: usize) -> (&'static str, &'static str) {
         super::catalog::SP => ("spotify", "SPOTIFY"),
         super::catalog::YT => ("ytm", "YOUTUBE MUSIC"),
         5 => ("sc", "SOUNDCLOUD"),
+        super::services::YM => ("ym", "YANDEX MUSIC"),
         _ => ("other", "OTHER MUSIC"),
     }
 }
@@ -416,6 +417,26 @@ mod tests {
                 .abs()
                 < 0.6
         );
+    }
+    /// A Bluetooth headset in a call: 16 kHz, less than the highest band needs.
+    #[test]
+    fn a_headset_in_a_call_still_plays() {
+        for (rate, db) in [(16000, 12.), (16000, -12.), (8000, 12.), (11025, 12.)] {
+            for channels in [1, 2] {
+                let mut f = Filter::default();
+                let mut s: Vec<f32> = (0..rate as usize * channels)
+                    .map(|i| {
+                        let at = (i / channels) as f64 / rate as f64;
+                        ((2. * PI * 440. * at).sin() * 0.1) as f32
+                    })
+                    .collect();
+                assert!(!f.idle(tone([db / 2., db, db, db, db, db, db, db, db, db, db]), rate, channels));
+                f.run(&mut s);
+                assert!(s.iter().all(|v| v.is_finite()), "{rate} Hz, {db} dB");
+                let peak = s[s.len() / 2..].iter().fold(0f32, |t, v| t.max(v.abs()));
+                assert!((0.005..1.3).contains(&peak), "{rate} Hz, {db} dB: {peak}");
+            }
+        }
     }
 }
 

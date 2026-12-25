@@ -25,6 +25,13 @@ pub(super) fn search_tabs(svc: usize) -> &'static [(&'static str, &'static str)]
             ("albums", "Albums"),
             ("playlists", "Playlists"),
         ],
+        YM => &[
+            ("all", "All"),
+            ("songs", "Songs"),
+            ("albums", "Albums"),
+            ("artists", "Artists"),
+            ("playlists", "Playlists"),
+        ],
         _ => &[],
     }
 }
@@ -77,6 +84,18 @@ pub(super) fn link_of(base: &str, t: &Track) -> Option<String> {
             Some(format!("https://music.youtube.com/playlist?list={list}"))
         }
         YT => Some(format!("https://music.youtube.com/browse/{id}")),
+        YM if !t.link.is_empty() => Some(t.link.clone()),
+        YM if t.kind == "track" => Some(format!("https://music.yandex.ru/track/{id}")),
+        YM if t.kind == "album" => Some(format!("https://music.yandex.ru/album/{id}")),
+        YM if t.kind == "artist" => Some(format!("https://music.yandex.ru/artist/{id}")),
+        YM if t.kind == "playlist" => {
+            let (owner, kind) = t.id.split_once(':')?;
+            Some(format!(
+                "https://music.yandex.ru/users/{}/playlists/{}",
+                urlencoding::encode(owner),
+                urlencoding::encode(kind)
+            ))
+        }
         _ => None,
     }
 }
@@ -260,6 +279,41 @@ impl App {
             ))
         }
     }
+    /// The pinned playlists first, the others as they were.
+    pub(super) fn pinned_first<T>(&self, svc: usize, list: Vec<T>, id: impl Fn(&T) -> String) -> Vec<T> {
+        let pins = &self.cfg.borrow().pins;
+        let up = |t: &T| is_pinned(pins, svc, &id(t));
+        let (first, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(up);
+        first.into_iter().chain(rest).collect()
+    }
+    /// The name of a playlist in the side bar.
+    pub(super) fn pin_name(&self, svc: usize, id: &str, name: &str) -> String {
+        let up = is_pinned(&self.cfg.borrow().pins, svc, id);
+        format!("{}{name}", if up { "\u{1F4CC} " } else { "" })
+    }
+    pub(super) fn pin_item(self: &Rc<Self>, items: &mut Actions, svc: usize, id: &str, name: &str) {
+        let up = is_pinned(&self.cfg.borrow().pins, svc, id);
+        let (a, id, name) = (self.clone(), id.to_owned(), name.to_uppercase());
+        items.push((
+            if up { "Unpin playlist" } else { "Pin playlist" }.into(),
+            Box::new(move || {
+                {
+                    let pins = &mut a.cfg.borrow_mut().pins;
+                    pins.retain(|p| *p != (svc, id.clone()));
+                    if !up {
+                        pins.push((svc, id.clone()))
+                    }
+                }
+                a.flash(&format!("{}: {name}", if up { "UNPINNED" } else { "PINNED" }), 1500);
+                match a.svc() {
+                    s if s != svc => {}
+                    SP => a.render_sp_sidebar(),
+                    YT => a.show_yt_playlists(),
+                    _ => a.render_playlists(),
+                }
+            }),
+        ))
+    }
     /// The menu of a playlist in the side bar.
     pub(super) fn playlist_menu(self: &Rc<Self>, svc: usize, row: &Value) {
         let text = |k: &str| row[k].as_str().unwrap_or("").to_owned();
@@ -277,6 +331,7 @@ impl App {
         let mut items: Actions = vec![];
         self.whole_items(&mut items, &t);
         if svc != 6 {
+            self.pin_item(&mut items, svc, &t.id, &t.title);
             return menu(items);
         }
         let m = ui::built(items);
@@ -291,7 +346,7 @@ impl App {
                 a.cfg.borrow_mut().stations = k.into();
                 a.render_playlists();
                 if !a.lib.nd_shelves.borrow().is_empty()
-                    && a.lib.heading.text() == library::DISCOVER
+                    && a.lib.title() == library::DISCOVER
                 {
                     a.reload()
                 }
@@ -625,8 +680,33 @@ fn pages_of_albums_and_songs() {
         page(t(YT, "playlist", "VLabc")).unwrap(),
         "https://music.youtube.com/playlist?list=abc"
     );
+    assert_eq!(
+        page(t(YM, "track", "12345")).unwrap(),
+        "https://music.yandex.ru/track/12345"
+    );
+    assert_eq!(
+        page(t(YM, "album", "99")).unwrap(),
+        "https://music.yandex.ru/album/99"
+    );
+    assert_eq!(
+        page(t(YM, "artist", "77")).unwrap(),
+        "https://music.yandex.ru/artist/77"
+    );
+    assert_eq!(
+        page(t(YM, "playlist", "alice:3")).unwrap(),
+        "https://music.yandex.ru/users/alice/playlists/3"
+    );
     let mut episode = t(SP, "track", "5");
     assert!(page(episode.clone()).unwrap().contains("/track/5"));
     episode.uri = url::Url::parse("https://open.spotify.com/episode/5").unwrap();
     assert!(page(episode).unwrap().contains("/episode/5"));
+}
+fn is_pinned(pins: &[(usize, String)], svc: usize, id: &str) -> bool {
+    pins.iter().any(|(s, i)| *s == svc && i == id)
+}
+#[test]
+fn a_pin_belongs_to_one_service() {
+    let pins = [(SP, "1".to_owned())];
+    assert!(is_pinned(&pins, SP, "1"));
+    assert!(!is_pinned(&pins, 1, "1") && !is_pinned(&pins, SP, "2"));
 }

@@ -17,6 +17,14 @@ const SIGN_IN: &str = "https://accounts.google.com/ServiceLogin?service=youtube&
 pub const CANCELLED: &str = "YouTube Music sign-in was cancelled.";
 const SIGNED_OUT: &str =
     "Google ended this sign-in. Choose Log out in the side bar, then sign in again.";
+/// Where the requests go. The tests have a server of their own.
+fn address() -> String {
+    #[cfg(test)]
+    if let Some(at) = AT.lock().unwrap().clone() {
+        return at;
+    }
+    HOST.into()
+}
 /// The browser's folder while signing in. It is removed again right after.
 const FOLDER: &str = "soranix-yt-sign-in-";
 
@@ -55,10 +63,12 @@ pub fn name() -> Option<String> {
     ME.lock().unwrap().as_ref().map(|l| l.name.clone())
 }
 pub fn keep(login: Login) {
+    yt_thumbs::forget();
     vault::save(&path(), &login);
     *ME.lock().unwrap() = Some(login);
 }
 pub fn forget() {
+    yt_thumbs::forget();
     *ME.lock().unwrap() = None;
     let _ = std::fs::remove_file(path());
 }
@@ -96,7 +106,7 @@ impl Login {
         let proof = soranix_core::yt_comments::compute_sapisid_hash(key, HOST, now);
         let cookies: Vec<_> = self.cookies.iter().map(|(n, v)| format!("{n}={v}")).collect();
         let mut ask = catalog::client()?
-            .post(format!("{HOST}/youtubei/v1/{op}?prettyPrint=false"))
+            .post(format!("{}/youtubei/v1/{op}?prettyPrint=false", address()))
             .header("Origin", HOST)
             .header("X-Origin", HOST)
             .header("Cookie", cookies.join("; "))
@@ -359,18 +369,30 @@ impl App {
             }
         });
     }
-    fn show_yt_playlists(self: &Rc<Self>) {
+    pub(super) fn show_yt_playlists(self: &Rc<Self>) {
         let l = &self.lib;
         for old in l.playlist_box.children() {
             l.playlist_box.remove(&old);
         }
         let lists = l.yt_playlists.borrow().clone();
+        let lists = self.pinned_first(YT, lists, |p| p.id.clone());
         if let Some(h) = l.playlist_heading.borrow().as_ref() {
             h.set_text(&format!("Playlists ({})", lists.len()));
         }
         for p in lists {
             let (a, item) = (self.clone(), p.clone());
-            let b = ui::plain_button(&p.title, move || a.open_item(&item));
+            let b = ui::plain_button(&self.pin_name(YT, &p.id, &p.title), move || a.open_item(&item));
+            let (a, item) = (Rc::downgrade(self), p.clone());
+            b.connect_button_press_event(move |_, e| match a.upgrade() {
+                Some(a) if e.button() == 3 => {
+                    let mut items: ui::Actions = vec![];
+                    a.whole_items(&mut items, &item);
+                    a.pin_item(&mut items, YT, &item.id, &item.title);
+                    ui::menu(items);
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            });
             b.set_halign(gtk::Align::Fill);
             b.set_margin_start(15);
             if let Some(label) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
@@ -386,7 +408,7 @@ impl App {
     }
     pub(super) fn yt_albums(self: &Rc<Self>) {
         let id = self.lib.request_id();
-        self.lib.show(vec![], "Saved albums");
+        self.lib.show_page(vec![], "Saved albums");
         self.status("Loading your albums…");
         let a = self.clone();
         self.services.task(ytm::library(ytm::ALBUMS), move |r| {
@@ -394,7 +416,7 @@ impl App {
                 return;
             }
             match r {
-                Ok(list) => a.show_cards(list, "Saved albums", "YouTube Music"),
+                Ok(list) => a.show_cards_page(list, "Saved albums", "YouTube Music"),
                 Err(e) => a.status(e),
             }
         });
@@ -443,4 +465,57 @@ fn the_window_opens_and_leaves_nothing() {
     assert_eq!(rt.block_on(sign_in(stop)).err(), Some(CANCELLED));
     let left = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
     assert_eq!(left.filter(|f| f.file_name().to_string_lossy().starts_with(FOLDER)).count(), 0);
+}
+
+#[cfg(test)]
+static AT: Mutex<Option<String>> = Mutex::new(None);
+/// Signs a made-up user in or out, at a pretend server. Nothing is written down.
+#[cfg(test)]
+pub fn pretend(at: &str, signed_in: bool) {
+    let login = || Login {
+        cookies: vec![("SAPISID".into(), "made-up".into())],
+        name: "Nobody".into(),
+        ..Login::default()
+    };
+    AT.lock().unwrap().replace(at.into());
+    *ME.lock().unwrap() = signed_in.then(login);
+}
+#[cfg(test)]
+type Heard = Arc<Mutex<Vec<(String, Value)>>>;
+/// A YouTube Music that notes what it is asked, and has a thumbs down on every song.
+#[cfg(test)]
+pub fn pretend_server() -> (String, Heard) {
+    use std::io::{Read, Write};
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", door.local_addr().unwrap());
+    let heard = Heard::default();
+    let notes = heard.clone();
+    std::thread::spawn(move || {
+        for mut guest in door.incoming().flatten() {
+            let (mut all, mut some) = (vec![], [0; 4096]);
+            let (op, body) = loop {
+                let n = guest.read(&mut some).unwrap();
+                all.extend(&some[..n]);
+                let text = String::from_utf8_lossy(&all);
+                let body = text.split_once("\r\n\r\n").map(|t| t.1);
+                if let Some(v) = body.and_then(|b| serde_json::from_str::<Value>(b).ok()) {
+                    let op = text.split("/youtubei/v1/").nth(1).unwrap();
+                    break (op.split('?').next().unwrap().to_owned(), v);
+                }
+                assert!(n > 0, "half a request");
+            };
+            let id = &body["videoId"];
+            let answer = match op.as_str() {
+                "next" => json!({"x": [{"likeButtonRenderer": {"target": {"videoId": "other"}, "likeStatus": "LIKE"}},
+                    {"likeButtonRenderer": {"target": {"videoId": id}, "likeStatus": "DISLIKE"}}]}),
+                _ if body["playlistId"] == "notmine" => json!({"status": "STATUS_FAILED"}),
+                _ => json!({"status": "STATUS_SUCCEEDED"}),
+            }
+            .to_string();
+            notes.lock().unwrap().push((op, body));
+            let len = answer.len();
+            let _ = write!(guest, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{answer}");
+        }
+    });
+    (at, heard)
 }

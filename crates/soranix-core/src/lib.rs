@@ -15,4 +15,5 @@ pub mod soundcloud;
 pub mod soundcloud_official;
 pub mod storage;
 pub mod tunein;
+pub mod yandex;
 pub mod yt_comments;

@@ -27,6 +27,8 @@ pub struct Track {
     pub file: Option<std::sync::Arc<super::local::Facts>>,
     /// Its place in the user's own playlist it was opened from.
     pub spot: Option<super::reorder::Spot>,
+    /// When this entry was added to the open list, if the service supplied it.
+    pub added: Option<i64>,
 }
 
 impl Track {
@@ -48,6 +50,7 @@ impl Track {
             link: String::new(),
             file: None,
             spot: None,
+            added: None,
         }
     }
     /// All artists of a Spotify song that has several, each with its id. A song that was kept by
@@ -313,6 +316,10 @@ impl Queue {
             return None;
         }
         self.tracks.get(self.order[next % n])
+    }
+    /// Whether another song follows this one, also when that one plays over and over.
+    pub fn goes_on(&self) -> bool {
+        !self.upcoming().is_empty() || self.repeat && self.order.len() > 1
     }
     /// The user picks a song. With shuffle on, a new pass over the whole list starts there:
     /// jumping inside the old order would leave out every song before it.
@@ -667,6 +674,34 @@ mod tests {
         assert_eq!(playing(&q), "0");
         assert!(q.advance(false, false));
         assert_eq!(playing(&q), "1");
+    }
+    #[test]
+    fn a_broken_last_song_leads_to_the_first_with_repeat() {
+        let mut q = Queue::default();
+        q.replace(tracks());
+        assert!(q.goes_on());
+        q.select(3);
+        assert!(!q.goes_on(), "the list is over");
+        q.repeat = true;
+        assert!(q.goes_on());
+        assert!(q.advance(false, false));
+        assert_eq!(playing(&q), "0");
+        // One song alone has nothing to go on with.
+        q.replace(tracks()[..1].to_vec());
+        assert!(!q.goes_on());
+    }
+    #[test]
+    fn five_thousand_songs_keep_their_places() {
+        let mut q = Queue::default();
+        q.replace((0..5000).map(|id| Track { id: id.to_string(), ..Track::empty() }).collect());
+        for i in 0..5000 {
+            assert_eq!(q.current().unwrap().id, i.to_string());
+            assert_eq!(q.upcoming().len(), 4999 - i);
+            assert_eq!(q.advance(false, true), i < 4999);
+        }
+        q.repeat = true;
+        assert!(q.advance(false, true));
+        assert_eq!(q.current().unwrap().id, "0");
     }
     #[test]
     fn end_and_repeat() {

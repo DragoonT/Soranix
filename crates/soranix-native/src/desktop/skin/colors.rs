@@ -193,7 +193,7 @@ pub fn letters(text: Option<&Pic>, main: Option<&Pic>) -> Rgb {
 
 /// The colours of the services in mixed lists, kept, but made readable on the skin's lists.
 /// The names: in lists, in the playlist, on a selection.
-const SERVICES: [([&str; 3], Rgb); 10] = [
+const SERVICES: [([&str; 3], Rgb); 11] = [
     (["svc_sp", "svcp_sp", "svcs_sp"], [0x2f, 0xd5, 0x2f]),
     (["svc_yt", "svcp_yt", "svcs_yt"], [0xff, 0x3b, 0x3b]),
     (["svc_sc", "svcp_sc", "svcs_sc"], [0xff, 0x9f, 0x27]),
@@ -204,6 +204,7 @@ const SERVICES: [([&str; 3], Rgb); 10] = [
     (["svc_rb", "svcp_rb", "svcs_rb"], [0x2e, 0xe6, 0xa8]),
     (["svc_pd", "svcp_pd", "svcs_pd"], [0x4f, 0x7b, 0xff]),
     (["svc_ti", "svcp_ti", "svcs_ti"], [0x14, 0xd8, 0xcc]),
+    (["svc_ym", "svcp_ym", "svcs_ym"], [0xff, 0xcc, 0x00]),
 ];
 
 /// How the buttons look: not pressed, pressed, and the one that is on.

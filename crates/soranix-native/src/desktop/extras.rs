@@ -149,7 +149,12 @@ impl App {
             e.set_placeholder_text(Some(name));
             e.set_visibility(!matches!(
                 *name,
-                "Password" | "Plex token" | "OAuth token" | "API key" | "API secret"
+                "Password"
+                    | "Plex token"
+                    | "OAuth token"
+                    | "Yandex token"
+                    | "API key"
+                    | "API secret"
             ));
             e.set_activates_default(true);
             if fields.len() > 1 {
@@ -305,6 +310,10 @@ impl App {
             self.sc_sign_in();
             return;
         }
+        if svc == YM {
+            self.ym_sign_in();
+            return;
+        }
         if svc != 2 || !self.plex_tv() {
             self.connect_form()
         }
@@ -445,6 +454,7 @@ impl App {
                 }
                 self.cfg.borrow_mut().skin = name.to_owned();
                 self.wear_modern();
+                self.wear_cursors();
                 self.fit_strip();
                 self.theme();
                 self.run_now_button();
@@ -563,6 +573,7 @@ impl App {
                 put(f, &self.artist_name(), 9, y, 457, 24)
             }
         }
+        self.build_thumbs(f);
     }
     pub fn lyrics(self: &Rc<Self>) {
         self.windows[6].show();
@@ -660,6 +671,7 @@ impl App {
             } else {
                 &t.artist
             });
+        self.show_thumbs();
         self.song_cover(t);
         self.load_lyrics(track)
     }
@@ -720,7 +732,7 @@ impl App {
                     let text = lyrics::public_lyrics(&s.client, &t, smart).await;
                     return (text, repaired);
                 }
-                if matches!(t.service, 1 | 2 | 6 | JF) {
+                if matches!(t.service, 1 | 2 | 6 | JF | YM) {
                     // The server's own timed lyrics, then the public ones, then its plain text.
                     let own = if t.service == 6 {
                         None

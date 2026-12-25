@@ -5,19 +5,19 @@
 > | | Soranix (Rust) | Soranix (Electron) |
 > |---|---|---|
 > | State | **BETA**, new | **Stable**, recommended |
-> | Release | [`rust-v1.0.350`](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.350), marked *Pre-release* | [marked *Latest*](https://github.com/mixooo/Soranix/releases/latest) |
+> | Release | [`rust-v1.0.351`](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351), marked *Pre-release* | [marked *Latest*](https://github.com/mixooo/Soranix/releases/latest) |
 > | Files are called | `Soranix-Rust-...` | `Soranix-...` |
 > | Systems | Windows, Linux | Windows, Mac, Linux |
 >
 > Both can be installed next to each other. Each has its own settings, logins and updates.
 >
-> **Not in the beta:** Yandex Music, a Mac download, and signing in to SoundCloud on Linux (it plays there without signing in).
+> **Still to come:** a Mac download and SoundCloud sign-in on Linux. SoundCloud playback works on Linux.
 >
 > It is based on [Alanquintana0/SonarixRust](https://github.com/Alanquintana0/SonarixRust). Its history is separate from `main`. What it can do is listed in [whats-new.txt](crates/soranix-native/assets/whats-new.txt).
 >
 > **Good to know:** YouTube sometimes asks for a robot check and refuses a song. Soranix says so; it usually works again after a few minutes. Spotify Free plays through YouTube Music, so it is affected too.
 
-**A classic-style native desktop music player written in Rust for Spotify (Premium or Free), YouTube Music, SoundCloud, Pandora (USA), live internet radio, TuneIn stations and podcasts, your own Plex or Navidrome server, and your own local music files — for Linux, Windows, and macOS.**
+**A classic-style native desktop music player written in Rust for Spotify (Premium or Free), YouTube Music, Yandex Music, SoundCloud, Pandora (USA), internet radio, TuneIn, Plex, Navidrome, Jellyfin, and your own files.**
 
 Built with **Rust, GTK 3, Cairo, GStreamer, and `librespot`** — no Electron, no WebKit, and no JavaScript runtime. Includes six built-in Winamp [skins](crates/soranix-native/assets/skins/CREDITS.txt), dockable multi-window layout, 10-band equalizer, 42 Cairo visualizers, synced lyrics (LRCLIB + local `.lrc`), IRC-style song comments, mixed playlists across every service, Discord Rich Presence, Last.fm scrobbling, and a local HTTP/MCP API.
 
@@ -25,20 +25,22 @@ Built with **Rust, GTK 3, Cairo, GStreamer, and `librespot`** — no Electron, n
 
 ---
 
-## One player, nine ways to listen
+## Music services
 
 Pick a service when Soranix starts, or switch any time by clicking the logo in the bottom-right corner of the main player. Each service has its own accent color:
 
 - **Spotify** (green) — **Free** or **Premium**:
   - **Spotify Free (no Premium, no Client ID):** signs in on `open.spotify.com` (automatic cookie capture via Chromium CDP or isolated Firefox login window, or manual `sp_dc` paste). Your library, Liked Songs, Saved Albums, playlists, and search come from Spotify, while audio plays through Soranix's YouTube Music pipeline.
   - **Spotify Premium (direct Spotify streaming):** uses OAuth PKCE token sign-in and streams 320 kbps audio directly from Spotify via **`librespot`** into GStreamer (with full EQ, balance, and visualizers), with Spotify Connect and MPRIS support.
-- **YouTube Music** (red): Discover new music with cover cards, search (All / Songs / Videos / Albums / Artists / Playlists), direct seekable WebM/Opus audio playback (with `yt-dlp` fallback), optional 480p music video in Now Playing, local favorites and history. No account required; sign in with Google (Edge, Chrome or Brave) for your playlists, Liked Music, saved albums and your own Discover page.
+- **YouTube Music** (red) plays songs and live links, with optional video in Now Playing. Similar songs can follow the end of your list. Sign in with Google for thumbs up and down, Liked Music, saved albums, your own Discover page, and adding songs to your playlists.
+- **Yandex Music** offers search, Discover, My Wave with mood, character and language settings, liked songs, favorite artists and albums, playlists, and lyrics.
 - **SoundCloud** (orange): Discover cover cards, search, Likes, playlists, and live timed song comments. Optional sign-in on SoundCloud's own page (Windows).
 - **Radio** (mint green): tens of thousands of live internet radio stations from [Radio Browser](https://www.radio-browser.info/), with tabbed **Discover new music** cover cards (Top Voted, Most Played, Recently Played, Lo-Fi & Chill, Jazz, Rock, Pop, News & Talk) and local Favorite stations. No account required.
 - **TuneIn** (teal): live stations and podcasts with **Discover new music**, **Browse TuneIn** (Trending, Local radio, Music, News & talk, Sports, By location, By language, Podcasts), and local Favorite stations. No account required.
 - **Local player** (light blue): your own MP3, FLAC, M4A, OGG/Opus, and WAV files with tags, embedded/folder covers, `.lrc` lyrics, folder browsing, and sorting. No sign-in, no internet.
 - **Navidrome** (violet): any Navidrome / Subsonic / OpenSubsonic server with Discover cover cards, All songs, Starred songs/albums/artists, playlists, cover art, lyrics, scrobbling, and private PEM CA certificate support.
 - **Plex** (gold): your own Plex Media Server with Discover cover cards, Top rated songs/albums/artists, music library switching, playlists, and direct audio streaming.
+- **Jellyfin** plays from your own server and shows your favorites and playlists.
 - **Pandora** (blue, USA only): your Pandora stations, Shuffle (all stations), and Discover.
 - **Mixed playlists:** combine tracks from any service (and local files) into a single playlist, color-coded by service.
 
@@ -71,7 +73,13 @@ The `.msi` installs for you alone into `%LOCALAPPDATA%\Programs\Soranix Rust`, w
 - **Dockable & resizable windows:** drag the main player on X11 to move docked windows together; drag the transparent bottom-right grip on any panel to resize; double-click a title bar to shade/roll up; single taskbar entry for the window group.
 - **Skins of three kinds:** classic Winamp (`.wsz`), modern Winamp (`.wal`) and Windows Media Player (`.wmz`), with their own shapes, buttons, drawers and scripts. The scripts run boxed in: no files, no network. The **Skin browser** (Alt+S) shows a picture of each one before you wear it; drop a skin, several, or a ZIP full of them onto Soranix to add them. `--no-skin` starts without one. Includes 6 built-in skins (`Classic`, `Classic Amber`, `Classic Cherry`, `Classic Emerald`, `Bento Classified`, `Nucleo NLog`), `region.txt` window transparency masks, auto-sampled theme palettes for skins without `gen.bmp`/`genex.bmp`, and a skin-reactive pixelated Soranix badge.
 - **10-band Equalizer & 42 Visualizers:** GStreamer 10-band EQ with presets and per-song Auto-EQ; 42 native Cairo visualizer effects, in the skin's own colours if you like, with optional synced lyrics and comments overlays.
-- **MilkDrop:** in its own window (main menu > *MilkDrop window*), drawn with OpenGL 3. 62 presets are built in, and *Get more presets...* has over 1,700 more: a click gets one and plays it at once. A new one comes every 20 seconds, and your own `.milk` files can be opened or dropped on it. Keys: Space next, Backspace previous, R random, L keep, F favorite, double click for full screen. How it draws follows [Butterchurn](https://github.com/jberg/butterchurn) (MIT); its license and the presets' are in [assets/milkdrop](crates/soranix-native/assets/milkdrop/LICENSE.txt).
+- **MilkDrop** uses OpenGL 3 and supports your own `.milk` and `.json` presets, lyrics and comments. Open **Get more presets...** to try a preset, keep one or add the whole list. Press Space for the next preset, Backspace for the previous one, or double-click for full screen. See the [MilkDrop and preset licenses](crates/soranix-native/assets/milkdrop/LICENSE.txt).
+- **Settings** searches names and descriptions across all pages in the selected language and English. Press `Ctrl+P` for Settings and `Ctrl+F` to focus the search box. **Settings > General > Open the log folder** opens the folder for local crash reports.
+- **Spotify** reuses catalog pages and public link details. Right-click a playlist you own to change its collaboration setting.
+- **Date added** sorts your own files, and the songs of Spotify, SoundCloud likes, Jellyfin, Navidrome, Plex and Yandex Music that come with a date.
+- **MilkDrop** can span two touching displays at the same scale on Windows and X11. The visualizer, lyrics and video do less work when their windows are hidden.
+- **About Soranix** includes an offline version history for the Rust player.
+- **Playback recovery** tries to resume a stream that ends early. A broken song can be skipped without counting it as a manual skip. Soranix also keeps the parts it can read from a damaged settings or playlist file.
 - **Now Playing:** Cover Art, optional YouTube Music video (up to 480p), synced lyrics from LRCLIB or local `.lrc` files with 0.1s timing offset controls and 10 lyrics themes.
 - **Integrations:** Discord Rich Presence, Last.fm scrobbling, system tray (Linux AppIndicator), global hotkeys (X11), call ducking (`pactl` on Linux), and a local HTTP/MCP API (`127.0.0.1:8889`).
 

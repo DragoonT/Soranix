@@ -278,11 +278,14 @@ impl View {
     pub fn is_seen(&self) -> bool {
         self.area.is_mapped()
     }
-    pub fn each_frame(&self, f: impl Fn() + 'static) -> gtk::TickCallbackId {
-        self.area.add_tick_callback(move |_, _| {
-            f();
-            glib::ControlFlow::Continue
-        })
+    pub fn on_map(&self, f: impl Fn() + 'static) {
+        self.area.connect_map(move |_| f());
+    }
+    pub fn moving(&self) -> bool {
+        self.turn.get().is_some() || self.glide.get().is_some()
+    }
+    pub fn each_frame(&self, f: impl Fn() -> glib::ControlFlow + 'static) -> gtk::TickCallbackId {
+        self.area.add_tick_callback(move |_, _| f())
     }
     /// Show these lines; none: the text without times.
     pub fn set(&self, lines: &[(i64, String)], text: &gtk::Label) {

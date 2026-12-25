@@ -393,6 +393,32 @@ impl App {
             w.set_cursor(hand.as_ref())
         }
     }
+    /// Follow or unfollow this artist on Spotify.
+    fn follow_button(self: &Rc<Self>, t: &Track) -> gtk::Button {
+        let lang = self.language();
+        let label = move |on: bool| popup::tr(lang, if on { "Unfollow" } else { "Follow" });
+        let on = Rc::new(Cell::new(self.follows_artist(&t.id)));
+        let me: Rc<RefCell<glib::WeakRef<gtk::Button>>> = Default::default();
+        let (a, uri, this) = (self.clone(), spotify::address(t), me.clone());
+        let b = plain_button(&label(on.get()), move || {
+            let Some(b) = this.borrow().upgrade() else { return };
+            b.set_sensitive(false);
+            let (new, on, b) = (!on.get(), on.clone(), b.downgrade());
+            let done = if new { "You follow them now" } else { "You don't follow them any more" };
+            let what = spotify::Change::Library(vec![uri.clone()], new);
+            a.spotify_change_then(what, done.into(), move |ok| {
+                if ok {
+                    on.set(new)
+                }
+                if let Some(b) = b.upgrade() {
+                    b.set_label(&label(on.get()));
+                    b.set_sensitive(true)
+                }
+            })
+        });
+        me.replace(b.downgrade());
+        b
+    }
     /// "About the artist": of a song, or an artist from the library.
     pub(super) fn about_artist(self: &Rc<Self>, t: &Track) {
         let artist = t.kind == "artist";
@@ -431,7 +457,7 @@ impl App {
         all.pack_start(&name, false, false, 0);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let (a, song) = (self.clone(), t.clone());
-        if artist || matches!(t.service, 0 | 1 | 2 | YT | SP | JF) {
+        if artist || matches!(t.service, 0 | 1 | 2 | YT | SP | JF | YM) {
             let go = plain_button("Albums in library", move || match song.kind == "artist" {
                 true => {
                     a.to_service(song.service);
@@ -440,6 +466,9 @@ impl App {
                 false => a.go_to(&song, false),
             });
             row.pack_start(&go, false, false, 0);
+            if artist && t.service == SP && self.spotify_connected() {
+                row.pack_start(&self.follow_button(t), false, false, 0)
+            }
             all.pack_start(&row, false, false, 4);
         }
         all.pack_start(&heading("About"), false, false, 0);

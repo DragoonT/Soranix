@@ -23,6 +23,7 @@ pub(super) struct Now {
     pub cover_of: RefCell<(String, bool)>,
     frame: RefCell<Option<Pixbuf>>,
     player: RefCell<Option<gst::Element>>,
+    video_runs: Cell<bool>,
 }
 /// Soon, when the last parts of what was closed are gone too.
 pub(super) fn memory_back() {
@@ -35,6 +36,7 @@ pub(super) fn memory_back() {
 impl Now {
     pub fn stop_video(&self) {
         self.serial.set(self.serial.get() + 1);
+        self.video_runs.set(false);
         if let Some(p) = self.player.take() {
             let _ = p.set_state(State::Null);
             memory_back()
@@ -82,6 +84,21 @@ impl App {
             glib::Propagation::Stop
         });
         put(f, &self.cover, 6, 60, 468, 204);
+        let weak = Rc::downgrade(self);
+        self.cover.connect_map(move |_| {
+            if let Some(a) = weak.upgrade() {
+                a.run_video();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.windows[6].connect_window_state_event(move |_, event| {
+            if event.changed_mask().contains(gtk::gdk::WindowState::ICONIFIED) {
+                if let Some(a) = weak.upgrade() {
+                    a.run_video();
+                }
+            }
+            glib::Propagation::Proceed
+        });
         let mut buttons = vec![];
         for (i, label) in ["Cover art", "Lyrics", "Video", "Comments"]
             .iter()
@@ -369,8 +386,20 @@ impl App {
             a.video_error();
             return;
         }
+        a.run_video();
+    }
+    fn video_seen(&self) -> bool {
+        self.on_show(6) && self.cover.is_mapped() && self.p.borrow().state() == State::Playing
+    }
+    pub(super) fn run_video(self: &Rc<Self>) {
+        let Some(player) = self.now.player.borrow().clone() else { return };
+        if !self.video_seen() || self.now.video_runs.replace(true) {
+            return;
+        }
+        let serial = self.now.serial.get();
+        let sink = player.property::<gst::Element>("video-sink");
         let bus = player.bus().unwrap();
-        let weak = Rc::downgrade(a);
+        let weak = Rc::downgrade(self);
         let mut ticks = 0u32;
         let (mut synced, mut ended) = (false, false);
         let mut last_frame = None;
@@ -379,6 +408,11 @@ impl App {
                 return glib::ControlFlow::Break;
             };
             if serial != a.now.serial.get() {
+                return glib::ControlFlow::Break;
+            }
+            if !a.video_seen() {
+                let _ = player.set_state(State::Paused);
+                a.now.video_runs.set(false);
                 return glib::ControlFlow::Break;
             }
             while let Some(msg) = bus.pop() {
@@ -401,15 +435,7 @@ impl App {
                 }
                 return glib::ControlFlow::Continue;
             }
-            let (state, pos) = {
-                let p = a.p.borrow();
-                (p.state(), p.time().0)
-            };
-            let state = if state == State::Playing && a.cover.is_mapped() {
-                State::Playing
-            } else {
-                State::Paused
-            };
+            let pos = a.p.borrow().time().0;
             if !synced || ticks % 15 == 0 {
                 let video = player
                     .query_position::<gst::ClockTime>()
@@ -424,20 +450,18 @@ impl App {
                 }
                 synced = true;
             }
-            if player.current_state() != state {
-                let _ = player.set_state(state);
+            if player.current_state() != State::Playing {
+                let _ = player.set_state(State::Playing);
             }
-            if state == State::Playing {
-                if let Some(sample) = sink.property::<Option<gst::Sample>>("last-sample") {
-                    let pts = sample.buffer().and_then(|b| b.pts());
-                    if pts.is_some() && pts == last_frame {
-                        return glib::ControlFlow::Continue;
-                    }
-                    last_frame = pts;
-                    if let Some(image) = video_frame(&sample) {
-                        a.now.frame.replace(Some(image));
-                        a.cover.queue_draw();
-                    }
+            if let Some(sample) = sink.property::<Option<gst::Sample>>("last-sample") {
+                let pts = sample.buffer().and_then(|b| b.pts());
+                if pts.is_some() && pts == last_frame {
+                    return glib::ControlFlow::Continue;
+                }
+                last_frame = pts;
+                if let Some(image) = video_frame(&sample) {
+                    a.now.frame.replace(Some(image));
+                    a.cover.queue_draw();
                 }
             }
             glib::ControlFlow::Continue

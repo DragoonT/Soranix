@@ -694,7 +694,7 @@ fn every_text_can_be_read() {
             "{name}: the selection"
         );
         let services: Vec<_> = o.0.iter().filter(|c| c.0.starts_with("svc_")).collect();
-        assert_eq!(services.len(), 10);
+        assert_eq!(services.len(), 11);
         for (k, c) in services {
             assert!(contrast(*c, o["itemBg"]) >= 3.4, "{name}: {k}")
         }

@@ -16,6 +16,8 @@ struct Row {
     service: usize,
     dur: u64,
     text: [String; 3],
+    year: Option<u32>,
+    added: Option<i64>,
     /// Which picture belongs to it.
     pic: String,
 }
@@ -29,10 +31,18 @@ pub fn duration(ms: u64) -> String {
 }
 impl Table {
     /// The library's columns. Together they fit in it at its smallest.
-    pub const COLUMNS: [i32; 5] = [72, 100, 100, 88, 60];
+    pub const COLUMNS: [i32; 5] = [72, 100, 100, 76, 60];
+    const YEAR: i32 = 5;
+    const YEAR_VALUE: u32 = 7;
+    /// A whole date fits, and all the columns together still fit the narrowest library.
+    const DATE: i32 = 92;
+    const ADDED: i32 = 6;
+    const ADDED_VALUE: u32 = 8;
     pub fn new(full: bool) -> Self {
         let mut types = vec![String::static_type(); 5];
         types.push(gtk::gdk_pixbuf::Pixbuf::static_type());
+        types.push(String::static_type());
+        types.push(String::static_type());
         types.push(String::static_type());
         let model = ListStore::new(&types);
         let tree = TreeView::with_model(&model);
@@ -49,8 +59,14 @@ impl Table {
         } else {
             [22, 356, 0, 0, 74]
         };
-        for (i, name) in ["#", "Title", "Artist", "Album", "Time"].iter().enumerate() {
-            if widths[i] == 0 {
+        for (i, name) in Self::HEADERS.iter().enumerate() {
+            let extra = i as i32 >= Self::YEAR;
+            let width = widths.get(i).copied().unwrap_or(if full {
+                if i as i32 == Self::YEAR { 64 } else { Self::DATE }
+            } else {
+                0
+            });
+            if width == 0 {
                 continue;
             }
             let col = TreeViewColumn::new();
@@ -63,7 +79,7 @@ impl Table {
             let r = CellRendererText::new();
             r.set_ypad(1);
             r.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            if i == 0 || i == 4 {
+            if i == 0 || i >= 4 {
                 r.set_xalign(1.)
             }
             gtk::prelude::TreeViewColumnExt::pack_start(&col, &r, true);
@@ -79,7 +95,8 @@ impl Table {
                         let dot = if full { "" } else { "." };
                         cell.set_property("text", format!("{n}{dot}"));
                     } else {
-                        let text: Option<String> = model.value(iter, i as i32).get().ok().flatten();
+                        let col = if extra { i as i32 + 2 } else { i as i32 };
+                        let text: Option<String> = model.value(iter, col).get().ok().flatten();
                         cell.set_property("text", text.unwrap_or_default());
                     }
                     if !full {
@@ -100,8 +117,9 @@ impl Table {
             );
             col.set_title(name);
             col.set_sizing(gtk::TreeViewColumnSizing::Fixed);
-            col.set_fixed_width(widths[i]);
-            col.set_resizable(full);
+            col.set_fixed_width(width);
+            col.set_resizable(full && !extra);
+            col.set_visible(!extra);
             if i == 1 || (full && (i == 2 || i == 3)) {
                 col.set_expand(true)
             }
@@ -145,11 +163,14 @@ impl Table {
             service: t.service,
             dur: t.dur,
             text: [name, t.artist.clone(), t.album.clone()],
+            year: if self.full { searchcmd::album_year(t) } else { None },
+            added: if self.full { t.added } else { None },
             pic: small.clone(),
         }
     }
-    fn values(row: &Row) -> [(u32, String); 5] {
+    fn values(row: &Row) -> [(u32, String); 7] {
         let [name, artist, album] = row.text.clone();
+        let date = row.added.and_then(|ts| glib::DateTime::from_unix_utc(ts).ok());
         let color = COLORS.get(row.service).copied().unwrap_or(COLORS[0]);
         [
             (1, name),
@@ -157,7 +178,23 @@ impl Table {
             (3, album),
             (4, duration(row.dur)),
             (6, color.into()),
+            (Self::YEAR_VALUE, row.year.map(|n| n.to_string()).unwrap_or_default()),
+            (Self::ADDED_VALUE, date.and_then(|d| d.format("%F").ok()).map_or_else(String::new, Into::into)),
         ]
+    }
+    fn show_extra_columns(&self, rows: &[Row]) {
+        if let Some(year) = self.tree.column(Self::YEAR) {
+            year.set_visible(rows.iter().any(|r| r.year.is_some()));
+        }
+        if let Some(added) = self.tree.column(Self::ADDED) {
+            added.set_visible(rows.iter().any(|r| r.added.is_some()));
+        }
+    }
+    pub(super) const HEADERS: [&'static str; 7] = ["#", "Title", "Artist", "Album", "Time", "Year", "Date added"];
+    pub(super) fn translate_headers(&self, language: usize) {
+        for (column, name) in self.tree.columns().into_iter().zip(Self::HEADERS) {
+            column.set_title(&popup::tr(language, name));
+        }
     }
     /// Room for the highest number in front of the rows.
     fn fit_numbers(tree: &TreeView, full: bool, rows: usize) {
@@ -180,6 +217,7 @@ impl Table {
     /// the part that stayed the same at the bottom are written.
     pub fn fill_indices(&self, ts: &[Track], indices: &[usize]) {
         let rows: Vec<Row> = indices.iter().map(|&i| self.row(&ts[i])).collect();
+        self.show_extra_columns(&rows);
         Self::fit_numbers(&self.tree, self.full, rows.len());
         let mut shown = self.shown.borrow_mut();
         let top = shown.iter().zip(&rows).take_while(|(a, b)| a == b).count();
@@ -248,9 +286,11 @@ impl Table {
             for (c, v) in Self::values(&row) {
                 self.model.set_value(&iter, c, &v.to_value());
             }
-            if let Some(old) = self.shown.borrow_mut().get_mut(i) {
+            let mut shown = self.shown.borrow_mut();
+            if let Some(old) = shown.get_mut(i) {
                 *old = row
             }
+            self.show_extra_columns(&shown);
         }
     }
     pub fn set_picture(&self, i: usize, pic: &gtk::gdk_pixbuf::Pixbuf) {
@@ -1268,6 +1308,7 @@ impl App {
                 }
                 glib::Propagation::Stop
             });
+            self.cursors_listen(i, v);
             if matches!(i, 0 | 4) {
                 self.modern_listen(i, v)
             }
@@ -1408,11 +1449,25 @@ impl App {
     pub(super) fn seek_to(self: &Rc<Self>, f: f64) {
         let f = f.clamp(0., 1.);
         self.forget_goal();
+        let paused_to = {
+            let p = self.p.borrow();
+            (p.state() == State::Paused).then(|| p.time().1).filter(|len| *len > 1)
+                .map(|len| (len as f64 * f / 1_000_000.) as i64)
+        };
         if !self.librespot_command("Seek", Some(f))
             && !self.external_command("Seek", Some(f))
             && !self.spotify_web_command("Seek", Some(f))
         {
-            self.p.borrow().a.seek(f);
+            let p = self.p.borrow();
+            p.a.seek(f);
+            let len = p.a.time().1;
+            // (the end may come before the next look at the clock)
+            if len > 1 {
+                self.heard.set(((len as f64 * f) as u64, len))
+            }
+        }
+        if let Some(to) = paused_to {
+            self.lyrics_seek(to);
         }
     }
     pub(super) fn transport(self: &Rc<Self>, n: i32) {
@@ -2171,4 +2226,22 @@ mod color_tests {
         p.a.state = State::Null;
         assert_eq!(p.home(), 5)
     }
+}
+
+#[test]
+#[ignore = "GTK needs a display"]
+fn a_whole_date_and_its_heading_fit_their_column() {
+    gtk::init().unwrap();
+    let table = Table::new(true);
+    let width = |text: &str| {
+        let l = table.tree.create_pango_layout(None);
+        l.set_markup(&format!("<span font='Arial 15px'>{text}</span>"));
+        l.pixel_size().0
+    };
+    assert!(width("2026-12-25") + 10 <= Table::DATE);
+    for language in 0..5 {
+        let name = popup::tr(language, "Date added");
+        assert!(width(&format!("<b>{name}</b>")) + 8 <= Table::DATE, "{name}");
+    }
+    assert!(Table::COLUMNS.iter().sum::<i32>() + Table::DATE <= 720 - 212 - 6);
 }

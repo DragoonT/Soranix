@@ -35,7 +35,8 @@ use windows::{
                 COINIT_MULTITHREADED,
             },
             DataExchange::{
-                GetClipboardSequenceNumber, IsClipboardFormatAvailable, RegisterClipboardFormatW,
+                AddClipboardFormatListener, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+                RegisterClipboardFormatW,
             },
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
@@ -46,7 +47,8 @@ use windows::{
                 HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
             },
             Threading::{
-                OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
+                GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+                PROCESS_NAME_WIN32,
                 PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
             },
             WinRT::{
@@ -62,9 +64,11 @@ use windows::{
                 THB_ICON, THB_TOOLTIP, THUMBBUTTON,
             },
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, CreateIconIndirect, GetSystemMetrics, GetWindowLongPtrW,
-                RegisterWindowMessageW, SetWindowLongPtrW, GWL_STYLE, HICON, ICONINFO, SM_CXSMICON,
-                SW_SHOWNORMAL, WM_COMMAND, WS_MINIMIZEBOX,
+                AllowSetForegroundWindow, CallNextHookEx, CreateIconIndirect, GetSystemMetrics,
+                GetWindow, GetWindowLongPtrW, RegisterWindowMessageW, SetWindowLongPtrW,
+                SetWindowsHookExW, GWL_STYLE, GW_OWNER, HCBT_ACTIVATE, HICON, ICONINFO, SM_CXSMICON,
+                SW_SHOWNORMAL, WH_CBT, WM_CLIPBOARDUPDATE, WM_COMMAND, WM_ENDSESSION, WS_CHILD,
+                WS_MINIMIZEBOX, WS_POPUP,
             },
         },
     },
@@ -75,6 +79,34 @@ extern "C" {
 }
 fn wide(s: &str) -> HSTRING {
     HSTRING::from(s)
+}
+
+// ---- which app a window belongs to --------------------------------------------------------
+
+/// Lets other programs see that the equalizer, the playlist, the library and the rest belong to
+/// the player. Windows names a window's owner (`GetParent`, `GetAncestor`) only for a popup, and
+/// GTK makes none: a taskbar that hides itself, such as Crest's, took them for windows of no app
+/// and came up with a click on each. Asked as a window gets the focus, so every window has it.
+pub(super) fn name_owners() {
+    // SAFETY: a hook on this thread alone, whose function lives as long as the program.
+    let _ = unsafe { SetWindowsHookExW(WH_CBT, Some(on_activate), None, GetCurrentThreadId()) };
+}
+unsafe extern "system" fn on_activate(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HCBT_ACTIVATE as i32 {
+        name_owner(HWND(w.0 as _));
+    }
+    unsafe { CallNextHookEx(None, code, w, l) }
+}
+fn name_owner(hwnd: HWND) {
+    // SAFETY: plain questions about a window; its style is changed on the thread that made it.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        if style as u32 & (WS_POPUP.0 | WS_CHILD.0) == 0
+            && GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid())
+        {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_POPUP.0 as i32 as isize);
+        }
+    }
 }
 
 // ---- the taskbar button and the media keys ------------------------------------------------
@@ -90,6 +122,7 @@ const BUTTONS: [(&str, &str); 5] = [
 const FIRST_BUTTON: u32 = 0x5300;
 
 struct Hook {
+    app: std::rc::Weak<App>,
     orders: Orders,
     taskbar: Option<ITaskbarList3>,
     icons: Vec<HICON>,
@@ -132,6 +165,17 @@ unsafe extern "system" fn on_message(
     let hook = unsafe { &*(hook as *const Hook) };
     if msg == hook.created {
         hook.add_buttons(hwnd);
+    } else if msg == WM_ENDSESSION && w.0 != 0 {
+        if let Some(app) = hook.app.upgrade() {
+            app.exit();
+        }
+    } else if msg == WM_CLIPBOARDUPDATE {
+        let weak = hook.app.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(a) = weak.upgrade().filter(|a| a.cfg.borrow().link_copy) {
+                a.copied();
+            }
+        });
     } else if msg == WM_COMMAND && (w.0 >> 16) as u32 == THBN_CLICKED {
         let i = (w.0 as u32 & 0xffff).wrapping_sub(FIRST_BUTTON) as usize;
         if let Some((command, _)) = BUTTONS.get(i) {
@@ -219,13 +263,15 @@ fn button_icon(which: usize) -> Option<HICON> {
 pub(super) struct Shell {
     hwnd: HWND,
     hook: &'static Hook,
+    pub(super) clipboard_events: bool,
     media: Option<SystemMediaTransportControls>,
     /// The state and the position that Windows was told last, and when.
     told: Cell<Option<(State, u64, std::time::Instant)>>,
     progress: Cell<Option<(u64, bool)>>,
 }
 impl Shell {
-    pub fn new(window: &gtk::Window, orders: Orders, tips: Vec<String>) -> Option<Self> {
+    pub fn new(app: &Rc<App>, orders: Orders, tips: Vec<String>) -> Option<Self> {
+        let window = &app.windows[0];
         window.realize();
         let gdk = window.window()?;
         // SAFETY: a realized GTK window on Windows has a window handle, and it keeps it.
@@ -238,6 +284,7 @@ impl Shell {
         // SAFETY: GTK started COM on this thread. The hook is leaked: it lives as long as the
         // window, and there is one of it.
         let hook: &'static Hook = Box::leak(Box::new(Hook {
+            app: Rc::downgrade(app),
             taskbar: unsafe {
                 CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
                     .and_then(|t| t.HrInit().map(|()| t))
@@ -251,12 +298,13 @@ impl Shell {
             created: unsafe { RegisterWindowMessageW(&wide("TaskbarButtonCreated")) },
             orders: orders.clone(),
         }));
-        unsafe {
+        let clipboard_events = unsafe {
             // A click on the taskbar button minimizes only windows that say they can do it.
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
             SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_MINIMIZEBOX.0 as isize);
-            let _ = SetWindowSubclass(hwnd, Some(on_message), 1, std::ptr::from_ref(hook) as usize);
-        }
+            SetWindowSubclass(hwnd, Some(on_message), 1, std::ptr::from_ref(hook) as usize).as_bool()
+                && AddClipboardFormatListener(hwnd).is_ok()
+        };
         // The button may be there already.
         hook.add_buttons(hwnd);
         let media = media_controls(hwnd, orders)
@@ -265,6 +313,7 @@ impl Shell {
         Some(Self {
             hwnd,
             hook,
+            clipboard_events,
             media,
             told: Cell::new(None),
             progress: Cell::new(None),
@@ -1052,5 +1101,34 @@ pub(super) fn give_back_memory() {
         if let Ok(heap) = GetProcessHeap() {
             HeapCompact(heap, HEAP_FLAGS(0));
         }
+    }
+}
+
+#[test]
+fn a_window_that_belongs_to_the_player_says_so() {
+    use windows::{
+        core::w,
+        Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetAncestor, GA_ROOTOWNER, WS_OVERLAPPED,
+        },
+    };
+    // Never shown.
+    let make = |owner| unsafe {
+        CreateWindowExW(
+            Default::default(), w!("STATIC"), w!("test"), WS_OVERLAPPED, 0, 0, 9, 9, owner, None, None, None,
+        )
+        .unwrap()
+    };
+    let player = make(None);
+    let library = make(Some(player));
+    let root = |h| unsafe { GetAncestor(h, GA_ROOTOWNER) };
+    assert_eq!(root(library), library, "Windows names no owner by itself");
+    name_owner(library);
+    name_owner(player);
+    assert_eq!(root(library), player);
+    assert_eq!(unsafe { GetWindowLongPtrW(player, GWL_STYLE) } as u32 & WS_POPUP.0, 0);
+    unsafe {
+        let _ = DestroyWindow(library);
+        let _ = DestroyWindow(player);
     }
 }

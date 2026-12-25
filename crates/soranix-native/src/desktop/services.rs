@@ -16,6 +16,7 @@ use soranix_core::{
     radio::RadioClient,
     soundcloud::SoundCloudClient,
     tunein::TuneInClient,
+    yandex::YandexClient,
 };
 use std::{
     path::PathBuf,
@@ -23,7 +24,9 @@ use std::{
 };
 /// Jellyfin. New services go last: these numbers are saved in settings and playlists.
 pub const JF: usize = 9;
-pub const NAMES: [&str; 10] = [
+/// Yandex Music.
+pub const YM: usize = 10;
+pub const NAMES: [&str; 11] = [
     "Local player",
     "Navidrome",
     "Plex",
@@ -34,17 +37,18 @@ pub const NAMES: [&str; 10] = [
     "YouTube Music",
     "Spotify",
     "Jellyfin",
+    "Yandex Music",
 ];
 /// What the original's local API calls them.
-pub const SHORT_NAMES: [&str; 10] = [
-    "lf", "nd", "px", "rb", "ti", "sc", "pd", "ytm", "spotify", "jf",
+pub const SHORT_NAMES: [&str; 11] = [
+    "lf", "nd", "px", "rb", "ti", "sc", "pd", "ytm", "spotify", "jf", "ym",
 ];
-pub const COLORS: [&str; 10] = [
+pub const COLORS: [&str; 11] = [
     "#4cc9f0", "#b07cff", "#e5a00d", "#2ee6a8", "#14d8cc", "#ff9f27", "#4f7bff", "#ff0033",
-    "#00e000", "#00a4dc",
+    "#00e000", "#00a4dc", "#ffcc00",
 ];
 /// The order the services are offered in.
-pub const ORDER: [usize; 10] = [8, 7, 5, 1, 2, JF, 3, 6, 4, 0];
+pub const ORDER: [usize; 11] = [8, 7, 5, 1, 2, JF, 3, 6, 4, 0, YM];
 
 /// What to tell the user about a failed call. The services' own sentences say what to do;
 /// transport errors can hold an address with a login in it, so those get a plain sentence.
@@ -82,6 +86,7 @@ pub struct Services {
     sc: Arc<SoundCloudClient>,
     pd: Arc<PandoraClient>,
     jf: Arc<JellyfinClient>,
+    ym: Arc<YandexClient>,
     registry: Arc<StreamProxyRegistry>,
     server: tokio::sync::OnceCell<RunningHttpServer>,
     pub client: reqwest::Client,
@@ -135,10 +140,11 @@ impl Services {
                 Arc::new(|_| {}),
             ),
             rb: RadioClient::new(root.clone(), c.clone(), version, Arc::new(|| {}), None),
-            ti: TuneInClient::new(root, c.clone(), version, Arc::new(|| {}), None),
+            ti: TuneInClient::new(root.clone(), c.clone(), version, Arc::new(|| {}), None),
             sc: SoundCloudClient::locked(session.clone(), c.clone(), locker.clone()),
             jf: JellyfinClient::new(session.clone(), locker.clone(), c.clone(), version),
-            pd: PandoraClient::new(session, locker, c.clone(), Arc::new(|| {}), None),
+            pd: PandoraClient::new(session.clone(), locker.clone(), c.clone(), Arc::new(|| {}), None),
+            ym: YandexClient::new(session, root, Some(locker), c.clone()),
             registry: reg,
             client: c,
             rt,
@@ -156,6 +162,7 @@ impl Services {
             5 => self.sc.signed_in(),
             6 => self.pd.signed_in(),
             9 => self.jf.signed_in(),
+            YM => self.ym.signed_in(),
             _ => false,
         }
     }
@@ -175,8 +182,9 @@ impl Services {
         if let Some(v) = self.lists.get(svc, op, &args) {
             return Ok(v);
         }
+        let revision = self.lists.revision(svc);
         let v = self.call(svc, op, args.clone()).await?;
-        self.lists.put(svc, op, &args, &v);
+        self.lists.put(svc, op, &args, &v, revision);
         Ok(v)
     }
     /// Something was changed there, or the user wants to see it anew.
@@ -222,6 +230,7 @@ impl Services {
             5 => self.sc.dispatch(op, args).await,
             6 => self.pd.dispatch(op, args).await,
             JF => self.jf.dispatch(op, args).await,
+            YM => self.ym.dispatch(op, args).await,
             _ => Err(CoreError::validation("Select a music service")),
         }
     }
@@ -562,6 +571,7 @@ pub fn items(svc: usize, v: &Value) -> Vec<Track> {
             artist: artists,
             album: text("album"),
             dur: item["dur"].as_u64().unwrap_or(0),
+            added: item["added"].as_i64(),
             ..Track::empty()
         });
     }

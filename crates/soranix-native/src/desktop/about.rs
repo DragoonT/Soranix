@@ -10,9 +10,10 @@ pub(super) enum Asked {
 }
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const NEWS: &str = include_str!("../../assets/whats-new.txt");
+const HISTORY: &str = include_str!("../../assets/version-history.txt");
 const ABOUT: &str = "\
-A classic-style desktop music player for Spotify, YouTube Music, SoundCloud, Pandora, internet \
-radio, TuneIn, your Plex, Navidrome or Jellyfin server and your own files.
+A classic-style desktop music player for Spotify, YouTube Music, SoundCloud, Yandex Music, \
+Pandora, internet radio, TuneIn, your Plex, Navidrome or Jellyfin server and your own files.
 
 THIS IS THE RUST VERSION, A BETA
 There are two Soranix: this one, written new in Rust, and Soranix (Electron), the stable one. This one is \
@@ -194,11 +195,16 @@ impl App {
         let pages = gtk::Stack::new();
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         tabs.set_margin(6);
-        let all: [(&str, gtk::Widget); 4] = [
+        let history = HISTORY.lines()
+            .map(|line| popup::tr(self.language(), line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let all: [(&str, gtk::Widget); 5] = [
             ("SORANIX", text_page(ABOUT).upcast()),
             ("CREDITS", text_page(CREDITS).upcast()),
             ("KEYBOARD SHORTCUTS", key_page().upcast()),
             ("WHAT'S NEW", text_page(NEWS).upcast()),
+            ("Version history", text_page(&history).upcast()),
         ];
         for (name, page) in all {
             page.set_margin(8);
@@ -207,7 +213,7 @@ impl App {
             view.add(&page);
             pages.add_named(&view, name);
             let shown = pages.clone();
-            let b = button(name, move || shown.set_visible_child_name(name));
+            let b = button(&popup::tr(self.language(), name), move || shown.set_visible_child_name(name));
             tabs.pack_start(&b, false, false, 0);
         }
         w.button("SORANIX ON GITHUB", "github.com/mixooo/Soranix", || {
@@ -273,4 +279,5 @@ fn headings_and_keys() {
         assert!(heads.count() >= 3)
     }
     assert!(KEYS.iter().all(|(_, what)| !what.is_empty()));
+    assert!(HISTORY.contains(env!("CARGO_PKG_VERSION")) && HISTORY.contains("1.0.350") && HISTORY.contains("1.0.349"));
 }

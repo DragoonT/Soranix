@@ -44,6 +44,7 @@ fn liked_name(svc: usize) -> &'static str {
         6 => "Shuffle (all stations)",
         YT => "Favorite songs",
         JF => "Favorite songs",
+        YM => "Liked songs",
         _ => "Liked Songs",
     }
 }
@@ -243,7 +244,7 @@ impl App {
         };
         let none = rows.is_empty();
         let name = if favorites { "Favorites" } else { "Recent" };
-        self.show_cards(rows, name, "All your services");
+        self.show_cards_page(rows, name, &popup::tr(self.language(), "All your services"));
         if none {
             self.status(match favorites {
                 true => "Nothing here yet: right-click a playlist, album or radio station and pick Add to Favorites.",
@@ -268,7 +269,7 @@ impl App {
             new.push(YT)
         }
         new.extend(
-            [1, 2, 5, 6, JF]
+            [1, 2, 5, 6, JF, YM]
                 .iter()
                 .filter(|s| self.services.signed_in(**s)),
         );
@@ -287,7 +288,7 @@ impl App {
             }
         }
         self.flash(&format!("ADDED {name} TO FAVORITES"), 2000);
-        if self.is_kept_page() && self.lib.heading.text() == "Favorites" {
+        if self.is_kept_page() && self.lib.title() == "Favorites" {
             self.open_kept(true)
         }
     }
@@ -355,7 +356,7 @@ impl App {
     }
     /// The menu of a card in Favorites or Recent.
     pub(super) fn kept_menu(self: &Rc<Self>, key: &str) {
-        let favorites = self.lib.heading.text() == "Favorites";
+        let favorites = self.lib.title() == "Favorites";
         let mut items: Actions = vec![];
         let (a, k) = (self.clone(), key.to_owned());
         items.push(("Play".into(), Box::new(move || a.play_kept(&k))));
@@ -475,7 +476,7 @@ impl App {
                     c.kept_filled = true;
                 }
                 a.flash(&format!("FAVORITES: {n} NOW"), 3000);
-                if a.lib.heading.text() == "Favorites" {
+                if a.lib.title() == "Favorites" {
                     a.open_kept(true)
                 }
             })

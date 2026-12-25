@@ -831,6 +831,20 @@ fn entries(v: &Value, rows: &mut [Track], own: bool) {
         t.spot = names.get(t.id.as_str()).map(|n| reorder::Spot::Name((*n).into()))
     }
 }
+/// The thumb the account has on a song, in the page of that song.
+pub fn thumb_in(v: &Value, id: &str) -> yt_thumbs::Thumb {
+    let buttons = all(v, "likeButtonRenderer");
+    let own = buttons.iter().find(|b| b["target"]["videoId"] == id);
+    match own.and_then(|b| b["likeStatus"].as_str()) {
+        Some("LIKE") => yt_thumbs::Thumb::Up,
+        Some("DISLIKE") => yt_thumbs::Thumb::Down,
+        _ => yt_thumbs::Thumb::None,
+    }
+}
+/// A list changed: what was kept of it is old.
+pub fn forget_list(id: &str) {
+    cache::store().forget_one(YT, &format!("browse {}", json!({"browseId": id})));
+}
 /// Puts songs of the user's own playlist in another place.
 pub async fn rearrange(id: &str, way: reorder::Way) -> Result<()> {
     let body = as_web(rearranging(id, way).ok_or("YouTube Music could not move this")?);
@@ -838,7 +852,7 @@ pub async fn rearrange(id: &str, way: reorder::Way) -> Result<()> {
         Some(v) => v?,
         None => return Err("Sign in to YouTube Music first"),
     };
-    cache::store().forget_one(YT, &format!("browse {}", json!({"browseId": id})));
+    forget_list(id);
     if v["status"] == "STATUS_SUCCEEDED" {
         Ok(())
     } else {

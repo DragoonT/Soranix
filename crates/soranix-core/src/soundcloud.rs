@@ -138,6 +138,24 @@ pub fn sc_song(a: &Value) -> Option<Track> {
     Some(t)
 }
 
+/// A like can wrap a track with its own date. The upload date belongs to the track.
+pub(crate) fn sc_liked_song(row: &Value) -> Option<Track> {
+    let wrapped = row.get("track").filter(|t| t.is_object());
+    let mut song = sc_song(wrapped.unwrap_or(row))?;
+    song.added = crate::models::date_added(&row["liked_at"]).or_else(|| {
+        wrapped.and_then(|_| crate::models::date_added(&row["created_at"]))
+    });
+    Some(song)
+}
+
+#[test]
+fn soundcloud_keeps_the_like_date_instead_of_the_upload_date() {
+    let track = json!({"kind":"track", "id":7, "title":"Song", "created_at":"2026-01-01T00:00:00Z"});
+    assert_eq!(sc_liked_song(&track).unwrap().added, None);
+    let row = json!({"track":track, "created_at":"2026/01/02 00:00:00 +0000"});
+    assert_eq!(sc_liked_song(&row).unwrap().added, Some(1_767_312_000));
+}
+
 pub fn sc_card(a: &Value) -> Option<Value> {
     if a.is_null() {
         return None;
@@ -1276,7 +1294,7 @@ impl SoundCloudClient {
             .await?;
         Ok(sc_list(&j)
             .iter()
-            .filter_map(|x| x.get("track").and_then(sc_song))
+            .filter_map(sc_liked_song)
             .collect())
     }
 

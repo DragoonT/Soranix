@@ -57,7 +57,7 @@ pub fn parse(text: &str) -> Option<Link> {
         .find_map(one)
 }
 fn one(word: &str) -> Option<Link> {
-    const STARTS: [&str; 10] = [
+    const STARTS: [&str; 12] = [
         "https://",
         "http://",
         "spotify:",
@@ -68,6 +68,8 @@ fn one(word: &str) -> Option<Link> {
         "youtu.be/",
         "on.soundcloud.com/",
         "soundcloud.com/",
+        "music.yandex.ru/",
+        "music.yandex.com/",
     ];
     // (only ASCII letters change, so places in both texts are the same)
     let lower = word.to_ascii_lowercase();
@@ -137,7 +139,7 @@ fn one(word: &str) -> Option<Link> {
                 (_, Some(l)) if first(&seg) == "playlist" => youtube(What::Playlist, &l),
                 (Some(v), _) => youtube(What::Song, &v),
                 _ => match first(&seg).as_str() {
-                    "shorts" => youtube(What::Song, seg.get(1)?),
+                    "shorts" | "live" => youtube(What::Song, seg.get(1)?),
                     "browse" | "channel" => {
                         let id = seg.get(1)?;
                         if id.starts_with("MPRE") {
@@ -210,6 +212,34 @@ fn one(word: &str) -> Option<Link> {
                 what,
                 id: format!("https://soundcloud.com/{}", seg.join("/")),
             })
+        }
+        "music.yandex.ru" | "music.yandex.com" => {
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            match seg.as_slice() {
+                ["album", _, "track", id] | ["track", id] if digits(id) => Some(Link {
+                    svc: YM,
+                    what: What::Song,
+                    id: format!("track:{id}"),
+                }),
+                ["album", id] if digits(id) => Some(Link {
+                    svc: YM,
+                    what: What::Album,
+                    id: format!("album:{id}"),
+                }),
+                ["artist", id, ..] if digits(id) => Some(Link {
+                    svc: YM,
+                    what: What::Artist,
+                    id: format!("artist:{id}"),
+                }),
+                ["users", owner, "playlists", kind] if !owner.is_empty() && digits(kind) => {
+                    Some(Link {
+                        svc: YM,
+                        what: What::Playlist,
+                        id: format!("playlist:{owner}:{kind}"),
+                    })
+                }
+                _ => None,
+            }
         }
         "radio-browser.info" => {
             let id = seg.iter().find(|s| {
@@ -540,6 +570,7 @@ mod tests {
                 yt(What::Song, song),
             ),
             (format!("m.youtube.com/shorts/{song}"), yt(What::Song, song)),
+            (format!("m.youtube.com/live/{song}"), yt(What::Song, song)),
             (
                 "https://music.youtube.com/playlist?list=PLabcdef".into(),
                 yt(What::Playlist, "PLabcdef"),
@@ -584,6 +615,22 @@ mod tests {
                 What::Station,
                 "960e57c5-0601-11e8-ae97-52543be04c81".into()
             ))
+        );
+        assert_eq!(
+            of("https://music.yandex.ru/album/200/track/101"),
+            Some((YM, What::Song, "track:101".into()))
+        );
+        assert_eq!(
+            of("https://music.yandex.ru/album/200"),
+            Some((YM, What::Album, "album:200".into()))
+        );
+        assert_eq!(
+            of("https://music.yandex.com/artist/300/tracks"),
+            Some((YM, What::Artist, "artist:300".into()))
+        );
+        assert_eq!(
+            of("https://music.yandex.ru/users/tester/playlists/3"),
+            Some((YM, What::Playlist, "playlist:tester:3".into()))
         );
         assert_eq!(of("no link here: spotify is nice"), None);
     }

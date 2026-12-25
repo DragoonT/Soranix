@@ -548,6 +548,11 @@ impl Audio {
             None => (pos, len),
         }
     }
+    /// False when this sound can only be played from its beginning.
+    pub fn can_jump(&self) -> bool {
+        let mut ask = gst::query::Seeking::new(gst::Format::Time);
+        !self.player.query(&mut ask) || ask.result().0
+    }
     pub fn seek(&self, f: f64) -> bool {
         self.asked.take();
         let len = self.time().1;
@@ -1252,4 +1257,80 @@ fn a_files_size_tells_its_rate() {
     std::fs::write(&file, vec![0; 160_000]).unwrap();
     let kept = url::Url::from_file_path(&file).unwrap();
     assert_eq!(rate_by_size(kept.as_str(), 10_000_000_000, none), 128);
+}
+/// A server that ends the connection in the middle of a song, with the song's size told or not.
+#[cfg(test)]
+fn cut_off(song: Vec<u8>, keep: usize, told: bool) -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = door.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut guest in door.incoming().flatten() {
+            let ask = BufReader::new(&mut guest);
+            for line in ask.lines().map_while(Result::ok) {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            let size = if told { format!("Content-Length: {}\r\n", song.len()) } else { String::new() };
+            let _ = guest.write_all(format!(
+                "HTTP/1.1 200 OK\r\n{size}Content-Type: audio/wav\r\nConnection: close\r\n\r\n"
+            ).as_bytes());
+            let _ = guest.write_all(&song[..keep]);
+            // Let the decoder start playback before closing the socket.
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let _ = guest.shutdown(std::net::Shutdown::Write);
+        }
+    });
+    port
+}
+/// What `App::broke_off` and `App::get_again` build on.
+#[test]
+#[ignore = "needs GLib's schemas (GSETTINGS_SCHEMA_DIR) and three seconds"]
+fn how_a_cut_connection_is_told() {
+    gst::init().unwrap();
+    let size = 60u32 * 16000;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((size + 36).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    for n in [16u32, 0x10001, 8000, 16000, 0x100002] {
+        wav.extend(n.to_le_bytes())
+    }
+    wav.extend(b"data");
+    wav.extend(size.to_le_bytes());
+    wav.extend(vec![0u8; size as usize]);
+    for told in [true, false] {
+        let port = cut_off(wav.clone(), 3 * 16000, told);
+        let mut a = Audio::new(true).unwrap();
+        // Exercise the decoder even when the fixture never fills the normal network queue.
+        a.player.set_property_from_str("flags", "audio+soft-volume");
+        let mut t = Track::empty();
+        t.uri = format!("http://127.0.0.1:{port}/a.wav").parse().unwrap();
+        a.load(&t).unwrap();
+        let mut heard = (0, 0);
+        let end = (0..200).find_map(|_| {
+            if a.time().0 > 0 {
+                heard = a.time()
+            }
+            let ends = [gst::MessageType::Eos, gst::MessageType::Error];
+            a.player.bus().unwrap().timed_pop_filtered(ClockTime::from_mseconds(50), &ends)
+        });
+        let end = end.expect("the truncated response did not end");
+        match end.view() {
+            gst::MessageView::Error(e) => {
+                assert!(
+                    heard.0 > 0,
+                    "the response ended before audio played (Content-Length: {told}): {} {:?}",
+                    e.error(),
+                    e.debug(),
+                );
+            }
+            gst::MessageView::Eos(_) if !told => {
+                // An undeclared HTTP length can end cleanly. The WAV duration still exposes the cut.
+                assert!(super::ended_early(heard, 0).is_some(), "{heard:?}");
+                assert!(!a.can_jump());
+            }
+            _ => panic!("expected an error for a short response with Content-Length"),
+        }
+    }
 }

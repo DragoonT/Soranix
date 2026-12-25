@@ -656,7 +656,7 @@ impl OfficialSoundCloud {
     }
     async fn liked(&self) -> CoreResult<Vec<Track>> {
         let v = self.own_list(format!("/me/likes/tracks?{HEARD}&{PAGED}&limit=200"), 1).await?;
-        Ok(v.iter().filter_map(sc_song).collect())
+        Ok(v.iter().filter_map(crate::soundcloud::sc_liked_song).collect())
     }
     async fn playlists(&self) -> CoreResult<Vec<Value>> {
         let own = self.own_list(format!("/me/playlists?show_tracks=false&{PAGED}&limit=200"), 3);

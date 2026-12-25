@@ -679,6 +679,8 @@ impl PlexClient {
         t.album_id = Some(val_str(m.get("parentRatingKey")));
         t.artist_id = Some(val_str(m.get("grandparentRatingKey")));
         t.starred = Some(m.get("userRating").and_then(Value::as_f64).unwrap_or(0.0) >= 8.0);
+        t.added = m["addedAt"].as_i64().or_else(|| m["addedAt"].as_str()?.parse().ok())
+            .filter(|at| *at > 0 && chrono::DateTime::from_timestamp(*at, 0).is_some());
         t.playlist_item_id = m
             .get("playlistItemID")
             .filter(|v| !v.is_null())

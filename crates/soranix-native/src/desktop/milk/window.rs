@@ -42,6 +42,7 @@ mod here {
             Err(std::io::ErrorKind::Unsupported.into())
         }
         pub fn show(&self, _: &str) {}
+        pub fn try_preset(&self, _: &str, _: Vec<u8>) {}
         pub fn says(&mut self) -> Option<Says> {
             None
         }
@@ -72,6 +73,58 @@ const SHOWS: Duration = Duration::from_secs(4);
 const PACE: f64 = 1. / 75.;
 const NO_OPENGL: &str = "MilkDrop needs OpenGL 3. This computer's graphics driver does not offer it.";
 
+type Bounds = (i32, i32, i32, i32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Span {
+    bounds: Bounds,
+    panes: [Bounds; 2],
+}
+
+/// Combine two displays that share an edge. The panes are relative to the combined window.
+fn span_bounds(a: Bounds, b: Bounds) -> Option<Span> {
+    let (ax, ay, aw, ah) = a;
+    let (bx, by, bw, bh) = b;
+    if aw <= 0 || ah <= 0 || bw <= 0 || bh <= 0 {
+        return None;
+    }
+    let (ar, ab, br, bb) = (ax + aw, ay + ah, bx + bw, by + bh);
+    let side_by_side = (ar == bx || br == ax) && ay.max(by) < ab.min(bb);
+    let stacked = (ab == by || bb == ay) && ax.max(bx) < ar.min(br);
+    if !side_by_side && !stacked {
+        return None;
+    }
+    let (x, y) = (ax.min(bx), ay.min(by));
+    let (w, h) = (ar.max(br) - x, ab.max(bb) - y);
+    Some(Span {
+        bounds: (x, y, w, h),
+        panes: [(ax - x, ay - y, aw, ah), (bx - x, by - y, bw, bh)],
+    })
+}
+
+fn neighboring_span(w: &gtk::Window) -> Option<Span> {
+    let display = w.display();
+    if !cfg!(windows) && display.type_().name() != "GdkX11Display" {
+        return None;
+    }
+    let window = w.window()?;
+    let here = display.monitor_at_window(&window)?;
+    let bounds = |m: &gdk::Monitor| {
+        let r = m.geometry();
+        (r.x(), r.y(), r.width(), r.height())
+    };
+    let a = bounds(&here);
+    (0..display.n_monitors())
+        .filter_map(|i| display.monitor(i))
+        .filter(|other| *other != here && other.scale_factor() == here.scale_factor())
+        .filter_map(|other| span_bounds(a, bounds(&other)))
+        .max_by_key(|span| {
+            let [(ax, ay, aw, ah), (bx, by, bw, bh)] = span.panes;
+            // Prefer the display that shares the longest edge.
+            (ax + aw).min(bx + bw) - ax.max(bx) + (ay + ah).min(by + bh) - ay.max(by)
+        })
+}
+
 /// What is kept in the settings.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -84,6 +137,8 @@ pub(in super::super) struct Kept {
     only_favorites: bool,
     /// The line that is sung now stands over the picture.
     lyrics: bool,
+    /// The comments on the song, too.
+    pub(in super::super) comments: bool,
     /// What was shown last.
     last: String,
     /// The user's own presets.
@@ -97,6 +152,7 @@ impl Default for Kept {
             favorites: vec![],
             only_favorites: false,
             lyrics: false,
+            comments: false,
             last: String::new(),
             files: vec![],
         }
@@ -121,6 +177,7 @@ pub(in super::super) struct Milk {
     last: Cell<i64>,
     small: Cell<bool>,
     full: Cell<bool>,
+    span: Cell<Option<(Span, Bounds)>>,
     /// It moves until then, with or without music.
     until: Cell<Option<Instant>>,
     /// A preset that is being read.
@@ -151,6 +208,8 @@ struct Coming {
     id: String,
     /// Nobody asked for it.
     by_itself: bool,
+    /// Tried from "Get MilkDrop presets": never saved as last or kept in history.
+    trying: bool,
     /// None: the program that draws reads it.
     made: Option<Receiver<Result<Ready, String>>>,
 }
@@ -173,6 +232,12 @@ impl App {
         let track = self.p.borrow().queue.current().cloned();
         if let Some(t) = track.filter(|_| !there && self.cfg.borrow().milk.lyrics) {
             self.update_song(&t)
+        }
+    }
+    /// Gets the comments for this window. (They are only asked for once for each song.)
+    pub(in super::super) fn milk_comments(self: &Rc<Self>) {
+        if self.cfg.borrow().milk.comments && self.milk_seen() {
+            self.comments(true)
         }
     }
     /// Opens or closes it.
@@ -276,6 +341,7 @@ impl App {
         let weak = Rc::downgrade(self);
         w.connect_hide(move |_| {
             if let Some(a) = weak.upgrade() {
+                a.milk_unspan();
                 a.milk_end();
                 a.views[0].queue_draw()
             }
@@ -285,12 +351,18 @@ impl App {
             if let Some(a) = weak.upgrade() {
                 let state = e.new_window_state();
                 a.milk.small.set(state.contains(WindowState::ICONIFIED));
-                a.milk.full.set(state.contains(WindowState::FULLSCREEN));
+                a.milk.full.set(a.milk.span.get().is_some() || state.contains(WindowState::FULLSCREEN));
                 a.milk_frame();
                 a.milk_pointer();
                 a.milk_run()
             }
             Propagation::Proceed
+        });
+        let weak = Rc::downgrade(self);
+        w.display().connect_monitor_removed(move |_, _| {
+            if let Some(a) = weak.upgrade() {
+                a.milk_unspan();
+            }
         });
         let weak = Rc::downgrade(self);
         w.connect_configure_event(move |w, _| {
@@ -318,9 +390,58 @@ impl App {
         parts.outer.set_margin_bottom(bottom)
     }
     fn milk_full(&self, on: bool) {
+        if self.milk.span.get().is_some() {
+            self.milk_unspan();
+            return;
+        }
         if let Some(w) = self.milk_window() {
             unlayered(|| if on { w.fullscreen() } else { w.unfullscreen() })
         }
+    }
+    fn milk_span(self: &Rc<Self>) {
+        if self.milk.span.get().is_some() {
+            self.milk_unspan();
+            return;
+        }
+        let parts = self.milk_parts();
+        let w = &parts.window;
+        let Some(span) = neighboring_span(w) else { return };
+        let Some(window) = w.window() else { return };
+        let ((x, y), (width, height)) = (w.position(), w.size());
+        self.milk.span.set(Some((span, (x, y, width, height))));
+        self.milk.full.set(true);
+        self.milk_list(false);
+        self.milk_frame();
+        let panes = span.panes.map(|(x, y, w, h)| gtk::cairo::RectangleInt::new(x, y, w, h));
+        let shape = gtk::cairo::Region::create_rectangles(&panes);
+        let (x, y, width, height) = span.bounds;
+        unlayered(|| {
+            w.set_keep_above(true);
+            w.move_(x, y);
+            w.resize(width, height);
+            window.shape_combine_region(Some(&shape), 0, 0);
+        });
+        self.milk_pointer();
+    }
+    fn milk_unspan(&self) {
+        let Some((_, (x, y, width, height))) = self.milk.span.take() else { return };
+        let Some(w) = self.milk_window() else { return };
+        self.milk.full.set(false);
+        self.milk_frame();
+        let screen = area_at(x, y, width, height);
+        let (width, height) = (width.min(screen.width()).max(1), height.min(screen.height()).max(1));
+        let x = x.clamp(screen.x(), (screen.x() + screen.width() - width).max(screen.x()));
+        let y = y.clamp(screen.y(), (screen.y() + screen.height() - height).max(screen.y()));
+        unlayered(|| {
+            if let Some(window) = w.window() {
+                window.shape_combine_region(None, 0, 0);
+                window.set_cursor(None);
+            }
+            w.set_keep_above(self.cfg.borrow().on_top);
+            w.resize(width, height);
+            w.move_(x, y);
+        });
+        self.cfg.borrow_mut().milk.place = Some((x, y, width, height));
     }
     /// On a full screen the pointer goes away when it rests.
     fn milk_pointer(self: &Rc<Self>) {
@@ -364,6 +485,7 @@ impl App {
         match e.keyval() {
             key::Escape if self.milk.full.get() => self.milk_full(false),
             key::Escape if parts.side.is_visible() => self.milk_list(false),
+            key::Delete if parts.list.has_focus() => self.milk_remove_selected(),
             key::space | key::n | key::N => self.milk_next(),
             key::BackSpace | key::p | key::P => self.milk_back(),
             key::r | key::R => self.milk_random(false),
@@ -399,19 +521,14 @@ impl App {
         self.item(&m, "Get more presets...", |a| a.milk_more());
         self.item(&m, "Open a preset file...", |a| a.milk_pick_file());
         let now = self.milk.past.borrow().now().cloned();
-        if let Some(got) = now.clone().filter(|n| !list::is_own(n)).and_then(|n| more::file(&n)) {
+        if let Some(name) = now.clone().filter(|n| !list::is_own(n) && more::file(n).is_some()) {
             self.item(&m, "Remove this preset", move |a| {
-                if std::fs::remove_file(&got).is_ok() {
-                    a.milk_fill();
-                    a.milk_random(false)
-                }
+                a.milk_remove(&name);
             })
         }
         if let Some(own) = now.filter(|n| kept.files.contains(n)) {
             self.item(&m, "Take this file off the list", move |a| {
-                a.cfg.borrow_mut().milk.files.retain(|f| *f != own);
-                a.milk_fill();
-                a.milk_random(false)
+                a.milk_remove_file(&own);
             })
         }
         popup::sep(&m);
@@ -421,8 +538,18 @@ impl App {
             a.milk_lyrics();
             a.milk_parts().area.queue_draw()
         });
+        self.tick(&m, "Comments on the picture", kept.comments, |a| {
+            let on = !a.cfg.borrow().milk.comments;
+            a.cfg.borrow_mut().milk.comments = on;
+            a.milk_comments();
+            a.milk_parts().area.queue_draw()
+        });
         let full = self.milk.full.get();
         self.tick(&m, "Full screen   (double click)", full, move |a| a.milk_full(!full));
+        let spanning = self.milk.span.get().is_some();
+        if spanning || (!full && neighboring_span(&self.milk_parts().window).is_some()) {
+            self.tick(&m, "Full screen across two displays", spanning, |a| a.milk_span());
+        }
         self.item(&m, "Close", |a| a.milkdrop());
         self.translate_menu(&m);
         popup::show(m)
@@ -488,7 +615,7 @@ impl App {
         self.milk_answer(why);
         self.milk_fill()
     }
-    /// One that was just fetched, or picked where they are fetched: it is shown at once.
+    /// One that was already kept, or built in: it is shown at once.
     pub(super) fn milk_put_on(self: &Rc<Self>, id: &str) {
         self.milk.bad.borrow_mut().retain(|b| b != id);
         if !self.milk_seen() {
@@ -499,18 +626,125 @@ impl App {
         self.milk_fill();
         self.milk_show(id, false)
     }
+    /// Refreshes MilkDrop's list after a preset is saved into the user's presets folder.
+    pub(super) fn milk_kept(&self, saved_name: &str) {
+        self.milk.bad.borrow_mut().retain(|b| b != saved_name);
+        self.milk_fill()
+    }
+    /// Tries a preset from memory in MilkDrop without saving it or recording it in history.
+    pub(super) fn milk_try(self: &Rc<Self>, name: &str, bytes: Vec<u8>) {
+        if !self.milk_seen() {
+            self.milkdrop();
+        }
+        let made = if let Some(apart) = &*self.milk.apart.borrow() {
+            apart.try_preset(name, bytes);
+            None
+        } else {
+            let Some(now) = self.milk.picture.borrow().as_ref().map(Picture::moment) else {
+                return;
+            };
+            let (to, made) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let made = if bytes.len() > more::MAX_PRESET_BYTES {
+                    Err("preset is too big".into())
+                } else {
+                    more::parse_preset(&bytes).and_then(|p| Ready::new(p, now, rand::random()))
+                };
+                let _ = to.send(made);
+            });
+            Some(made)
+        };
+        self.milk.there.set(0.);
+        self.milk.coming.replace(Some(Coming {
+            id: name.to_owned(),
+            by_itself: false,
+            trying: true,
+            made,
+        }));
+        self.milk.until.set(Some(Instant::now() + SHOWS));
+        self.milk_run()
+    }
+    /// Removes an added preset from the presets folder and updates MilkDrop.
+    pub(super) fn milk_remove(self: &Rc<Self>, name: &str) -> bool {
+        let Some(stem) = more::remove(name) else {
+            return false;
+        };
+        let was_playing = self.milk.past.borrow().now().is_some_and(|n| n == &stem);
+        self.milk.past.borrow_mut().forget(&stem);
+        self.milk.bad.borrow_mut().retain(|b| b != &stem);
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            cfg.milk.favorites.retain(|f| f != &stem);
+            if cfg.milk.last == stem {
+                cfg.milk.last.clear();
+            }
+        }
+        self.milk_fill();
+        if was_playing && self.milk_seen() {
+            self.milk_random(false);
+        }
+        true
+    }
+    fn milk_remove_file(self: &Rc<Self>, own: &str) {
+        let was_playing = self.milk.past.borrow().now().is_some_and(|n| n == own);
+        self.milk.past.borrow_mut().forget(own);
+        self.milk.bad.borrow_mut().retain(|b| b != own);
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            cfg.milk.files.retain(|f| f != own);
+            cfg.milk.favorites.retain(|f| f != own);
+            if cfg.milk.last == own {
+                cfg.milk.last.clear();
+            }
+        }
+        self.milk_fill();
+        if was_playing && self.milk_seen() {
+            self.milk_random(false);
+        }
+    }
+    fn milk_remove_selected(self: &Rc<Self>) {
+        let Some(parts) = self.milk.parts.get() else { return };
+        let (paths, _) = parts.list.selection().selected_rows();
+        let Some(row) = paths.first().and_then(|p| p.indices().first().copied()) else { return };
+        let Some(id) = self.milk_found().get(row as usize).cloned() else { return };
+        if !list::is_own(&id) && more::file(&id).is_some() {
+            self.milk_remove(&id);
+        } else if self.cfg.borrow().milk.files.contains(&id) {
+            self.milk_remove_file(&id);
+        }
+    }
+    fn milk_side_menu(self: &Rc<Self>, id: &str) {
+        let added = !list::is_own(id) && more::file(id).is_some();
+        let is_file = self.cfg.borrow().milk.files.contains(&id.to_owned());
+        if !added && !is_file {
+            return;
+        }
+        let m = popup::popup();
+        let id = id.to_owned();
+        if added {
+            self.item(&m, "Remove this preset", move |a| {
+                a.milk_remove(&id);
+            });
+        } else {
+            self.item(&m, "Take this file off the list", move |a| {
+                a.milk_remove_file(&id);
+            });
+        }
+        self.translate_menu(&m);
+        popup::show(m)
+    }
     fn milk_pick_file(self: &Rc<Self>) {
-        let title = popup::tr(self.language(), "Open a MilkDrop preset (.milk)");
+        let title = popup::tr(self.language(), "Open a MilkDrop preset (.milk, .json)");
         if let Some(file) = extras::pick(&self.milk_parts().window, &title, None) {
             self.milk_open(vec![file])
         }
     }
     /// The user's own files: they stay in the list, and the first one is shown.
     fn milk_open(self: &Rc<Self>, files: Vec<PathBuf>) {
-        let milk = |f: &PathBuf| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("milk"));
-        let files: Vec<String> = files.iter().filter(|f| milk(f)).map(|f| f.to_string_lossy().into_owned()).collect();
+        let files = files.iter().map(|f| f.to_string_lossy().into_owned());
+        let files: Vec<String> = files.filter(|f| list::can_be(f)).collect();
         let Some(first) = files.first().cloned() else {
-            return self.milk_answer("Only .milk files can be opened here.");
+            return self.milk_answer("Only .milk and .json presets can be opened here.");
         };
         // (it may have been put right since)
         self.milk.bad.borrow_mut().retain(|id| !files.contains(id));
@@ -582,9 +816,26 @@ impl App {
                 a.milk_pick(*row)
             }
         });
+        let weak = Rc::downgrade(self);
+        list.connect_button_press_event(move |tv, e| {
+            if e.button() != 3 || e.event_type() != gdk::EventType::ButtonPress {
+                return Propagation::Proceed;
+            }
+            let Some(a) = weak.upgrade() else { return Propagation::Proceed };
+            let Some(row) = lists::row_under(tv, e.position()) else {
+                return Propagation::Proceed;
+            };
+            if let Some(id) = a.milk_found().get(row).cloned() {
+                a.milk_side_menu(&id);
+            }
+            Propagation::Stop
+        });
         (side, search, list)
     }
     fn milk_list(self: &Rc<Self>, on: bool) {
+        if on && self.milk.span.get().is_some() {
+            return;
+        }
         let parts = self.milk_parts();
         parts.side.set_visible(on);
         if on {
@@ -645,6 +896,7 @@ impl App {
     /// The window was opened: everything is made anew.
     fn milk_begin(self: &Rc<Self>) {
         self.milk_lyrics();
+        self.milk_comments();
         self.milk.falls.set(0);
         if !self.milk_apart() {
             self.milk_alone()
@@ -742,7 +994,12 @@ impl App {
         };
         self.milk.past.borrow_mut().show(id);
         self.milk.there.set(0.);
-        self.milk.coming.replace(Some(Coming { id: id.to_owned(), by_itself, made }));
+        self.milk.coming.replace(Some(Coming {
+            id: id.to_owned(),
+            by_itself,
+            trying: false,
+            made,
+        }));
         self.milk.until.set(Some(Instant::now() + SHOWS));
         self.milk_run()
     }
@@ -807,7 +1064,7 @@ impl App {
                 Says::Came(got) => {
                     let Some(coming) = milk.coming.take() else { continue };
                     match got {
-                        Ok(()) => self.milk_came(coming.id),
+                        Ok(()) => self.milk_came(coming.id, coming.trying),
                         Err(e) => self.milk_refused(coming, &e),
                     }
                 }
@@ -835,6 +1092,7 @@ impl App {
         let falls = milk.falls.get() + 1;
         milk.falls.set(falls);
         eprintln!("MilkDrop's program ended");
+        // It never showed anything: it can't run here at all, and no preset is to blame.
         if !drew && falls == 1 {
             return self.milk_by_itself();
         }
@@ -916,22 +1174,28 @@ impl App {
                     eprintln!("MilkDrop: {}: {wrong}", coming.id)
                 }
                 drop(picture);
-                self.milk_came(coming.id)
+                self.milk_came(coming.id, coming.trying)
             }
             Err(e) => self.milk_refused(coming, &e),
         }
     }
     /// This preset is shown now.
-    fn milk_came(self: &Rc<Self>, id: String) {
+    fn milk_came(self: &Rc<Self>, id: String, trying: bool) {
         self.milk.until.set(Some(Instant::now() + SHOWS));
         self.milk_say(&list::title(&id));
-        if let Ok(mut cfg) = self.cfg.try_borrow_mut() {
-            cfg.milk.last = id
+        if !trying {
+            if let Ok(mut cfg) = self.cfg.try_borrow_mut() {
+                cfg.milk.last = id
+            }
+            self.milk_mark()
         }
-        self.milk_mark()
     }
     fn milk_refused(self: &Rc<Self>, coming: Coming, why: &str) {
         eprintln!("MilkDrop: {}: {why}", coming.id);
+        if coming.trying {
+            self.milk_answer("This preset can't be read.");
+            return;
+        }
         self.milk_bad(&coming.id, "This preset can't be read.");
         if let Ok(mut cfg) = self.cfg.try_borrow_mut() {
             cfg.milk.files.retain(|f| *f != coming.id)
@@ -956,6 +1220,14 @@ impl App {
                 lines.push((text, (h / 20.).clamp(14., 44.), h - low))
             }
         }
+        if self.cfg.borrow().milk.comments {
+            let time = self.p.try_borrow().map_or(0, |p| p.time().0);
+            if let Some(text) = self.comment_at(time) {
+                let size = (h / 28.).clamp(12., 28.);
+                let y = lines.last().map_or(h - low, |l| line_above((l.1, l.2), size));
+                lines.push((text, size, y))
+            }
+        }
         lines
     }
     /// Where the picture lies in the window, in dots of the screen.
@@ -971,20 +1243,37 @@ impl App {
     fn milk_write(&self, place: (i32, i32, i32, i32), to: impl FnOnce(&str, &dyn Fn() -> Option<gtk::cairo::ImageSurface>)) {
         let dense = self.milk.parts.get().map_or(1, |p| p.area.scale_factor());
         let (w, h) = (place.2 as f64 / dense as f64, place.3 as f64 / dense as f64);
-        let lines = self.milk_lines(h);
-        let words: String = lines.iter().map(|l| format!("{}\0{}\0", l.0, l.2)).collect();
+        let (x, y, panel_w, panel_h) = self.milk_overlay(w, h);
+        let lines = self.milk_lines(panel_h);
+        let mut words = String::new();
+        if !lines.is_empty() {
+            words = format!("{x}\0{y}\0{panel_w}\0");
+            words.extend(lines.iter().map(|l| format!("{}\0{}\0", l.0, l.2)));
+        }
         to(&words, &|| {
-            let top = lines.iter().map(|l| l.2 - l.1 - 3.).fold(h, f64::min).max(0.).floor();
+            let top = (y + lines.iter().map(|l| l.2 - l.1 - 3.).fold(panel_h, f64::min)).max(0.).floor();
             let size = (place.2, ((h - top) as i32 * dense).max(1));
             let paper = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, size.0, size.1).ok()?;
             paper.set_device_scale(dense as f64, dense as f64);
             let c = gtk::cairo::Context::new(&paper).ok()?;
+            c.translate(x, y - top);
             for (text, size, y) in &lines {
-                line(&c, text, *size, w, y - top)
+                line(&c, text, *size, panel_w, *y)
             }
             drop(c);
             Some(paper)
         })
+    }
+    /// A band's text stays on one display, using a pane at the bottom of the canvas.
+    /// The renderer only needs a small texture for the band there.
+    fn milk_overlay(&self, w: f64, h: f64) -> (f64, f64, f64, f64) {
+        let Some((span, _)) = self.milk.span.get() else { return (0., 0., w, h) };
+        let [first, second] = span.panes;
+        let (x, y, width, height) = if first.1 + first.3 == span.bounds.3 { first } else { second };
+        if (x + width) as f64 > w || (y + height) as f64 > h {
+            return (0., 0., w, h);
+        }
+        (x as f64, y as f64, width as f64, height as f64)
     }
     /// Has the graphics card show the picture, if it can do that by itself.
     fn milk_present(&self) -> bool {
@@ -1036,9 +1325,13 @@ impl App {
             }
             let _ = c.restore();
         }
-        for (text, size, y) in self.milk_lines(h) {
-            line(c, &text, size, w, y)
+        let (x, y, panel_w, panel_h) = self.milk_overlay(w, h);
+        let _ = c.save();
+        c.translate(x, y);
+        for (text, size, y) in self.milk_lines(panel_h) {
+            line(c, &text, size, panel_w, y)
         }
+        let _ = c.restore();
     }
 }
 /// A line of white letters on a dark band, as in the visualizer.
@@ -1058,6 +1351,33 @@ fn line(c: &gtk::cairo::Context, text: &str, size: f64, w: f64, y: f64) {
     c.set_source_rgb(1., 1., 1.);
     words.show(c, ((w - words.width) / 2.).max(6.), y);
     let _ = c.restore();
+}
+/// Where a line of this size stands right above another one (its size and place).
+fn line_above((size, y): (f64, f64), mine: f64) -> f64 {
+    // (the dark band of a line goes from `size + 3` over it, and is 1.6 times its size high)
+    y - size - 3. - (mine * 0.6 - 3.).max(0.)
+}
+#[test]
+fn a_comment_stands_above_the_lyrics() {
+    for h in [120., 390., 1080., 2160.] {
+        let (sung, mine) = ((h / 20f64).clamp(14., 44.), (h / 28f64).clamp(12., 28.));
+        let y = line_above((sung, h - 34.), mine);
+        let (end, begin) = (y - mine - 3. + mine * 1.6, h - 34. - sung - 3.);
+        assert!(end <= begin + 0.01 && begin - end < 4., "{h}: {end} {begin}")
+    }
+}
+#[test]
+fn a_span_covers_only_two_joined_displays() {
+    let left = (-1920, 120, 1920, 1080);
+    let right = (0, 0, 2560, 1440);
+    assert_eq!(span_bounds(left, right), Some(Span {
+        bounds: (-1920, 0, 4480, 1440),
+        panes: [(0, 120, 1920, 1080), (1920, 0, 2560, 1440)],
+    }));
+    let above = (400, -1080, 1920, 1080);
+    assert_eq!(span_bounds(above, right).unwrap().bounds, (0, -1080, 2560, 2520));
+    assert_eq!(span_bounds((2560, 1440, 100, 100), right), None);
+    assert_eq!(span_bounds((3000, 0, 100, 100), right), None);
 }
 /// A text in the middle, in as many lines as it needs.
 fn message(c: &gtk::cairo::Context, text: &str, w: f64, h: f64) {

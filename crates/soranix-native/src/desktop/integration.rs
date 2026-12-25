@@ -113,7 +113,7 @@ impl App {
                 .map(|t| popup::tr(self.language(), t));
             self.desktop
                 .shell
-                .replace(win::Shell::new(&self.windows[0], tx.clone(), tips.into()));
+                .replace(win::Shell::new(self, tx.clone(), tips.into()));
             if let Some(inbox) = self.desktop.inbox.take() {
                 inbox.listen(tx.clone())
             }
@@ -197,6 +197,9 @@ impl App {
         let weak = Rc::downgrade(self);
         #[cfg(windows)]
         {
+            if self.desktop.shell.borrow().as_ref().is_some_and(|s| s.clipboard_events) {
+                return;
+            }
             let last = Cell::new(win::copies());
             glib::timeout_add_seconds_local(1, move || {
                 let Some(a) = weak.upgrade() else {
@@ -215,7 +218,7 @@ impl App {
             }
         });
     }
-    fn copied(self: &Rc<Self>) {
+    pub(super) fn copied(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_text(move |_, text| {
             let Some(text) = text.map(str::trim).filter(|t| t.len() <= 500) else {

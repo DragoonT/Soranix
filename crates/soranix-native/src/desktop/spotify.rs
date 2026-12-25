@@ -11,6 +11,40 @@ const API: &str = "https://api.spotify.com/v1";
 /// Results of one search page.
 const SEARCH_PAGE: usize = 25;
 type Fresh = Option<Token>;
+const COLLAB_REFUSED: &str = "Spotify refused to change this playlist's collaboration setting.";
+
+pub(super) fn owns_playlist(playlist: &Value, user: Option<&str>) -> bool {
+    user.filter(|id| !id.is_empty())
+        .is_some_and(|id| playlist["owner"]["id"].as_str() == Some(id))
+}
+
+pub(super) async fn set_collaboration_with(
+    tok: &Token,
+    id: &str,
+    on: bool,
+    kept: &limit::Answers,
+    gate: &spotify_auth::RefreshGate,
+    endpoints: &spotify_auth::SpotifyEndpoints,
+    persist: &(dyn Fn(&Token) + Send + Sync),
+) -> Result<Fresh, &'static str> {
+    if !catalog::valid_id(SP, id) {
+        return Err(COLLAB_REFUSED);
+    }
+    let url = format!("{}/playlists/{id}", endpoints.api_base.trim_end_matches('/'));
+    let body = if on {
+        json!({"collaborative": true, "public": false})
+    } else {
+        json!({"collaborative": false})
+    };
+    let (code, _, fresh) = catalog::spotify_api_send_with(
+        tok, Method::PUT, &url, &[], Some(body), kept, gate, endpoints, persist,
+    ).await?;
+    if matches!(code, 400 | 403 | 404) {
+        return Err(COLLAB_REFUSED);
+    }
+    accepted(code)?;
+    Ok(fresh)
+}
 
 /// What can be changed.
 #[derive(Clone)]
@@ -128,6 +162,7 @@ pub(super) async fn page_with(
         let all = items.iter().enumerate();
         all.filter_map(|(i, x)| {
             let mut t = row(x)?;
+            t.added = catalog::added_at(x);
             t.spot = list.then(|| spot(i, x));
             Some(t)
         })
@@ -308,20 +343,36 @@ async fn public_at(
     embed_base: &str,
     kind: &str,
     id: &str,
+    kept: &limit::Answers,
+    in_flight: &spotify_auth::InFlightGets,
 ) -> Result<(Track, Vec<Track>), &'static str> {
     const FAILED: &str = "Spotify didn't share this";
     let base = embed_base.trim_end_matches('/');
-    let resp = catalog::client()?
-        .get(format!("{base}/embed/{kind}/{id}"))
-        .header("User-Agent", catalog::SP_WEB_UA)
-        .header("Accept-Language", "en")
-        .send()
-        .await
-        .map_err(|_| "Unable to contact Spotify")?;
-    let bytes = catalog::read_bounded(resp, 4 * 1024 * 1024)
-        .await
-        .ok_or(FAILED)?;
-    read_public(&String::from_utf8_lossy(&bytes)).ok_or(FAILED)
+    let url = format!("{base}/embed/{kind}/{id}");
+    let key = limit::key(&url, &[("view", "item")]).ok_or(FAILED)?;
+    let fetch = async {
+        if let Some(v) = kept.fresh(&key) {
+            return Ok((v, None));
+        }
+        let resp = catalog::client()?
+            .get(&url)
+            .header("User-Agent", catalog::SP_WEB_UA)
+            .header("Accept-Language", "en")
+            .send()
+            .await
+            .map_err(|_| "Unable to contact Spotify")?;
+        let bytes = catalog::read_bounded(resp, 4 * 1024 * 1024)
+            .await
+            .ok_or(FAILED)?;
+        let (item, rows) = read_public(&String::from_utf8_lossy(&bytes)).ok_or(FAILED)?;
+        let rows: Vec<_> = rows.iter().map(SavedTrack::from_track).collect();
+        let v = json!((SavedTrack::from_track(&item), rows));
+        kept.put(&key, &v);
+        Ok((v, None))
+    };
+    let (v, _) = in_flight.run("public", &key, fetch).await?;
+    let (item, rows): (SavedTrack, Vec<SavedTrack>) = serde_json::from_value(v).map_err(|_| FAILED)?;
+    Ok((item.to_track().ok_or(FAILED)?, rows.iter().filter_map(SavedTrack::to_track).collect()))
 }
 fn entity(html: &str) -> Option<Value> {
     let start = html.find("id=\"__NEXT_DATA__\"")?;
@@ -440,7 +491,7 @@ pub(super) async fn open_with(
             }
         }
     }
-    let shown = public_at(embed_base, kind, id).await;
+    let shown = public_at(embed_base, kind, id, kept, in_flight).await;
     if matches!(kind, "track" | "episode") {
         let (t, _) = shown?;
         return Ok((t.clone(), vec![t], None));
@@ -526,7 +577,7 @@ pub(super) async fn open_item_page_with(
         && ask.kind == "playlist"
         && tok.is_some_and(|t| kept.needs_another_way(t.app_id(), &first_page(api, t, ask)));
     if spare {
-        if let Ok((_, rows)) = public_at(embed_base, &ask.kind, &ask.id).await {
+        if let Ok((_, rows)) = public_at(embed_base, &ask.kind, &ask.id, kept, in_flight).await {
             if !rows.is_empty() {
                 keep_public(&rows);
                 return Ok((rows, None, None, true));
@@ -538,17 +589,16 @@ pub(super) async fn open_item_page_with(
         None => Err("Connect to Spotify first"),
     };
     match first {
-        Ok((rows, next, fresh)) if append || !rows.is_empty() => Ok((rows, next, fresh, false)),
+        Ok((rows, next, fresh)) => Ok((rows, next, fresh, false)),
         // Someone else's list: Spotify shows part of it to everyone.
-        other if !append => match public_at(embed_base, &ask.kind, &ask.id).await {
+        Err(e) if !append && !spare => match public_at(embed_base, &ask.kind, &ask.id, kept, in_flight).await {
             Ok((_, rows)) if !rows.is_empty() => {
                 keep_public(&rows);
                 Ok((rows, None, None, true))
             }
-            _ => other.map(|(rows, next, fresh)| (rows, next, fresh, false)),
+            _ => Err(e),
         },
         Err(e) => Err(e),
-        Ok((rows, next, fresh)) => Ok((rows, next, fresh, false)),
     }
 }
 /// All songs of an album, a playlist, a podcast or an artist, to add them unopened.
@@ -940,6 +990,41 @@ pub(super) async fn rearrange_with(
 }
 
 impl App {
+    fn spotify_collaborate(self: &Rc<Self>, id: &str, on: bool) {
+        let Some(tok) = self.sp_creds() else { return };
+        if !self.lib.sp_collaboration.borrow().get(id).is_some_and(|old| *old != on)
+            || !self.lib.sp_collaboration_pending.borrow_mut().insert(id.into())
+        {
+            return;
+        }
+        let (a, id, target) = (self.clone(), id.to_owned(), id.to_owned());
+        let login = self.catalog.login.get();
+        self.status(&popup::tr(self.language(), "Saving…"));
+        self.services.task(
+            async move {
+                set_collaboration_with(
+                    &tok, &target, on, limit::answers(), spotify_auth::RefreshGate::global(),
+                    &spotify_auth::SpotifyEndpoints::production(), &catalog::keep_token,
+                ).await
+            },
+            move |res| {
+                if a.catalog.login.get() != login {
+                    return;
+                }
+                a.lib.sp_collaboration_pending.borrow_mut().remove(&id);
+                let message = match res {
+                    Ok(fresh) => {
+                        a.fresh_token(fresh);
+                        a.lib.sp_collaboration_version.set(a.lib.sp_collaboration_version.get().wrapping_add(1));
+                        a.lib.sp_collaboration.borrow_mut().insert(id, on);
+                        if on { "Playlist is now collaborative." } else { "Playlist is no longer collaborative." }
+                    }
+                    Err(e) => e,
+                };
+                a.status(&popup::tr(a.language(), message));
+            },
+        );
+    }
     /// Open an album, a playlist, a podcast or an artist in the library, or its next page.
     pub(super) fn spotify_open(self: &Rc<Self>, item: Track, next: Option<String>) {
         let tok = self.sp_creds();
@@ -1100,9 +1185,18 @@ impl App {
     }
     /// Make a change to the Spotify library and show it.
     pub(super) fn spotify_change(self: &Rc<Self>, what: Change, done: String) {
+        self.spotify_change_then(what, done, |_| ())
+    }
+    /// `then` hears whether Spotify took the change.
+    pub(super) fn spotify_change_then(
+        self: &Rc<Self>,
+        what: Change,
+        done: String,
+        then: impl FnOnce(bool) + 'static,
+    ) {
         let Some(tok) = self.sp_creds() else {
             self.status("Connect to Spotify first");
-            return;
+            return then(false);
         };
         let user = self.lib.sp_user.borrow().clone().unwrap_or_default();
         let (a, ask) = (self.clone(), what.clone());
@@ -1112,7 +1206,8 @@ impl App {
             move |res| match res {
                 Ok((_, fresh)) => {
                     a.fresh_token(fresh);
-                    a.status(&done);
+                    a.status(&popup::tr(a.language(), &done));
+                    then(true);
                     let open = a.lib.opened().filter(|t| t.service == SP);
                     let shown =
                         |id: &str| a.svc() == SP && open.as_ref().is_some_and(|t| t.id == id);
@@ -1126,12 +1221,18 @@ impl App {
                                     a.drop_rows(uris)
                                 }
                             }
-                            if uris.iter().any(|u| !u.starts_with("spotify:track:")) {
+                            let chip = *a.lib.sp_filter.borrow();
+                            if uris.iter().all(|u| u.starts_with("spotify:artist:")) {
+                                a.lib.sp_artists.take();
+                                if a.svc() == SP && chip == Some("artists") {
+                                    a.spotify_load_chip("artists");
+                                }
+                            } else if uris.iter().any(|u| !u.starts_with("spotify:track:")) {
                                 a.lib.sp_albums.take();
                                 a.lib.sp_artists.take();
                                 a.lib.sp_shows.take();
                                 a.spotify_bootstrap();
-                                if let Some(chip) = *a.lib.sp_filter.borrow() {
+                                if let Some(chip) = chip {
                                     a.spotify_load_chip(chip)
                                 }
                             }
@@ -1146,16 +1247,24 @@ impl App {
                         _ => {}
                     }
                 }
-                Err(e) => a.status(e),
+                Err(e) => {
+                    a.status(e);
+                    then(false)
+                }
             },
         );
+    }
+    /// Whether the user follows this artist, as far as the list in the library says it.
+    pub(super) fn follows_artist(&self, id: &str) -> bool {
+        let list = self.lib.sp_artists.borrow();
+        list.iter().flatten().any(|a| a.id == id)
     }
     fn drop_rows(&self, uris: &[String]) {
         let (next, from) = (self.lib.next.borrow().clone(), self.lib.opened());
         let mut rows = self.lib.rows.borrow().clone();
         rows.retain(|t| !uris.contains(&address(t)));
-        let title = self.lib.heading.text().to_string();
-        self.lib.show(rows, &title);
+        let title = self.lib.title().to_string();
+        self.lib.show_longer(rows, &title);
         self.lib.count.set_text("Spotify");
         if let Some(item) = from {
             self.lib.came_from(&item, next)
@@ -1191,14 +1300,22 @@ impl App {
         }
         let uris: Vec<String> = picked.iter().map(address).collect();
         let songs = picked.iter().all(|t| t.kind == "track");
+        let artists = picked.iter().all(|t| t.kind == "artist");
         for on in [true, false] {
             let label = match (songs, on) {
+                (false, true) if artists => "Follow",
+                (false, false) if artists => "Unfollow",
                 (true, true) => "Save to Liked Songs",
                 (true, false) => "Remove from Liked Songs",
                 (false, true) => "Save to your library",
                 (false, false) => "Remove from your library",
             };
-            let done = if on { "Saved" } else { "Removed" };
+            let done = match (artists, on) {
+                (true, true) => "You follow them now",
+                (true, false) => "You don't follow them any more",
+                (false, true) => "Saved",
+                (false, false) => "Removed",
+            };
             let (a, uris) = (self.clone(), uris.clone());
             items.push((
                 label.into(),
@@ -1279,6 +1396,12 @@ impl App {
             Box::new(move || a.enqueue(vec![t.clone()])),
         ));
         self.favorite_item(&mut items, kept::Kept::of(p));
+        self.pin_item(&mut items, SP, &p.id, &p.title);
+        if let Some(on) = self.lib.sp_collaboration.borrow().get(&p.id).copied() {
+            let (a, id) = (self.clone(), p.id.clone());
+            let label = if on { "Stop collaborating" } else { "Make collaborative" };
+            items.push((popup::tr(self.language(), label), Box::new(move || a.spotify_collaborate(&id, !on))));
+        }
         let own = self.lib.sp_own.borrow().contains(&p.id);
         if own {
             let (a, t) = (self.clone(), p.clone());

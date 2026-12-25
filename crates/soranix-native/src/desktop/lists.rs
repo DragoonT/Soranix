@@ -47,16 +47,44 @@ impl Rows {
 }
 /// Calls `f` a few times a second while the window is there.
 fn while_open(d: &gtk::Dialog, f: impl Fn() + 'static) {
-    let gone = Rc::new(Cell::new(false));
-    let end = gone.clone();
-    d.connect_destroy(move |_| end.set(true));
-    f();
-    glib::timeout_add_local(Duration::from_millis(300), move || {
-        if gone.get() {
-            return glib::ControlFlow::Break;
+    let f = Rc::new(f);
+    let timer = Rc::new(RefCell::new(None::<glib::SourceId>));
+    let stop = {
+        let timer = timer.clone();
+        move || {
+            if let Some(id) = timer.take() {
+                id.remove();
+            }
         }
-        f();
-        glib::ControlFlow::Continue
+    };
+    f();
+    let sync = {
+        let stop = stop.clone();
+        move |d: &gtk::Dialog| {
+            let minimized = d.window().is_some_and(|w| w.state().contains(gtk::gdk::WindowState::ICONIFIED));
+            if !d.is_mapped() || minimized {
+                stop();
+            } else if timer.borrow().is_none() {
+                let tick = f.clone();
+                timer.replace(Some(glib::timeout_add_local(Duration::from_millis(300), move || {
+                    tick();
+                    glib::ControlFlow::Continue
+                })));
+                f();
+            }
+        }
+    };
+    sync(d);
+    let mapped = sync.clone();
+    d.connect_map(move |d| mapped(d));
+    let unmap = stop.clone();
+    d.connect_unmap(move |_| unmap());
+    d.connect_destroy(move |_| stop());
+    d.connect_window_state_event(move |d, e| {
+        if e.changed_mask().contains(gtk::gdk::WindowState::ICONIFIED) {
+            sync(d);
+        }
+        glib::Propagation::Proceed
     });
 }
 /// The row under the pointer.
