@@ -2323,5 +2323,15 @@
   "The key stays on this computer, locked by Windows. Don't show it to anyone.": "A chave fica neste computador, protegida pelo Windows. Mantenha-a em sigilo.",
   "Getting Spotify's player…": "Obtendo o player do Spotify…",
   "Signing Spotify's player in…": "Conectando o player do Spotify…",
-  "Starting Spotify's player…": "Iniciando o player do Spotify…"
+  "Starting Spotify's player…": "Iniciando o player do Spotify…",
+  "Add a link to the playlist": "Adicionar um link à playlist",
+  "Add a folder to the playlist": "Adicionar uma pasta à playlist",
+  "Add files to the playlist": "Adicionar arquivos à playlist",
+  "Keep only the selected songs": "Manter só as músicas selecionadas",
+  "Remove duplicates or missing files": "Remover duplicatas ou arquivos ausentes",
+  "Remove missing files": "Remover arquivos ausentes",
+  "Turn the selection round": "Inverter a seleção",
+  "Sort the playlist": "Ordenar a playlist",
+  "Song info": "Informações da música",
+  "Paste a link to a song, an album, a playlist or a radio station.": "Cole um link de uma música, um álbum, uma playlist ou uma estação de rádio."
 }

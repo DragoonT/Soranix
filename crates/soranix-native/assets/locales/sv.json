@@ -2323,5 +2323,15 @@
   "The key stays on this computer, locked by Windows. Don't show it to anyone.": "Nyckeln stannar på den här datorn och skyddas av Windows. Visa den inte för någon.",
   "Getting Spotify's player…": "Hämtar Spotifyspelaren…",
   "Signing Spotify's player in…": "Loggar in Spotifyspelaren…",
-  "Starting Spotify's player…": "Startar Spotifyspelaren…"
+  "Starting Spotify's player…": "Startar Spotifyspelaren…",
+  "Add a link to the playlist": "Lägg till en länk i spellistan",
+  "Add a folder to the playlist": "Lägg till en mapp i spellistan",
+  "Add files to the playlist": "Lägg till filer i spellistan",
+  "Keep only the selected songs": "Behåll bara de markerade låtarna",
+  "Remove duplicates or missing files": "Ta bort dubbletter eller filer som saknas",
+  "Remove missing files": "Ta bort filer som saknas",
+  "Turn the selection round": "Invertera markeringen",
+  "Sort the playlist": "Sortera spellistan",
+  "Song info": "Låtinfo",
+  "Paste a link to a song, an album, a playlist or a radio station.": "Klistra in en länk till en låt, ett album, en spellista eller en radiostation."
 }

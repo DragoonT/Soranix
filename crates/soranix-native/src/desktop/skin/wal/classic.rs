@@ -11,7 +11,7 @@ use crate::desktop::{
     skin::{
         colors::{readable, toned, BLACK, WHITE},
         frame::{close_button, has_close_mark},
-        parts::spell,
+        parts::{spell, STRIPS},
         picture::{lum, mix, round, Pic, Rgb},
         windows::{boxed, marks, GENEX},
     },
@@ -395,16 +395,35 @@ impl Wal {
         g.fill(179, 0, 25, 1, light);
         g.put(p, 60, 174, 25, 6, 179, 32);
         let want: Vec<Rgb> = c.button.into_iter().chain([c.text]).collect();
-        for (x, t) in [(14, "ADD"), (43, "REM"), (72, "SEL"), (101, "MISC"), (232, "LIST")] {
+        let mut button = |x: i32, y: i32, down: bool, lines: &[&str]| {
             // (made like the skin's other buttons, only smaller)
+            let from = if down { 15 } else { 0 };
             for (sx, sw, dx, dw) in [(0, 4, 0, 4), (4, 39, 4, 14), (43, 4, 18, 4)] {
                 for (sy, sh, dy, dh) in [(0, 4, 0, 4), (4, 7, 4, 10), (11, 4, 14, 4)] {
-                    g.put_as(parts, [sx, sy, sw, sh], [x + dx, 80 + dy, dw, dh])
+                    g.put_as(parts, [sx, from + sy, sw, sh], [x + dx, y + dy, dw, dh])
                 }
             }
-            let ink = readable(g.at(x + 4, 85), 4., &want);
-            let (n, w) = letters(t, ink, false);
-            g.put(&n, 0, 0, n.w, n.h, x + round((22 - w) as f64 / 2.) as i32, 87)
+            let ink = readable(g.at(x + 4, y + 5), 4., &want);
+            for (i, t) in lines.iter().enumerate() {
+                let top = if lines.len() == 1 { 7 } else { 3 + 7 * i as i32 };
+                let (n, w) = letters(t, ink, false);
+                g.put(&n, 0, 0, n.w, n.h, x + round((22 - w) as f64 / 2.) as i32, y + top)
+            }
+        };
+        for (x, t) in [(14, "ADD"), (43, "REM"), (72, "SEL"), (101, "MISC"), (232, "LIST")] {
+            button(x, 80, false, &[t])
+        }
+        // the small buttons that those open, and the line left of them
+        for s in &STRIPS {
+            for (y, lines) in s.rows.iter().zip(s.words) {
+                button(s.x, *y, false, lines);
+                button(s.x + 23, *y, true, lines)
+            }
+        }
+        for s in STRIPS.iter().filter(|s| !s.words.is_empty()) {
+            let h = 18 * s.words.len() as i32;
+            g.fill(s.bar, 111, 3, h, dark);
+            g.fill(s.bar + 1, 111, 1, h, light)
         }
         for (x, y, w, h) in [(131, 80, 92, 10), (189, 95, 34, 8)] {
             g.fill(x - 1, y - 1, w + 2, h + 2, dark);

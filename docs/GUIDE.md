@@ -239,7 +239,17 @@ Playing something from the library shows its songs in the playlist window. Your 
 ### Sort, shuffle or clean up the playlist
 <!-- go: playlist; words: misc order reverse duplicates randomize -->
 
-The **MISC** button sorts by title, artist or file name, mixes the order, turns it around, and removes duplicates.
+**MISC** > **SORT LIST** sorts by title, artist or file name, mixes the order, or turns it around. **REM** > **REM MISC** removes duplicates, or songs whose file is gone.
+
+### The buttons under the playlist
+<!-- go: playlist; words: add url dir file rem all crop sel inv zero misc file inf opts list link folder -->
+
+Each one opens a few small buttons, in every skin:
+
+- **ADD**: a link (**ADD URL**), a folder (**ADD DIR**) or files (**ADD FILE**). They go to the end of the playlist.
+- **REM**: empties the playlist (**REM ALL**), keeps only the selected songs (**CROP**), or removes them (**REM SEL**).
+- **SEL**: turns the selection round (**INV SEL**), selects nothing (**SEL ZERO**) or everything (**SEL ALL**).
+- **MISC**: sorts (**SORT LIST**), shows the selected song's details (**FILE INF**), or opens the list menu (**MISC OPTS**).
 
 ### Selection length
 <!-- go: playlist; words: duration total selected songs how long; translate -->

@@ -2980,6 +2980,16 @@ impl App {
             }
         }
     }
+    /// ADD URL: what a link leads to goes to the end of the playlist, and the song plays on.
+    pub(super) fn add_link(self: &Rc<Self>) {
+        let title = popup::tr(self.language(), "Add a link to the playlist");
+        let about = popup::tr(self.language(), "Paste a link to a song, an album, a playlist or a radio station.");
+        let Some(v) = self.ask(&title, &about, &[""], false, &[]) else { return };
+        match links::pasted(v[0].as_str().unwrap_or("")) {
+            Some(link) => self.take_link(link, true),
+            None => self.flash("THAT IS NOT A MUSIC LINK SORANIX KNOWS", 2500),
+        }
+    }
     pub fn reload(self: &Rc<Self>) {
         self.lib.history.borrow_mut().clear();
         self.lib.next.take();
@@ -4144,6 +4154,9 @@ impl App {
         );
     }
     pub fn files(self: &Rc<Self>, folder: bool) {
+        self.choose_files(folder, if folder { Take::Show } else { Take::Play })
+    }
+    pub(super) fn choose_files(self: &Rc<Self>, folder: bool, how: Take) {
         let d = gtk::FileChooserDialog::new(
             Some("Open music"),
             Some(self.front()),
@@ -4160,11 +4173,7 @@ impl App {
         ]);
         extras::dress_files(&d);
         if d.run() == gtk::ResponseType::Accept {
-            if folder {
-                self.take_local(d.filenames(), Take::Show)
-            } else {
-                self.take_local(d.filenames(), Take::Play)
-            }
+            self.take_local(d.filenames(), how)
         }
         d.close()
     }

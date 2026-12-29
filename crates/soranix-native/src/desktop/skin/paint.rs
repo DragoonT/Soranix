@@ -939,6 +939,9 @@ pub fn list_scrollbar(
 /// One of the small buttons that ADD, REM, SEL, MISC and LIST open, with its part of the line at
 /// the left: 25 x 18.
 pub fn strip(p: &Player, c: &cairo::Context, which: usize, row: usize, lit: bool) {
+    if p.classic || !p.art.look.strips[which] {
+        return super::super::classic::small_button(p, c, STRIPS[which].words[row], lit);
+    }
     let (g, s) = (p.paint(c), &STRIPS[which]);
     g.put("pledit", s.bar, 111 + 18 * row as i32, 3, 18, 0, 0);
     g.put(

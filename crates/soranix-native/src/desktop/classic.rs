@@ -681,6 +681,18 @@ pub fn playlist(p: &Player, c: &Context, w: i32, footer: i32, seen: super::skin:
     let _ = c.fill();
 }
 
+/// One of the small buttons that ADD, REM, SEL and MISC open, with the line at its left: 25 x 18.
+pub fn small_button(p: &Player, c: &Context, lines: &[&str], lit: bool) {
+    let f = Face(c, p);
+    f.fill(0., 0., 3., 18., 0x14151f);
+    f.fill(1., 0., 1., 18., LIGHT);
+    f.key(3., 0., 22., 18., lit);
+    for (i, s) in lines.iter().enumerate() {
+        let top = if lines.len() == 1 { 6.5 } else { 3. + 7. * i as f64 };
+        f.label(3. + (22. - glyph_width(s) as f64) / 2., top, s, 0x232538)
+    }
+}
+
 pub fn frame(p: &Player, c: &Context, title: &str, (w, h): (i32, i32), state: [bool; 2]) {
     let f = Face(c, p);
     let (x, y) = (w as f64, h as f64);

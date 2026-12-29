@@ -649,12 +649,9 @@ impl App {
             self.redraw()
         }
     }
-    pub(super) fn misc_menu(self: &Rc<Self>) {
-        if self.up_next_on() {
-            return self.queue_window();
-        }
+    /// REM MISC: what can be cleaned up.
+    pub(super) fn clean_menu(self: &Rc<Self>) {
         let m = popup();
-        self.item(&m, "Clear playlist", |a| a.clear_playlist());
         self.item(&m, "Remove duplicates", |a| {
             let mut n = 0;
             a.arrange(|q| n = q.dedupe());
@@ -667,7 +664,26 @@ impl App {
                 1500,
             )
         });
-        sep(&m);
+        self.item(&m, "Remove missing files", |a| {
+            let gone = missing_files(&a.p.borrow().queue.tracks);
+            a.remove_rows(&gone);
+            a.flash(
+                &match gone.len() {
+                    0 => "NO FILES ARE MISSING".into(),
+                    1 => "1 MISSING FILE REMOVED".into(),
+                    n => format!("{n} MISSING FILES REMOVED"),
+                },
+                1500,
+            )
+        });
+        self.show_menu(m);
+    }
+    /// SORT LIST.
+    pub(super) fn sort_menu(self: &Rc<Self>) {
+        if self.up_next_on() {
+            return self.queue_window();
+        }
+        let m = popup();
         self.item(&m, "Randomize order", |a| a.arrange(Queue::randomize));
         self.item(&m, "Reverse order", |a| a.arrange(Queue::reverse));
         self.item(&m, "Sort by title", |a| {
@@ -1076,6 +1092,22 @@ impl App {
             None => self.flash("NO LINK TO PLAY WAS COPIED", 2000),
         }
     }
+}
+
+/// The rows whose own file is no longer there.
+fn missing_files(songs: &[Track]) -> Vec<usize> {
+    let gone = |t: &Track| t.service == 0 && t.uri.to_file_path().is_ok_and(|p| !p.exists());
+    (0..songs.len()).filter(|&i| gone(&songs[i])).collect()
+}
+#[test]
+fn only_own_files_that_are_gone_count_as_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let here = dir.path().join("here.mp3");
+    std::fs::write(&here, b"").unwrap();
+    let own = |p: &Path| Track { uri: url::Url::from_file_path(p).unwrap(), ..Track::empty() };
+    let song = catalog::track(YT, "aqz-KE-bpKQ").unwrap();
+    let songs = [own(&here), own(&dir.path().join("gone.mp3")), song];
+    assert_eq!(missing_files(&songs), [1]);
 }
 
 fn seek_step(pos: u64, len: u64, steps: f64) -> Option<u64> {

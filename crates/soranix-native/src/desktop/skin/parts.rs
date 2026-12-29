@@ -351,6 +351,8 @@ pub struct Strip {
     pub bar: i32,
     /// The row of each item in the picture, from top to bottom.
     pub rows: &'static [i32],
+    /// What they say, for a look without a picture of them. (LIST opens a menu instead)
+    pub words: &'static [&'static [&'static str]],
 }
 /// ADD, REM, SEL, MISC, LIST.
 pub const STRIPS: [Strip; 5] = [
@@ -360,6 +362,7 @@ pub const STRIPS: [Strip; 5] = [
         x: 0,
         bar: 48,
         rows: &[111, 130, 149],
+        words: &[&["ADD", "URL"], &["ADD", "DIR"], &["ADD", "FILE"]],
     },
     Strip {
         at: 43,
@@ -367,6 +370,7 @@ pub const STRIPS: [Strip; 5] = [
         x: 54,
         bar: 100,
         rows: &[111, 130, 149, 168],
+        words: &[&["REM", "ALL"], &["CROP"], &["REM", "SEL"], &["REM", "MISC"]],
     },
     Strip {
         at: 72,
@@ -374,6 +378,7 @@ pub const STRIPS: [Strip; 5] = [
         x: 104,
         bar: 150,
         rows: &[111, 130, 149],
+        words: &[&["INV", "SEL"], &["SEL", "ZERO"], &["SEL", "ALL"]],
     },
     Strip {
         at: 101,
@@ -381,6 +386,7 @@ pub const STRIPS: [Strip; 5] = [
         x: 154,
         bar: 200,
         rows: &[111, 130, 149],
+        words: &[&["SORT", "LIST"], &["FILE", "INF"], &["MISC", "OPTS"]],
     },
     Strip {
         at: 22,
@@ -388,6 +394,7 @@ pub const STRIPS: [Strip; 5] = [
         x: 204,
         bar: 250,
         rows: &[111, 130, 149],
+        words: &[],
     },
 ];
 /// Which of them this skin has drawn. (an empty piece of the sheet is one colour)

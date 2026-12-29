@@ -1861,10 +1861,11 @@ impl App {
                 let dy = y - (self.views[2].height_request() / 2 - 38);
                 if (10..=27).contains(&dy) {
                     match x {
-                        13..=33 => self.files(false),
-                        38..=58 => self.remove_selected(),
-                        63..=83 => self.playlist_table().tree.selection().select_all(),
-                        88..=108 => self.misc_menu(),
+                        38..=58 if self.up_next_on() => self.remove_selected(),
+                        13..=33 => self.strip_menu(0),
+                        38..=58 => self.strip_menu(1),
+                        63..=83 => self.strip_menu(2),
+                        88..=108 => self.strip_menu(3),
                         x if (w - 53..=w - 33).contains(&x) => self.my_lists(),
                         x if (w - 28..=w - 8).contains(&x) => self.list_menu(),
                         x if dy >= 20 && (w - 150..w - 90).contains(&x) => {
@@ -1881,25 +1882,16 @@ impl App {
                 x
             };
             let dy = y - (self.views[2].height_request() / 2 - 38);
-            let strip = match x {
-                14..=37 => 0,
-                43..=66 => 1,
-                72..=95 => 2,
-                101..=125 => 3,
-                230..=255 => 4,
-                _ => 5,
-            };
-            // (LIST opens the whole menu: a skin's strip has room for three things)
-            if dy >= 6 && strip < 4 && !(strip == 1 && self.up_next_on())
-                && self.p.borrow().art.look.strips.get(strip) == Some(&true)
-            {
-                return self.strip_menu(strip);
+            if dy < 6 {
+                return;
             }
+            // (LIST opens the whole menu: a skin's strip has room for three things)
             match x {
-                14..=37 => self.files(false),
-                43..=66 => self.remove_selected(),
-                72..=95 => self.playlist_table().tree.selection().select_all(),
-                101..=125 => self.misc_menu(),
+                43..=66 if self.up_next_on() => self.remove_selected(),
+                14..=37 => self.strip_menu(0),
+                43..=66 => self.strip_menu(1),
+                72..=95 => self.strip_menu(2),
+                101..=125 => self.strip_menu(3),
                 230..=255 => self.list_menu(),
                 128..=187 if dy >= 20 => self.transport((x - 128) / 10),
                 _ => {}
@@ -1928,29 +1920,23 @@ impl App {
         }
         self.redraw()
     }
-    /// The skin's own small buttons over ADD, REM, SEL or MISC.
+    /// The small buttons over ADD, REM, SEL or MISC, as the skin draws them.
     fn strip_menu(self: &Rc<Self>, which: usize) {
         type Does = fn(&Rc<App>);
-        let empty: Does = |a| a.clear_playlist();
-        let sort: Does = |a| a.misc_menu();
         let does: &[(&str, Does)] = match which {
+            // ADD URL, ADD DIR, ADD FILE
             0 => &[
-                ("Open library...", |a| {
-                    if !a.windows[3].is_visible() {
-                        a.toggle(3)
-                    }
-                    a.windows[3].present();
-                    a.lib.query.grab_focus()
-                }),
-                ("Add folder...", |a| a.files(true)),
-                ("Add files...", |a| a.files(false)),
+                ("Add a link to the playlist", |a| a.add_link()),
+                ("Add a folder to the playlist", |a| a.choose_files(true, local::Take::Append)),
+                ("Add files to the playlist", |a| a.choose_files(false, local::Take::Append)),
             ],
+            // REM ALL, CROP, REM SEL, REM MISC
             1 => &[
-                ("Clear playlist", empty),
+                ("Clear playlist", |a| a.clear_playlist()),
                 ("Keep only the selected songs", |a| {
                     let picked = a.playlist.selected();
                     if picked.is_empty() {
-                        return;
+                        return a.flash("SELECT SONGS FIRST", 1500);
                     }
                     let all = a.p.borrow().queue.tracks.len();
                     let mut keep = vec![false; all];
@@ -1962,9 +1948,15 @@ impl App {
                     let rows: Vec<usize> = (0..all).filter(|&i| !keep[i]).collect();
                     a.remove_rows(&rows)
                 }),
-                ("Remove the selected songs", |a| a.remove_selected()),
-                ("Sort, remove duplicates...", sort),
+                ("Remove the selected songs", |a| {
+                    if a.playlist.selected().is_empty() {
+                        return a.flash("SELECT SONGS FIRST", 1500);
+                    }
+                    a.remove_selected()
+                }),
+                ("Remove duplicates or missing files", |a| a.clean_menu()),
             ],
+            // INV SEL, SEL ZERO, SEL ALL
             2 => &[
                 ("Turn the selection round", |a| {
                     let table = a.playlist_table();
@@ -1978,9 +1970,20 @@ impl App {
                 ("Select none", |a| a.playlist_table().tree.selection().unselect_all()),
                 ("Select all", |a| a.playlist_table().tree.selection().select_all()),
             ],
+            // SORT LIST, FILE INF, MISC OPTS
             _ => &[
-                ("Sort, remove duplicates...", sort),
-                ("Song info", |a| a.player_option(2)),
+                ("Sort the playlist", |a| a.sort_menu()),
+                ("Song info", |a| {
+                    let picked = {
+                        let p = a.p.borrow();
+                        let rows = a.playlist_picks(&p.queue);
+                        rows.first().and_then(|&i| p.queue.tracks.get(i)).cloned()
+                    };
+                    match picked {
+                        Some(t) => a.song_info(&t),
+                        None => a.player_option(2),
+                    }
+                }),
                 ("List options", |a| a.list_menu()),
             ],
         };
@@ -1988,7 +1991,7 @@ impl App {
         m.set_widget_name("skin-strip");
         m.set_reserve_toggle_size(false);
         for (row, &(label, act)) in does.iter().enumerate() {
-            let item = gtk::MenuItem::new();
+            let item = drawn_item();
             item.set_size_request(50, 36);
             item.set_tooltip_text(Some(&popup::tr(self.language(), label)));
             item.connect_draw(move |item, c| {
@@ -2013,13 +2016,18 @@ impl App {
         }
         m.show_all();
         let (w, h) = (self.views[2].width_request(), self.views[2].height_request());
+        let own = self.p.borrow().classic;
         let strip = &skin::STRIPS[which];
-        let x = if strip.right { w - 2 * (strip.at + 22) } else { 2 * strip.at };
+        let x = match own {
+            true => 24 + 50 * which as i32,
+            false if strip.right => w - 2 * (strip.at + 22),
+            false => 2 * strip.at,
+        };
         let Some(win) = self.windows[2].window() else {
             return;
         };
         // Its lowest button lies over the one that opened it.
-        let spot = gtk::gdk::Rectangle::new(x - 6, h - 25, 50, 1);
+        let spot = gtk::gdk::Rectangle::new(x - 6, h - if own { 22 } else { 25 }, 50, 1);
         let from = gtk::gdk::Gravity::NorthWest;
         m.popup_at_rect(&win, &spot, from, gtk::gdk::Gravity::SouthWest, None);
     }
@@ -2045,6 +2053,28 @@ impl App {
         self.playlist.tree.selection().unselect_all();
         self.refresh_queue()
     }
+}
+
+/// A menu item that is only drawn. GTK takes one with nothing in it for a line between others:
+/// that can't be chosen.
+fn drawn_item() -> gtk::MenuItem {
+    let item = gtk::MenuItem::new();
+    item.add(&gtk::Box::new(gtk::Orientation::Horizontal, 0));
+    item
+}
+#[test]
+#[ignore = "opens GTK"]
+fn a_drawn_menu_item_can_be_chosen() {
+    gtk::init().unwrap();
+    let choose = |item: gtk::MenuItem| {
+        let m = gtk::Menu::new();
+        m.append(&item);
+        m.show_all();
+        m.select_first(false);
+        m.selected_item().is_some()
+    };
+    assert!(choose(drawn_item()));
+    assert!(!choose(gtk::MenuItem::new()));
 }
 
 pub(super) fn caption(b: &gtk::Button) -> String {

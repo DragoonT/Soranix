@@ -2324,5 +2324,15 @@
   "The key stays on this computer, locked by Windows. Don't show it to anyone.": "Ключ остаётся на этом компьютере под защитой Windows. Никому его не показывайте.",
   "Getting Spotify's player…": "Загружаем плеер Spotify…",
   "Signing Spotify's player in…": "Входим в плеер Spotify…",
-  "Starting Spotify's player…": "Запускаем плеер Spotify…"
+  "Starting Spotify's player…": "Запускаем плеер Spotify…",
+  "Add a link to the playlist": "Добавить ссылку в плейлист",
+  "Add a folder to the playlist": "Добавить папку в плейлист",
+  "Add files to the playlist": "Добавить файлы в плейлист",
+  "Keep only the selected songs": "Оставить только выбранные песни",
+  "Remove duplicates or missing files": "Удалить дубликаты или отсутствующие файлы",
+  "Remove missing files": "Удалить отсутствующие файлы",
+  "Turn the selection round": "Обратить выделение",
+  "Sort the playlist": "Сортировать плейлист",
+  "Song info": "Информация о песне",
+  "Paste a link to a song, an album, a playlist or a radio station.": "Вставьте ссылку на песню, альбом, плейлист или радиостанцию."
 }

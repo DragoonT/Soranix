@@ -479,14 +479,21 @@ async fn open(s: Arc<Services>, tok: Option<Token>, link: &Link) -> Result<Page,
 impl App {
     /// Play what a link stands for: a song at once, a list from its top.
     pub(super) fn play_link(self: &Rc<Self>, link: Link) {
+        self.take_link(link, false)
+    }
+    /// Plays what a link leads to, or with `add` puts it at the end of the playlist.
+    pub(super) fn take_link(self: &Rc<Self>, link: Link, add: bool) {
         thread_local! {
             static LAST: Cell<usize> = const { Cell::new(0) };
         }
         let turn = LAST.with(|l| {
-            l.set(l.get() + 1);
+            // (adding one doesn't stop another that is about to play)
+            if !add {
+                l.set(l.get() + 1)
+            }
             l.get()
         });
-        if link.what == What::Short {
+        if link.what == What::Short || add {
             self.flash("OPENING LINK...", 1500)
         } else {
             self.flash(&format!("PLAYING {}", link.label().to_uppercase()), 2000)
@@ -503,7 +510,7 @@ impl App {
                 Ok::<_, String>((link, page))
             },
             move |res| {
-                if LAST.with(Cell::get) != turn {
+                if !add && LAST.with(Cell::get) != turn {
                     return; // another link was opened since
                 }
                 let (link, page) = match res {
@@ -514,6 +521,10 @@ impl App {
                         return;
                     }
                 };
+                // (an item knows all its songs, the page only the first of them)
+                if let Some(item) = page.item.as_ref().filter(|_| add) {
+                    return a.with_songs(item, |a, songs| a.add_to_list(songs));
+                }
                 let songs: Vec<Track> = page
                     .rows
                     .iter()
@@ -523,6 +534,9 @@ impl App {
                 if songs.is_empty() {
                     a.flash("NOTHING TO PLAY IN THIS LINK", 2500);
                     return;
+                }
+                if add {
+                    return a.add_to_list(songs);
                 }
                 if matches!(link.what, What::Song | What::Episode | What::Station) {
                     a.play_apart(songs, Some(0));
