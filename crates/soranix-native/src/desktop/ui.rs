@@ -2097,8 +2097,53 @@ pub(super) fn button_width(caption: &str) -> i32 {
         width + 26
     }
 }
+/// An arrow that goes round, in the middle of its button: too fine for the letters' few pixels.
+fn refresh_icon(b: &gtk::Button, c: &cairo::Context, shift: i32, ink: (f64, f64, f64)) {
+    const R: f64 = 5.5;
+    let _ = c.save();
+    c.translate((b.allocated_width() / 2 + shift) as f64, (b.allocated_height() / 2 + shift) as f64);
+    c.set_source_rgb(ink.0, ink.1, ink.2);
+    c.set_line_width(2.);
+    // (from the arrow's head at the upper right, the long way round)
+    let end = -0.7f64;
+    c.new_path();
+    c.arc(0., 0., R, 0.35, end + std::f64::consts::TAU);
+    let _ = c.stroke();
+    c.translate(R * end.cos(), R * end.sin());
+    c.rotate(end + std::f64::consts::FRAC_PI_2);
+    for (x, y) in [(-1., -4.2), (4.6, 0.), (-1., 4.2)] {
+        c.line_to(x, y)
+    }
+    c.close_path();
+    let _ = c.fill();
+    let _ = c.restore();
+}
+/// An arrow into a tray, in the middle of its button.
+fn download_icon(b: &gtk::Button, c: &cairo::Context, shift: i32, ink: (f64, f64, f64)) {
+    let (x, y) = (b.allocated_width() / 2 + shift, b.allocated_height() / 2 + shift);
+    c.set_source_rgb(ink.0, ink.1, ink.2);
+    let bar = |dx: i32, dy: i32, w: i32, h: i32| {
+        c.rectangle((x + dx) as f64, (y + dy) as f64, w as f64, h as f64);
+        let _ = c.fill();
+    };
+    bar(-2, -7, 4, 5);
+    for row in 0..5 {
+        bar(row - 5, row - 2, 10 - 2 * row, 1)
+    }
+    bar(-7, 2, 2, 5);
+    bar(5, 2, 2, 5);
+    bar(-5, 5, 10, 2);
+}
 /// The button of Now Playing that puts the lyrics below the cover, or beside it: what one gets.
 fn layout_icon(b: &gtk::Button, c: &cairo::Context, shift: i32, ink: (f64, f64, f64)) -> bool {
+    if b.label().is_some_and(|l| l == "⟳") {
+        refresh_icon(b, c, shift, ink);
+        return true;
+    }
+    if b.widget_name() == "download" {
+        download_icon(b, c, shift, ink);
+        return true;
+    }
     let below = match b.widget_name().as_str() {
         "now-turn" => true,
         "now-turn-back" => false,

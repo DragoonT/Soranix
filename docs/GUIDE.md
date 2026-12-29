@@ -185,7 +185,7 @@ Press `Enter` for the next match, `Shift+Enter` for the previous match, or `Esc`
 ### Search for exactly what you want
 <!-- go: library; tip; words: commands filter year operator -->
 
-Type `artist:"Nas"`, `album:"Illmatic"`, `track:"One Love"` or `year:1990-1999`, alone or together. The **?** next to **NOW PLAYING** in the library lists them, and a click fills one in.
+Type `artist:"Nas"`, `album:"Illmatic"`, `track:"One Love"` or `year:1990-1999`, alone or together. The **?** next to **SEARCH** in the library lists them, and a click fills one in.
 
 ### Sort a list
 <!-- words: order arrange alphabetical column -->
@@ -571,7 +571,7 @@ Settings > Music services > **Last.fm** connects your account. Songs from every 
 ### Download songs
 <!-- tip; words: save offline mp3 m4a playlist album file -->
 
-Right-click a song or several songs > **Download...**. For a whole list, press the **arrow down** button at the top of the library. Untick what you don't want, choose M4A or MP3, and press **DOWNLOAD**. SoundCloud, Pandora and radio can't be downloaded.
+Right-click a song or several songs > **Download...**. For a whole list, press the **arrow down** button next to **NOW PLAYING** in the library. Untick what you don't want, choose M4A or MP3, and press **DOWNLOAD**. SoundCloud, Pandora and radio can't be downloaded.
 
 ### The first download
 <!-- words: ytdlp ffmpeg slow tools -->

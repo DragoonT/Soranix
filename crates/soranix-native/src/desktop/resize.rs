@@ -29,17 +29,17 @@ fn the_library_stays_inside_a_wide_frame() {
     let put = |at, y, cw| inside_frame((at, y), (at, cw), 900, (8, 8));
     // the side bar, and the button at its end
     assert_eq!(put(6, 110, 239), (14, 231));
-    assert_eq!(put(203, 32, 36), (203, 36));
+    assert_eq!(put(205, 35, 36), (205, 36));
     // the way back stays where it is
     assert_eq!(put(255, 31, 30), (255, 30));
     // the title of the page keeps its distance from the buttons after it
-    assert_eq!(put(255, 64, 461), (255, 453));
+    assert_eq!(put(255, 64, 495), (255, 487));
     // the search box makes room for its button; the songs end before the frame
-    assert_eq!(put(291, 31, 521), (291, 513));
-    assert_eq!(put(818, 31, 73), (810, 73));
+    assert_eq!(put(291, 31, 491), (291, 483));
+    assert_eq!([put(786, 31, 28), put(818, 31, 73)], [(778, 28), (810, 73)]);
     assert_eq!(put(255, 101, 639), (255, 631));
     // the header's buttons move together, the footer has the frame's room already
-    assert_eq!([put(722, 66, 30), put(792, 66, 101)], [(714, 30), (784, 101)]);
+    assert_eq!([put(756, 66, 30), put(792, 66, 101)], [(748, 30), (784, 101)]);
     assert_eq!(put(255, 441, 54), (255, 54));
 }
 
@@ -302,7 +302,7 @@ impl App {
                         }
                         (x, cw) = inside_frame((at, row), (x, cw), bw, sides);
                         // (the first row, close to the second one already)
-                        if (31..34).contains(&row) && ch < 40 {
+                        if (31..34).contains(&row) && ch < 40 || row == 35 && self.svc() != 0 {
                             y += lead / 2
                         }
                     }

@@ -7,7 +7,6 @@
 #native button:hover {background:shade(@btnFace@,1.08);}
 #native button:active, #native button:checked {background:@btnDFace@; color:@btnDText@;}
 #native button.silver {border:0; background:none;}
-#native button#download {background:@lcdBg@; color:@lcdOn@;}
 #native button#service-choice {
  background:@btnFace@; color:@btnText@; border:2px solid;
  border-color:@edgeLight@ @edgeDark@ @edgeDark@ @edgeLight@; box-shadow:none;

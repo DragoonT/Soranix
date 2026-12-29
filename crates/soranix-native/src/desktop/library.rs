@@ -3,7 +3,7 @@ use gtk::cairo;
 use local::Take;
 use std::collections::{HashMap, HashSet};
 /// How far from the right edge the buttons beside the page's title begin.
-pub(super) const HEADER_RIGHT: i32 = 178;
+pub(super) const HEADER_RIGHT: i32 = 144;
 pub struct SpotifyLogin {
     pub(super) scroll: gtk::ScrolledWindow,
     tab_free: gtk::Button,
@@ -1195,13 +1195,14 @@ impl App {
         let header = gtk::Box::new(gtk::Orientation::Vertical, 0);
         header.set_widget_name("sidebar");
         put(f, &header, 6, 31, side, 74);
-        put(f, &l.source, 10, 34, side - 48, 21);
+        // (both in the middle of their box, which is 34 high, or 74 with the row below)
+        put(f, &l.source, 10, 35, side - 48, 26);
         let a = self.clone();
         l.source.connect_clicked(move |_| a.services_menu());
         let a = self.clone();
-        put(f, &button("⟳", move || a.refresh()), side - 36, 32, 36, 26);
-        put(f, &l.left, 13, 66, side - 55, 26);
-        put(f, &l.right, side - 36, 66, 36, 26);
+        put(f, &button("⟳", move || a.refresh()), side - 34, 35, 36, 26);
+        put(f, &l.left, 10, 66, side - 50, 26);
+        put(f, &l.right, side - 34, 66, 36, 26);
         let a = self.clone();
         l.left.connect_clicked(move |_| a.files(true));
         let a = self.clone();
@@ -1236,7 +1237,7 @@ impl App {
         put(f, &sidebar_wrap, 6, 110, side, 354);
         let a = self.clone();
         put(f, &button("◀", move || a.back()), x, 31, 30, 27);
-        put(f, &l.query, x + 36, 31, w - x - 124, 27);
+        put(f, &l.query, x + 36, 31, w - x - 154, 27);
         let a = self.clone();
         l.query.connect_activate(move |_| {
             if a.lib.within.get() {
@@ -1287,15 +1288,15 @@ impl App {
         put(
             f,
             &button("?", move || a.search_help()),
-            w - 142,
-            66,
+            w - 114,
+            31,
             28,
-            26,
+            27,
         );
         put(f, &l.heading, x, 64, w - x - HEADER_RIGHT - 6, 18);
         put(f, &l.count, x, 81, w - x - HEADER_RIGHT - 6, 17);
         let a = self.clone();
-        let download = plain_button("↓", move || a.download_view());
+        let download = button("↓", move || a.download_view());
         download.set_widget_name("download");
         download.set_tooltip_text(Some("Download this list, or the songs picked in it"));
         put(f, &download, w - HEADER_RIGHT, 66, 30, 26);

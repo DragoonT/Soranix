@@ -65,7 +65,6 @@ window#native.csd decoration,
 #native #sidebar button#active {color:white;}
 #native treeview header button {font: bold 14px Arial,sans-serif; min-height:19px;}
 #native scrollbar slider {background:linear-gradient(to right,#f0f0ff,#8d8fa8);border:1px solid #292942;}
-#native button#download {background:#090914;color:ACCENT;font-size:18px;}
 #native #sidebar button {color:#ededff;}
 #native #sidebar button#active {color:white;}
 #native #status {color:#aaacc8;}
