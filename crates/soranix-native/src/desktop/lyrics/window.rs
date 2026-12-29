@@ -891,6 +891,9 @@ fn as_shown(t: &Track) -> String {
 
 const HINT: &str = "Paste the lyrics here, or open an .lrc file.\n\nSynced lyrics: one line each, like\n\
                     [00:12.30] First line\n[00:15.80] Second line\n\nWithout times they are uploaded as plain lyrics.";
+fn seconds_text(secs: u64) -> String {
+    duration(secs.saturating_mul(1000))
+}
 /// The window's own height, without a message.
 const TALL: i32 = 492;
 
@@ -948,7 +951,7 @@ impl Form {
         let theirs = w.tags.get("length").map_or(0, |l| upload::seconds(l));
         let ours = upload::seconds(&self.boxes[3].text());
         if theirs > 0 && ours > 0 && theirs.abs_diff(ours) > 3 {
-            let (theirs, ours) = (duration(theirs * 1000), duration(ours * 1000));
+            let (theirs, ours) = (seconds_text(theirs), seconds_text(ours));
             self.say(
                 &format!(
                     "Note: the file says the song is {theirs} long, the playing song is {ours}. \
@@ -1037,7 +1040,7 @@ impl Form {
             sheet.title,
             sheet.artist,
             sheet.album,
-            duration(sheet.seconds * 1000)
+            seconds_text(sheet.seconds)
         );
         if self.busy.get() || !extras::yes_or_no(&self.win, &question) {
             return;
@@ -1085,7 +1088,7 @@ impl App {
         let length = if t.dur == 0 {
             String::new()
         } else {
-            duration((t.dur + 500) / 1000 * 1000)
+            duration(t.dur.saturating_add(500) / 1000 * 1000)
         };
         let boxes = [
             entry(&body, "Song", &read.title, [LEFT, 68, 241]),
@@ -1269,4 +1272,10 @@ fn greens_become_the_colour_of_the_service() {
     assert_eq!(tint(0xbf, 0x8f, YT), [0xbf, 0x8f, 0x8f]);
     assert_eq!(tint(0xff, 0x33, 5)[0], 0xff);
     assert_eq!(tint(0xff, 0x33, 5)[2], 0x33);
+}
+#[test]
+fn huge_lyrics_durations_never_panic() {
+    assert_eq!(seconds_text(230), "3:50");
+    assert!(!seconds_text(upload::seconds("99999999999999999")).is_empty());
+    assert!(!seconds_text(u64::MAX).is_empty());
 }

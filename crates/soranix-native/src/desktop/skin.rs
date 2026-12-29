@@ -1,5 +1,5 @@
 pub mod cursor;
-mod colors;
+pub(super) mod colors;
 #[cfg(test)]
 mod export;
 mod frame;
@@ -7,7 +7,7 @@ mod gif;
 mod js;
 mod look;
 mod parts;
-mod picture;
+pub(super) mod picture;
 mod read;
 mod shot;
 #[cfg(test)]
@@ -381,6 +381,9 @@ pub fn hex([r, g, b]: [u8; 3]) -> String {
 
 /// A window's shape in its own size: `rects` are pieces of `base`. `None`: a plain rectangle.
 pub fn shape(rects: Option<&Vec<parts::Rect>>, base: (i32, i32), size: (i32, i32)) -> Option<cairo::Region> {
+    if base.0 <= 0 || base.1 <= 0 || size.0 <= 0 || size.1 <= 0 {
+        return None;
+    }
     let region = cairo::Region::create();
     let to = |v: i32, base: i32, size: i32| (v * size + base / 2) / base;
     for [x, y, w, h] in rects? {
@@ -431,6 +434,16 @@ fn dress(bytes: &[u8], framed: bool) -> Result<Sheets, String> {
     let modern = match modern {
         read::Modern::No => None,
         read::Modern::Wal(_, worn) | read::Modern::Wmz(_, worn) => {
+            if let Some(gen) = own.pic("gen").filter(|_| worn.generated_frame) {
+                look.generated_frame = true;
+                for (tone, y) in look.titles.iter_mut().zip([6, 27]) {
+                    let back = gen.at(60, y);
+                    *tone = parts::Tone {
+                        ink: colors::readable(back, 4.5, &[tone.ink]),
+                        ..Default::default()
+                    };
+                }
+            }
             if let (Some(title), Some(metal)) = (worn.title, worn.metal) {
                 look.titles[0].ink = colors::readable(metal, 2.5, &[title])
             }
@@ -710,7 +723,7 @@ impl Player {
 pub fn playlist(p: &Player, c: &cairo::Context, width: i32, footer: i32, seen: Seen) {
     c.scale(2., 2.);
     if p.classic {
-        super::classic::playlist(p, c, width, footer, seen.front, seen.picked)
+        super::classic::playlist(p, c, width, footer, seen)
     } else {
         paint::playlist(p, c, width, footer, seen)
     }
@@ -1102,6 +1115,224 @@ fn embedded_skins_have_a_face_clock_and_controls() {
         assert!(art.contains_key("eqmain"));
         // (the digits are in one of two files)
         assert!(art.contains_key("numbers") || art.contains_key("nums_ex"), "{name}");
+    }
+}
+
+#[test]
+fn wal_without_a_usable_frame_gets_legible_playlist_and_library_chrome() {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("skin.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.write_all(br#"<WasabiXML>
+        <color id="wasabi.window.background" value="34,140,210"/>
+        <groupdef id="wasabi.standardframe.nostatusbar"/>
+        <container id="main"><layout id="normal" w="275" h="116"/></container>
+    </WasabiXML>"#).unwrap();
+    let bytes = zip.finish().unwrap().into_inner();
+    let art = dress(&bytes, true).unwrap();
+    assert!(matches!(*art.modern.borrow(), Some(Modern::Wal(_))));
+    assert!(art.look.generated_frame);
+    let list = &art["pledit"].pic;
+    let gen = &art["gen"].pic;
+    for (i, top) in [0, 21].into_iter().enumerate() {
+        let bg = gen.at(60, top + 6);
+        assert!(bg[2] > bg[0] + 80, "{bg:?}");
+        assert!(picture::contrast(bg, art.look.titles[i].ink) >= 4.5);
+        let bg = list.at(138, top + 6);
+        assert!((26..126).any(|x| (top + 6..top + 12)
+            .any(|y| list.solid(x, y) == 255 && picture::contrast(bg, list.at(x, y)) >= 4.5)));
+        assert_ne!(list.at(171, top + 7), list.at(168, top + 4));
+    }
+    assert_ne!(gen.at(60, 6), gen.at(60, 27));
+    assert!(!dress(classic_file(), true).unwrap().look.generated_frame);
+
+    gstreamer::init().unwrap();
+    let mut p = Player::for_tests();
+    p.classic = false;
+    p.art = art;
+    assert_visible_close_mark(&p);
+    let corner = |width, list, front| {
+        let mut image = cairo::ImageSurface::create(cairo::Format::ARgb32, width, 180).unwrap();
+        {
+            let c = cairo::Context::new(&image).unwrap();
+            if list {
+                paint::playlist(&p, &c, width, 130, Seen { front, ..Seen::default() });
+            } else {
+                let title = "Library and playlists".repeat(6);
+                assert!(paint::frame(&p, &c, &title, (width, 180), front, true));
+            }
+        }
+        let stride = image.stride() as usize;
+        let data = image.data().unwrap();
+        (0..14).flat_map(|y| {
+            let end = y * stride + width as usize * 4;
+            data[end - 48..end].to_vec()
+        }).collect::<Vec<_>>()
+    };
+    for list in [false, true] {
+        for front in [false, true] {
+            assert_eq!(corner(350, list, front), corner(840, list, front));
+        }
+    }
+}
+
+#[test]
+fn wmz_compatibility_playlist_keeps_its_close_mark_readable() {
+    let art = dress(&wmz_fixture("4660a5"), true).unwrap();
+    assert!(matches!(*art.modern.borrow(), Some(Modern::Wmz(_))));
+    let list = &art["pledit"].pic;
+    assert!(art.look.has.list_shade);
+    for (x, y) in [(167, 3), (167, 24), (138, 45), (138, 60), (52, 42)] {
+        let ink = list.at(x + 4, y + 4);
+        let back = list.at(x + 4, y + 2);
+        assert!(
+            picture::contrast(ink, back) >= 4.5,
+            "close at {x},{y}: {ink:?} on {back:?}"
+        );
+    }
+}
+
+#[test]
+fn wmz_compatibility_playlist_keeps_its_scroll_marks_readable() {
+    for color in ["404040", "a0a0a0"] {
+        let art = dress(&wmz_fixture(color), true).unwrap();
+        let list = &art["pledit"].pic;
+        for y in [75, 81] {
+            let (ink, face) = (list.at(265, y), list.at(269, y));
+            assert!(
+                picture::contrast(ink, face) >= 4.5,
+                "{color} arrow at {y}: {ink:?} on {face:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wmz_compatibility_playlist_transport_is_readable() {
+    for color in ["404040", "a0a0a0", "d0d0d0", "4596b3"] {
+        let art = dress(&wmz_fixture(color), true).unwrap();
+        let list = &art["pledit"].pic;
+        for (x, y) in [(132, 98), (143, 98), (151, 98), (163, 98), (171, 98), (181, 98)] {
+            let (ink, face) = (list.at(x, y), list.at(x, 94));
+            assert!(
+                picture::contrast(ink, face) >= 4.5,
+                "{color} transport at {x},{y}: {ink:?} on {face:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+fn wmz_fixture(color: &str) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("skin.wms", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    write!(
+        zip,
+        r##"<theme><view id="main" width="100" height="50" backgroundColor="#{color}"/></theme>"##
+    )
+    .unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn wmz_compatibility_equalizer_keeps_its_labels_and_close_readable() {
+    for color in ["4660a5", "d0d0d0"] {
+        let art = dress(&wmz_fixture(color), true).unwrap();
+        let eq = &art["eqmain"].pic;
+        let readable = |x, y, back_x, back_y| {
+            let (ink, back) = (eq.at(x, y), eq.at(back_x, back_y));
+            assert!(
+                picture::contrast(ink, back) >= 4.5,
+                "{color} at {x},{y}: {ink:?} on {back:?}"
+            );
+        };
+        for (x, y, face) in [
+            (140, 139, 137),
+            (140, 154, 152),
+            (18, 103, 109),
+            (21, 122, 121),
+            (141, 124, 123),
+            (47, 122, 121),
+            (166, 124, 123),
+            (229, 167, 166),
+            (231, 181, 180),
+        ] {
+            readable(x, y, x, face);
+        }
+        for (x, y) in [(264, 137), (264, 152), (0, 125)] {
+            readable(x + 4, y + 4, x + 4, y + 2);
+        }
+        assert_eq!(eq.at(18, 200), [42, 154, 22]);
+        assert_eq!(eq.at(18, 270), [224, 205, 48]);
+    }
+}
+
+#[test]
+fn wmz_compatibility_equalizer_title_uses_one_ink_across_the_gradient() {
+    let base = dress(classic_file(), true).unwrap();
+    let source = &base["eqmain"].pic;
+    for color in ["909090", "a0a0a0", "b0b0b0"] {
+        let art = dress(&wmz_fixture(color), true).unwrap();
+        let eq = &art["eqmain"].pic;
+        let ink = eq.at(140, 139);
+        for y in 139..146 {
+            for x in 94..189 {
+                if source.at(x, y) == [249, 254, 255] {
+                    assert_eq!(eq.at(x, y), ink, "{color} at {x},{y}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wmz_compatibility_equalizer_title_edges_follow_the_ink() {
+    for color in ["909090", "202020"] {
+        let art = dress(&wmz_fixture(color), true).unwrap();
+        let eq = &art["eqmain"].pic;
+        for (top, letters) in [(137, 139), (152, 154)] {
+            let face = eq.at(98, top);
+            let edge = eq.at(98, letters);
+            let ink = eq.at(140, letters);
+            // This edge of the W is partly covered. It should shade into the local face.
+            for ((face, edge), ink) in face.into_iter().zip(edge).zip(ink) {
+                assert!(
+                    (face.min(ink)..=face.max(ink)).contains(&edge),
+                    "{color} at row {letters}: edge {edge}, ink {ink}, face {face}"
+                );
+            }
+            assert_ne!(edge, face);
+            assert_ne!(edge, ink);
+            // The opening in the W keeps the original face.
+            assert!(picture::apart(eq.at(97, letters), eq.at(97, top)) <= 3);
+        }
+    }
+}
+
+#[cfg(test)]
+fn assert_visible_close_mark(p: &Player) {
+    use picture::contrast;
+    for (width, scale) in [(275, 1), (350, 2), (351, 2)] {
+        for front in [false, true] {
+            for close in [false, true] {
+                let mut image =
+                    cairo::ImageSurface::create(cairo::Format::ARgb32, width, 160).unwrap();
+                {
+                    let c = cairo::Context::new(&image).unwrap();
+                    assert!(paint::frame(p, &c, "", (width, 160), front, close));
+                }
+                let stride = image.stride() as usize;
+                let data = image.data().unwrap();
+                let at = |from_right, y| {
+                    let i = (y * scale) as usize * stride + (width - from_right * scale) as usize * 4;
+                    [data[i + 2], data[i + 1], data[i]]
+                };
+                assert!(contrast(at(7, 7), at(7, 5)) >= 4.5, "{width}, {front}, {close}");
+            }
+        }
     }
 }
 

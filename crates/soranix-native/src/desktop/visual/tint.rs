@@ -1,7 +1,11 @@
 //! The visualizer's looks in the skin's own colours (its viscolor.txt, the bars from top to
 //! bottom): each look keeps its light and shade. What a pixel becomes depends only on its row and
 //! how light it is, so it is all in one table.
-use super::super::skin::VisColors;
+use super::super::skin::{
+    colors::{readable, toned},
+    picture::{contrast, mix, Rgb},
+    VisColors,
+};
 use gtk::cairo::{Format, ImageSurface};
 
 type C = [f64; 3];
@@ -35,28 +39,40 @@ impl Tint {
         if self.made_for == Some((vis, h, ground)) {
             return;
         }
-        let part = |c: [u8; 3]| c.map(|v| v as f64 / 255.);
-        let under = part(vis[0]);
-        let [r, g, b] = vis[0].map(u32::from);
+        let part = |c: Rgb| c.map(|v| v as f64 / 255.);
+        let rgb = |c: C| c.map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+        let bg = vis[0];
+        let under = part(bg);
+        let [r, g, b] = bg.map(u32::from);
         let light = ground && (r * 3 + g * 6 + b) / 10 > 110;
+        let tint = |ink: C, shade: usize| {
+            let l = shade as f64 / 255.;
+            let c = with_lum(ink, if light { 1. - l } else { l });
+            rgb(std::array::from_fn(|k| match (ground, light) {
+                (false, _) => c[k],
+                (true, false) => c[k].max(under[k]),
+                (true, true) => c[k] * under[k],
+            }))
+        };
+        // On saturated displays the channel limits can swallow the bases of the bars.
+        // Give those palettes a visible low tone while still fading to the display at zero.
+        const BASE: usize = 40;
+        let weak = ground && vis[2..18].iter().any(|&c| contrast(tint(part(c), BASE), bg) < 1.4);
+        let end = readable(bg, 21., &[]);
+        let mid_light = (lum(under) + lum(part(end))) * 0.5;
         let row = |y: i32| {
             let at = (y as f64 + 0.5) / h as f64 * 15.;
             let i = (at as usize).min(14);
             let (a, b, t) = (part(vis[2 + i]), part(vis[3 + i]), at - i as f64);
             let own = [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t);
-            std::array::from_fn(|l| {
-                let l = l as f64 / 255.;
-                let c = match light {
-                    // (on a light display dark and light change places)
-                    true => with_lum(own, 1. - l),
-                    false => with_lum(own, l),
+            let low = weak.then(|| toned(rgb(with_lum(own, mid_light)), bg, 2.2));
+            std::array::from_fn(|shade| {
+                let c = match low {
+                    Some(low) if shade <= BASE => mix(bg, low, shade as f64 / BASE as f64),
+                    Some(low) => mix(low, end, (shade - BASE) as f64 / (255 - BASE) as f64),
+                    None => tint(own, shade),
                 };
-                let c: C = std::array::from_fn(|k| match (ground, light) {
-                    (false, _) => c[k],
-                    (true, false) => c[k].max(under[k]),
-                    (true, true) => c[k] * under[k],
-                });
-                let [r, g, b] = c.map(|v| (v.clamp(0., 1.) * 255.).round() as u32);
+                let [r, g, b] = c.map(u32::from);
                 0xff00_0000 | r << 16 | g << 8 | b
             })
         };
@@ -108,4 +124,30 @@ fn light_stays_and_the_colour_is_the_skins() {
     t.over(&mut frame, vis, true).unwrap();
     let px = t.out.take().unwrap().data().unwrap().to_vec();
     assert_eq!((&px[..3], &px[4..7]), (&[0u8; 3][..], &[240u8; 3][..]));
+}
+
+#[test]
+fn skin_visibility_keeps_tinted_bars_visible_on_saturated_displays() {
+    let mut tint = Tint::default();
+    for (display, band) in [
+        ([255, 0, 0], [255, 0, 0]),
+        ([0, 220, 0], [0, 220, 0]),
+        ([0, 0, 75], [0, 0, 75]),
+        ([224, 0, 0], [0, 96, 160]),
+    ] {
+        let mut vis = [band; 24];
+        vis[0] = display;
+        tint.make(vis, 2, true);
+        let rgb = |shade| {
+            let [_, r, g, b] = u32::to_be_bytes(tint.table[1][shade]);
+            [r, g, b]
+        };
+        assert_eq!(rgb(0), display);
+        for (shade, minimum) in [(40, 1.4), (64, 2.), (128, 2.), (255, 4.5)] {
+            let bar = rgb(shade);
+            assert!(contrast(bar, display) >= minimum, "{bar:?} on {display:?} at {shade}");
+        }
+        tint.make(vis, 2, false);
+        assert_eq!(tint.table[1][0], 0xff00_0000);
+    }
 }

@@ -776,11 +776,12 @@ impl YtCommentsClient {
             "context": { "client": { "clientName": "WEB", "clientVersion": client_ver, "hl": "en", "gl": "US" } },
             "continuation": token,
         });
-        let Ok(Some(page)) = self
+        let page = match self
             .call_innertube("next", &body, cookie_header, watch_url, client_ver, true)
             .await
-        else {
-            return json!({ "items": [], "nextToken": "" });
+        {
+            Ok(Some(page)) if page.is_object() => page,
+            _ => return Value::Null,
         };
         let parsed = parse_comment_page(&page);
         let next_tok = if !parsed.next_token.is_empty() && parsed.next_token != token {
@@ -1086,6 +1087,17 @@ mod tests {
         YtCommentsClient::with_base(http, at)
     }
     const COOKIE: Option<&str> = Some("SAPISID=not-a-real-one; SID=x");
+
+    #[tokio::test]
+    async fn a_failed_comment_page_is_distinct_from_an_empty_last_page() {
+        let (at, _) = pretend("not JSON").await;
+        let failed = client(&at).yt_comments_more(&json!({}), "next", None).await;
+        assert!(failed.is_null());
+
+        let (at, _) = pretend(r#"{"onResponseReceivedEndpoints":[{"appendContinuationItemsAction":{"continuationItems":[]}}]}"#).await;
+        let last = client(&at).yt_comments_more(&json!({}), "next", None).await;
+        assert_eq!(last, json!({"items": [], "nextToken": ""}));
+    }
 
     #[tokio::test]
     async fn the_chosen_account_likes() {

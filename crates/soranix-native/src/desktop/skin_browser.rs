@@ -433,12 +433,17 @@ impl Browser {
 fn file_name(name: &str) -> String {
     let odd = |c: char| c.is_control() || "<>:\"/\\|?*".contains(c);
     let name: String = name.chars().map(|c| if odd(c) { '_' } else { c }).take(120).collect();
-    let name = name.trim().trim_end_matches('.').to_owned();
+    let name = name
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_owned();
     if name.is_empty() {
-        "Skin".into()
-    } else {
-        name
+        return "Skin".into();
     }
+    let base = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(base.as_bytes(), [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']);
+    if reserved { format!("_{name}") } else { name }
 }
 /// Puts a skin into the folder; one that can't be worn isn't added. Gives its name there.
 fn keep(dir: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
@@ -767,7 +772,7 @@ impl Browser {
                 if b.filling.get() {
                     return;
                 }
-                let row = picked.selected().and_then(|(m, i)| m.path(&i)).map(|p| p.indices()[0]);
+                let row = picked.selected().and_then(|(m, i)| m.path(&i)).and_then(|p| p.indices().first().copied());
                 let at = row.and_then(|row| b.rows.borrow().iter().position(|r| *r == row));
                 let name = at.and_then(|i| b.shown.borrow().get(i).cloned());
                 match name {
@@ -869,5 +874,15 @@ mod tests {
         assert!(keep(&dir, "bad.wsz", b"no skin").is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         std::fs::remove_dir_all(&dir).unwrap()
+    }
+    #[test]
+    fn reserved_and_trailing_skin_names_are_made_safe() {
+        assert_eq!(file_name("CON"), "_CON");
+        assert_eq!(file_name("nul .extra"), "_nul .extra");
+        assert_eq!(file_name("com1 "), "_com1");
+        assert_eq!(file_name("cool . ."), "cool");
+        assert_eq!(file_name(" . . "), "Skin");
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(keep(dir.path(), "CON.wsz", SKINS[0].1).unwrap(), "_CON.wsz");
     }
 }

@@ -1,6 +1,7 @@
 // YouTube Music catalog and playback. Only renderer fields are read, no scripts.
 // Pages are opened as the user after a sign-in (`yt_login`); all else is asked signed out.
 use super::*;
+use std::future::Future;
 use url::Url;
 type Result<T> = std::result::Result<T, &'static str>;
 pub type Shelves = Vec<(String, Vec<Track>)>;
@@ -64,6 +65,20 @@ fn ms(s: &str) -> Option<u64> {
         .try_fold(0u64, |t, s| Some(t * 60 + s.parse::<u16>().ok()? as u64))
         .map(|t| t * 1000)
 }
+pub(super) fn trusted_image_url(s: &str) -> bool {
+    Url::parse(s).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.port().is_none()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.host_str().is_some_and(|h| {
+                !h.starts_with('.')
+                    && [".ytimg.com", ".googleusercontent.com", ".ggpht.com"]
+                        .iter()
+                        .any(|end| h.ends_with(end))
+            })
+    })
+}
 fn picture(v: &Value) -> String {
     first(v, "thumbnails")
         .as_array()
@@ -73,17 +88,7 @@ fn picture(v: &Value) -> String {
                 .or_else(|| a.last())
         })
         .and_then(|t| t["url"].as_str())
-        .filter(|s| {
-            Url::parse(s).is_ok_and(|u| {
-                u.scheme() == "https"
-                    && u.port().is_none()
-                    && u.host_str().is_some_and(|h| {
-                        [".ytimg.com", ".googleusercontent.com", ".ggpht.com"]
-                            .iter()
-                            .any(|end| h.ends_with(end))
-                    })
-            })
-        })
+        .filter(|s| trusted_image_url(s))
         .unwrap_or("")
         .to_owned()
 }
@@ -348,6 +353,9 @@ fn video_for<'a>(t: &Track, list: &'a [Track]) -> Option<&'a Track> {
 /// What to play for a song while its video is shown: the id of its music video, or its own if
 /// it is one. None: it has none.
 pub async fn movie(t: &Track) -> Option<String> {
+    if t.exact_video {
+        return Some(t.id.clone());
+    }
     if kind(&t.id).is_none() {
         // (from a list that was kept)
         if let Ok(v) = api("music/get_queue", json!({"videoIds": [t.id]})).await {
@@ -389,6 +397,9 @@ pub async fn movie_sound(t: &Track) -> Option<(String, Url)> {
 }
 /// Where the sound of a row is. A video gives way to the song it was made for.
 pub async fn play(t: &mut Track) -> Option<Url> {
+    if t.exact_video {
+        return stream(&t.id).await;
+    }
     let song = match kind(&t.id) {
         Some(Kind::Song | Kind::Other) => None,
         Some(Kind::Video) => as_song(t).await,
@@ -402,6 +413,26 @@ pub async fn play(t: &mut Track) -> Option<Url> {
         }
     }
     stream(&t.id).await
+}
+
+fn mix_id(id: &str) -> Option<&str> {
+    let tail = id.strip_prefix("RD")?;
+    (!tail.is_empty() && id.len() <= 80
+        && tail.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+        .then_some(id)
+}
+
+fn mix_in(card: &Value) -> Option<String> {
+    let nav = &card["navigationEndpoint"];
+    let watch = &nav["watchEndpoint"];
+    if watch["videoId"].is_string() || card["playlistItemData"]["videoId"].is_string() {
+        return None;
+    }
+    let id = nav["watchPlaylistEndpoint"]["playlistId"].as_str()
+        .or_else(|| watch["playlistId"].as_str())
+        .or_else(|| first(&card["title"], "watchPlaylistEndpoint")["playlistId"].as_str())
+        .or_else(|| first(&card["overlay"], "watchPlaylistEndpoint")["playlistId"].as_str())?;
+    Some(format!("VL{}", mix_id(id)?))
 }
 
 fn item(v: &Value) -> Option<Track> {
@@ -432,6 +463,8 @@ fn item(v: &Value) -> Option<Track> {
             kind: kind.into(),
             ..Track::empty()
         }
+    } else if let Some(id) = mix_in(v) {
+        Track { service: YT, id, kind: "playlist".into(), ..Track::empty() }
     } else {
         let id = v["playlistItemData"]["videoId"]
             .as_str()
@@ -494,13 +527,29 @@ fn item(v: &Value) -> Option<Track> {
     Some(t)
 }
 fn rows(v: &Value) -> Vec<Track> {
+    rows_with_entries(v, false)
+}
+
+fn rows_with_entries(v: &Value, own: bool) -> Vec<Track> {
     let mut seen = std::collections::HashSet::new();
-    all(v, "musicResponsiveListItemRenderer")
+    let mut rows: Vec<Track> = all(v, "musicResponsiveListItemRenderer")
         .into_iter()
         .chain(all(v, "musicTwoRowItemRenderer"))
-        .filter_map(item)
-        .filter(|t| seen.insert(t.id.clone()))
-        .collect()
+        .filter_map(|r| {
+            let mut t = item(r)?;
+            // Distinct playlist entries can point to the same recording.
+            if own && t.kind == "track" {
+                let edit = || first(&r["menu"], "playlistEditEndpoint")["actions"][0]["setVideoId"].as_str();
+                if let Some(name) = r["playlistItemData"]["playlistSetVideoId"].as_str().or_else(edit) {
+                    t.spot = Some(reorder::Spot::Name(name.into()));
+                    return Some(t);
+                }
+            }
+            seen.insert(t.id.clone()).then_some(t)
+        })
+        .collect();
+    reorder::no_twins(&mut rows);
+    rows
 }
 fn shelves(v: &Value) -> Shelves {
     all(v, "musicCarouselShelfRenderer")
@@ -532,19 +581,66 @@ fn own(body: &Value) -> bool {
 }
 /// All playlists or albums in the user's library.
 pub async fn library(what: &str) -> Result<Vec<Track>> {
-    let mut v = api("browse", json!({"browseId": what})).await?;
+    let first = api("browse", json!({"browseId": what})).await?;
+    Ok(library_with(what, first, |token| async move {
+        api("browse", json!({"continuation": token})).await
+    })
+    .await)
+}
+async fn library_with<F>(what: &str, mut v: Value, mut page: impl FnMut(String) -> F) -> Vec<Track>
+where
+    F: Future<Output = Result<Value>>,
+{
     let mut out: Vec<Track> = vec![];
+    let mut seen_tokens = std::collections::HashSet::new();
     for _ in 0..40 {
         out.extend(library_rows(&v, what));
-        let Some(token) = grid_goes_on(&v) else { break };
-        v = match api("browse", json!({"continuation": token})).await {
+        let Some(token) = grid_goes_on(&v).filter(|t| !t.is_empty() && seen_tokens.insert(t.clone()))
+        else {
+            break;
+        };
+        v = match page(token).await {
             Ok(v) => v,
             Err(_) => break,
         };
     }
     let mut seen = std::collections::HashSet::new();
     out.retain(|t| seen.insert(t.id.clone()));
-    Ok(out)
+    out
+}
+#[tokio::test]
+async fn a_repeated_library_continuation_is_not_requested_again() {
+    let page = |id: &str, title: &str, token: Option<&str>| {
+        let mut grid = json!({
+            "items": [{
+                "musicTwoRowItemRenderer": {
+                    "title": {"runs": [{"text": title}]},
+                    "navigationEndpoint": {"browseEndpoint": {
+                        "browseId": id,
+                        "browseEndpointContextSupportedConfigs": {
+                            "browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"}
+                        }
+                    }}
+                }
+            }]
+        });
+        if let Some(token) = token {
+            grid["continuations"] = json!([{"nextContinuationData": {"continuation": token}}]);
+        }
+        json!({"contents": {"gridRenderer": grid}})
+    };
+    let mut asked = Vec::new();
+    let rows = library_with(PLAYLISTS, page("VLPL1", "First", Some("again")), |token| {
+        asked.push(token);
+        let next = (asked.len() < 3).then_some("again");
+        std::future::ready(Ok(page("VLPL2", "Second", next)))
+    })
+    .await;
+    assert_eq!(asked, ["again"]);
+    assert_eq!(
+        rows.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+        ["First", "Second"]
+    );
 }
 fn library_rows(v: &Value, what: &str) -> Vec<Track> {
     let mut list = rows(v);
@@ -660,8 +756,8 @@ pub async fn search(
     let mut body = json!({"query":query});
     if let Some(token) = next {
         body = json!({"continuation":token})
-    } else if filter != 0 {
-        body["params"] = json!(FILTERS[filter].1);
+    } else if let Some((_, params)) = FILTERS.get(filter).filter(|_| filter != 0) {
+        body["params"] = json!(params);
     }
     let v = api("search", body).await?;
     let token = first(&v, "continuationCommand")["token"]
@@ -785,12 +881,21 @@ pub struct List {
 }
 /// Open an album, a playlist or an artist, or the next page of one.
 pub async fn open(id: &str, next: Option<&str>) -> Result<List> {
+    if let Some(mix) = id.strip_prefix("VL").and_then(mix_id) {
+        let body = json!({"playlistId": mix, "isAudioOnly": true});
+        let reply = match yt_login::ask("next", &as_web(body.clone())).await {
+            Some(reply) => reply,
+            None => api("next", body).await,
+        }?;
+        return mix_list(&reply);
+    }
     let body = match next {
         Some(token) => json!({"continuation": token}),
         None => json!({"browseId": id}),
     };
     let v = api("browse", body).await?;
-    let mut rows = rows(&v);
+    let own = first(&v, "musicEditablePlaylistDetailHeaderRenderer").is_object();
+    let mut rows = rows_with_entries(&v, own || next.is_some());
     if rows.iter().any(|t| t.kind == "track" && missing_artist(t)) {
         enrich(&mut rows).await;
     }
@@ -804,8 +909,6 @@ pub async fn open(id: &str, next: Option<&str>) -> Result<List> {
     .map(|k| first(&v, k))
     .find(|h| h.is_object())
     .unwrap_or(&Value::Null);
-    let own = first(&v, "musicEditablePlaylistDetailHeaderRenderer").is_object();
-    entries(&v, &mut rows, own || next.is_some());
     Ok(List {
         title: text(&header["title"]),
         cover: picture(&header["thumbnail"]),
@@ -813,23 +916,98 @@ pub async fn open(id: &str, next: Option<&str>) -> Result<List> {
         rows,
     })
 }
-/// The entries of the user's own playlist have names, to move them.
-fn entries(v: &Value, rows: &mut [Track], own: bool) {
-    let names: std::collections::HashMap<&str, &str> = all(v, "musicResponsiveListItemRenderer")
-        .into_iter()
-        .filter_map(|r| {
-            let d = &r["playlistItemData"];
-            let edit = || first(&r["menu"], "playlistEditEndpoint")["actions"][0]["setVideoId"].as_str();
-            Some((d["videoId"].as_str()?, d["playlistSetVideoId"].as_str().or_else(edit)?))
+
+fn panel_song(row: &Value) -> Option<Track> {
+    let id = row["videoId"].as_str()?;
+    let t = catalog::track(YT, id)?;
+    note(id, row);
+    Some(Track {
+        title: text(&row["title"]),
+        artist: text(&row["shortBylineText"]),
+        dur: ms(&text(&row["lengthText"])).unwrap_or_default(),
+        cover: picture(row),
+        ..t
+    })
+}
+
+fn mix_list(v: &Value) -> Result<List> {
+    let panel = first(v, "playlistPanelRenderer");
+    let rows: Vec<_> = panel["contents"].as_array().into_iter().flatten()
+        .filter_map(|item| {
+            item.get("playlistPanelVideoRenderer").or_else(|| {
+                item["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]
+                    .get("playlistPanelVideoRenderer")
+            })
         })
-        // (of a song that is in it twice the first one is shown)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
+        .filter_map(panel_song)
         .collect();
-    for t in rows.iter_mut().filter(|t| own && t.kind == "track") {
-        t.spot = names.get(t.id.as_str()).map(|n| reorder::Spot::Name((*n).into()))
+    if rows.is_empty() {
+        return Err("This mix is empty or unavailable.");
     }
+    Ok(List {
+        title: panel["title"].as_str().map_or_else(|| text(&panel["title"]), str::to_owned),
+        cover: rows[0].cover.clone(),
+        rows,
+        // A generated mix can keep going. Open the songs supplied with the first page.
+        next: None,
+    })
+}
+
+#[test]
+fn existing_youtube_pages_keep_automatic_mix_cards() {
+    let wrap = |title: &str, nav: Value| json!({"musicTwoRowItemRenderer": {
+        "title": {"runs": [{"text": title}]}, "navigationEndpoint": nav
+    }});
+    let cards = [
+        wrap("An automatic mix", json!({"watchPlaylistEndpoint": {"playlistId": "RDTMAK5_demo"}})),
+        wrap("The same mix", json!({"browseEndpoint": {"browseId": "VLRDTMAK5_demo"}})),
+        wrap("Listener's list", json!({"browseEndpoint": {"browseId": "VLPL_demo"}})),
+        wrap("Just a song", json!({"watchEndpoint": {"videoId": "mixtrack010", "playlistId": "RDdemo"}})),
+        wrap("Bad mix", json!({"watchPlaylistEndpoint": {"playlistId": "RD/unexpected"}})),
+    ];
+    let body = json!({"musicCarouselShelfRenderer": {
+        "header": {"musicCarouselShelfBasicHeaderRenderer": {"title": {"simpleText": "For you"}}},
+        "contents": cards
+    }});
+    let home = shelves(&body);
+    assert_eq!(home.len(), 1);
+    let titles: Vec<_> = home[0].1.iter().map(|t| (t.kind.as_str(), t.title.as_str())).collect();
+    assert_eq!(titles, [
+        ("playlist", "An automatic mix"), ("playlist", "Listener's list"), ("track", "Just a song")
+    ]);
+    let kept = library_rows(&body, PLAYLISTS);
+    assert_eq!(kept.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["VLRDTMAK5_demo", "VLPL_demo"]);
+
+    let opened = mix_list(&json!({"playlistPanelRenderer": {
+        "title": "An automatic mix",
+        "contents": [
+            {"playlistPanelVideoRenderer": {"videoId": "mixtrack011", "title": {"simpleText": "First"}}},
+            {"playlistPanelVideoRenderer": {"videoId": "mixtrack012", "title": {"simpleText": "Second"}}},
+            {"automixPlaylistVideoRenderer": {"playlistId": "RDnext"}}
+        ],
+        "continuations": [{"nextContinuationData": {"continuation": "more"}}]
+    }})).unwrap();
+    assert_eq!(opened.title, "An automatic mix");
+    assert_eq!(opened.rows.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
+    assert!(opened.next.is_none());
+    assert!(mix_list(&Value::Null).is_err());
+}
+
+#[test]
+fn a_mix_uses_the_primary_song_from_each_queue_row() {
+    let row = |id| json!({"playlistPanelVideoRenderer": {"videoId": id}});
+    let body = json!({"playlistPanelRenderer": {"contents": [
+        row("mixtrack021"),
+        {"playlistPanelVideoWrapperRenderer": {
+            "primaryRenderer": row("mixtrack022"),
+            "counterpart": [{"counterpartRenderer": row("mixtrack023")}]
+        }},
+        row("mixtrack024")
+    ]}});
+    let list = mix_list(&body).unwrap();
+    assert_eq!(list.rows.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), [
+        "mixtrack021", "mixtrack022", "mixtrack024"
+    ]);
 }
 /// The thumb the account has on a song, in the page of that song.
 pub fn thumb_in(v: &Value, id: &str) -> yt_thumbs::Thumb {
@@ -888,13 +1066,16 @@ fn only_the_users_own_lists_can_be_rearranged() {
             "playlistItemData": {"videoId": id, "playlistSetVideoId": name},
             "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": id}]}}}]}})
     };
-    let v = json!({"contents": [row("aaaaaaaaaaa", "N1"), row("bbbbbbbbbbb", "N2"), row("aaaaaaaaaaa", "N3")]});
-    let mut list = rows(&v);
-    entries(&v, &mut list, false);
-    assert!(list.iter().all(|t| t.spot.is_none()));
-    entries(&v, &mut list, true);
+    let v = json!({"contents": [
+        row("aaaaaaaaaaa", "N1"),
+        row("bbbbbbbbbbb", "N2"),
+        row("aaaaaaaaaaa", "N3"),
+        row("aaaaaaaaaaa", "N1")
+    ]});
+    assert!(rows_with_entries(&v, false).iter().all(|t| t.spot.is_none()));
+    let list = rows_with_entries(&v, true);
     let names: Vec<_> = list.iter().map(|t| t.spot.clone()).collect();
-    assert_eq!(names, ["N1", "N2"].map(|n| Some(reorder::Spot::Name(n.into()))));
+    assert_eq!(names, ["N1", "N2", "N3"].map(|n| Some(reorder::Spot::Name(n.into()))));
     let ask = |w| rearranging("VLPLx", w).unwrap();
     let n = |s: &str| s.to_owned();
     assert_eq!(ask(reorder::Way::Names(vec![n("N2")], Some(n("N1")))), json!({"playlistId": "PLx", "actions": [
@@ -947,16 +1128,49 @@ pub async fn places(id: &str) -> Result<(Option<Track>, Option<Track>)> {
 }
 /// All songs of a list.
 pub async fn songs(id: &str) -> Result<Vec<Track>> {
-    let mut list = open(id, None).await?;
+    Ok(songs_from(id, open(id, None).await?).await)
+}
+
+pub async fn songs_from(id: &str, first: List) -> Vec<Track> {
+    songs_with(first, |next| async move { open(id, Some(&next)).await }).await
+}
+
+async fn songs_with<F>(mut list: List, mut page: impl FnMut(String) -> F) -> Vec<Track>
+where
+    F: Future<Output = Result<List>>,
+{
     let mut out = std::mem::take(&mut list.rows);
+    let mut seen = std::collections::HashSet::new();
     while let Some(next) = list.next.take().filter(|_| out.len() < 5000) {
-        match open(id, Some(&next)).await {
+        if !seen.insert(next.clone()) {
+            break;
+        }
+        match page(next).await {
             Ok(l) => list = l,
             Err(_) => break,
         }
         out.append(&mut list.rows);
     }
-    Ok(out)
+    reorder::no_twins(&mut out);
+    out
+}
+
+#[tokio::test]
+async fn a_repeated_youtube_page_is_not_requested_again() {
+    let page = |row, next: Option<&str>| List {
+        title: String::new(),
+        cover: String::new(),
+        rows: vec![Track { title: format!("Song {row}"), ..Track::empty() }],
+        next: next.map(str::to_owned),
+    };
+    let mut cursors = Vec::new();
+    let rows = songs_with(page(1, Some("two")), |cursor| {
+        cursors.push(cursor);
+        let next = (cursors.len() < 3).then_some("two");
+        std::future::ready(Ok(page(cursors.len() + 1, next)))
+    }).await;
+    assert_eq!(cursors, ["two"]);
+    assert!(rows.iter().map(|t| t.title.as_str()).eq(["Song 1", "Song 2"]));
 }
 fn audio_url(s: &str) -> Option<Url> {
     let url = Url::parse(s).ok()?;
@@ -1449,6 +1663,30 @@ pub async fn prefetch(mut next: Track) {
     let _ = play(&mut next).await;
 }
 
+#[tokio::test]
+async fn exact_video_uses_its_own_stream_even_with_a_matching_song() {
+    let mut cover = catalog::track(super::YT, "coverVID002").unwrap();
+    cover.artist = "Fixture artist".into();
+    cover.title = "Fixture title".into();
+    let mut song = cover.clone();
+    song.id = "songVID0002".into();
+    let cover_url = Url::parse("http://127.0.0.1/cover").unwrap();
+    let song_url = Url::parse("http://127.0.0.1/song").unwrap();
+    KINDS.lock().unwrap().insert(cover.id.clone(), Kind::Video);
+    SONGS.lock().unwrap().insert(cover.id.clone(), Some(song.clone()));
+    cache_put(&cover.id, &cover_url);
+    cache_put(&song.id, &song_url);
+
+    let mut exact = cover.clone();
+    exact.exact_video = true;
+    assert_eq!(play(&mut exact).await, Some(cover_url.clone()));
+    assert_eq!(movie(&exact).await, Some(cover.id.clone()));
+    assert_eq!(movie_sound(&exact).await, Some((cover.id.clone(), cover_url)));
+    assert_eq!(exact.id, cover.id);
+    assert_eq!(play(&mut cover).await, Some(song_url));
+    assert_eq!(cover.id, song.id);
+}
+
 pub async fn stream_fallback(id: &str, attempt: u8) -> Option<Url> {
     invalidate_cache(id);
     let track = catalog::track(YT, id)?;
@@ -1845,14 +2083,7 @@ pub(super) async fn related(t: &Track) -> Result<Vec<Track>> {
             if !seen.insert(id.to_string()) {
                 return None;
             }
-            note(id, v);
-            Some(Track {
-                title: text(&v["title"]),
-                artist: text(&v["shortBylineText"]),
-                dur: ms(&text(&v["lengthText"])).unwrap_or_default(),
-                cover: picture(v),
-                ..catalog::track(YT, id)?
-            })
+            panel_song(v)
         })
         .take(25)
         .collect())

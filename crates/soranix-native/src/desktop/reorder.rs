@@ -35,18 +35,61 @@ pub(super) enum Way {
 struct Job {
     svc: usize,
     id: String,
+    look: usize,
     way: Way,
-    /// The list when it is done.
-    then: Vec<Track>,
+    /// The list before this move, if it has to be put back.
+    before: Vec<Track>,
 }
 #[derive(Default)]
 pub(super) struct Moves {
     line: RefCell<VecDeque<Job>>,
-    /// The list as the service has it.
-    good: RefCell<Vec<Track>>,
     busy: Cell<bool>,
     /// Places are known to be right: of which list, in which look at it, since when.
     sure: RefCell<Option<(String, usize, Instant)>>,
+}
+impl Moves {
+    fn push(&self, job: Job) {
+        self.line.borrow_mut().push_back(job);
+    }
+    fn take_next(&self) -> Option<(Job, bool)> {
+        if self.busy.get() {
+            return None;
+        }
+        let job = self.line.borrow_mut().pop_front()?;
+        self.busy.set(true);
+        let sure = self.sure.borrow().as_ref().is_some_and(|(id, at, since)| {
+            *id == job.id && *at == job.look && since.elapsed() < SURE
+        });
+        Some((job, sure))
+    }
+    fn finish_ok(&self, id: String, look: usize) -> bool {
+        self.busy.set(false);
+        self.sure.replace(Some((id, look, Instant::now())));
+        self.line.borrow().is_empty()
+    }
+    fn finish_err(
+        &self,
+        job: Job,
+        there: bool,
+        current_look: usize,
+        changed: bool,
+    ) -> Option<Vec<Track>> {
+        self.busy.set(false);
+        self.sure.take();
+        let restore = (there && !changed).then_some(current_look);
+        let mut before = (restore == Some(job.look)).then_some(job.before);
+        self.line.borrow_mut().retain_mut(|j| {
+            if (j.svc, &j.id) != (job.svc, &job.id) {
+                return true;
+            }
+            // A reopened view may already show a later move that is about to be discarded.
+            if before.is_none() && restore == Some(j.look) {
+                before = Some(std::mem::take(&mut j.before));
+            }
+            false
+        });
+        before
+    }
 }
 
 /// The rows in their new order. None: nothing changes.
@@ -197,43 +240,43 @@ impl App {
                 Err(e) => return self.status(e),
             }
         } else {
-            let mut picked = picked.to_vec();
+            let mut picked: Vec<usize> = picked.iter().copied().filter(|i| *i < old.len()).collect();
             picked.sort_unstable();
-            let ids: Vec<&String> = picked.iter().filter_map(|i| Some(&old.get(*i)?.id)).collect();
+            picked.dedup();
+            let ids: Vec<&String> = picked.iter().map(|i| &old[*i].id).collect();
             let next = (before..old.len()).find(|i| !picked.contains(i)).map(|i| &old[i].id);
             let args = vec![json!(id), json!(ids), json!({ "before": next })];
             (Way::Songs(args), new.iter().map(|i| old[*i].clone()).collect())
         };
-        self.lib.moved(&new, rows.clone());
+        let look = self.lib.look();
+        self.lib.moved(&new, rows);
         let first = new.iter().position(|i| picked.contains(i)).unwrap_or(0);
         let picks = self.lib.table.tree.selection();
         picks.unselect_all();
-        for row in first..first + picked.len() {
+        let count = picked
+            .iter()
+            .copied()
+            .filter(|i| *i < old.len())
+            .collect::<HashSet<_>>()
+            .len();
+        for row in first..first + count {
             picks.select_path(&gtk::TreePath::from_indicesv(&[row as i32]))
         }
-        let m = &self.moves;
-        if !m.busy.get() {
-            m.good.replace(old);
-        }
-        m.line.borrow_mut().push_back(Job { svc, id, way, then: rows });
+        self.moves.push(Job { svc, id, look, way, before: old });
         self.save_moves()
     }
     /// The moves that wait are saved, the oldest first.
     fn save_moves(self: &Rc<Self>) {
-        let m = &self.moves;
-        if m.busy.get() {
-            return;
-        }
-        let Some(job) = m.line.borrow_mut().pop_front() else {
+        let Some((job, sure)) = self.moves.take_next() else {
             return;
         };
-        m.busy.set(true);
         self.status("Saving the playlist's order…");
-        let look = self.lib.look();
-        let sure = m.sure.borrow().as_ref().is_some_and(|(id, at, since)| {
-            *id == job.id && *at == look && since.elapsed() < SURE
-        });
-        let (a, s, tok) = (self.clone(), self.services.clone(), self.sp_creds());
+        let (a, s, tok, login) = (
+            self.clone(),
+            self.services.clone(),
+            self.sp_creds(),
+            self.catalog.login.get(),
+        );
         let (svc, id, way) = (job.svc, job.id.clone(), job.way.clone());
         self.services.task(
             async move {
@@ -251,27 +294,22 @@ impl App {
                 }
             },
             move |res| {
-                let m = &a.moves;
-                m.busy.set(false);
                 let there = a.svc() == job.svc && a.own_open().is_some_and(|i| i == job.id);
                 match res {
                     Ok(fresh) => {
-                        a.fresh_token(fresh);
-                        m.sure.replace(Some((job.id, look, Instant::now())));
-                        m.good.replace(job.then);
-                        if m.line.borrow().is_empty() {
+                        if a.catalog.login.get() == login {
+                            a.fresh_token(fresh);
+                        }
+                        if a.moves.finish_ok(job.id, job.look) {
                             a.status("Playlist order saved")
                         }
                     }
                     Err((e, changed)) => {
-                        m.sure.take();
-                        // (what was moved after it counted on it)
-                        m.line.borrow_mut().retain(|j| (j.svc, &j.id) != (job.svc, &job.id));
-                        if there && changed {
-                            a.refresh()
-                        } else if there && a.lib.look() == look {
+                        if let Some(before) = a.moves.finish_err(job, there, a.lib.look(), changed) {
                             a.lib.table.tree.selection().unselect_all();
-                            a.lib.rearranged(m.good.take())
+                            a.lib.rearranged(before)
+                        } else if there && changed {
+                            a.refresh()
                         }
                         a.flash("THE NEW ORDER WAS NOT SAVED", 2500);
                         a.status(&e)
@@ -380,5 +418,61 @@ mod tests {
         assert!(at(json!({"track": {"uri": "x", "linked_from": {"uri": "spotify:track:a"}}})).is_ok());
         assert_eq!(at(json!({"item": {"uri": "spotify:track:b"}})), Err(CHANGED));
         assert_eq!(still_there(&json!({"items": []}), "x"), Err(CHANGED));
+    }
+    #[test]
+    fn failed_move_restores_a_reopened_views_discarded_order() {
+        let m = Moves::default();
+        let job = |look, ids: &[&str]| Job {
+            svc: SP,
+            id: "the-playlist".into(),
+            look,
+            way: Way::Songs(vec![]),
+            before: ids.iter().map(|id| song(id, None)).collect(),
+        };
+        m.push(job(1, &["a", "b"]));
+        let (in_flight, _) = m.take_next().unwrap();
+        // The reopened view has fresh rows. It shows two moves that are still waiting to save.
+        m.push(job(2, &["c", "a", "b"]));
+        m.push(job(2, &["b", "c", "a"]));
+        let restored = m.finish_err(in_flight, true, 2, false).unwrap();
+        assert_eq!(restored.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
+        assert!(m.take_next().is_none());
+    }
+    #[test]
+    fn failed_moves_restore_their_own_playlist_and_ignore_reloaded_views() {
+        let rows = |ids: &[&str]| ids.iter().map(|id| song(id, None)).collect::<Vec<_>>();
+        let ids = |list: Vec<Track>| list.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        let m = Moves::default();
+        // Move in playlist A while in-flight, then switch to playlist B and move there too.
+        m.push(Job { svc: SP, id: "pl-a".into(), look: 1, way: Way::Songs(vec![]), before: rows(&["a1", "a2"]) });
+        m.push(Job { svc: SP, id: "pl-a".into(), look: 1, way: Way::Songs(vec![]), before: rows(&["a2", "a1"]) });
+        m.push(Job { svc: SP, id: "pl-b".into(), look: 2, way: Way::Songs(vec![]), before: rows(&["b1", "b2"]) });
+
+        let (first, sure) = m.take_next().unwrap();
+        assert!(!sure);
+        assert!(m.take_next().is_none(), "only one save runs at a time");
+        // First move on A fails while user is already on B: second move on A is dropped, B stays queued.
+        assert!(m.finish_err(first, false, 2, false).is_none());
+
+        let (second, sure) = m.take_next().unwrap();
+        assert_eq!((second.id.as_str(), second.look, sure), ("pl-b", 2, false));
+        // If B fails while still on look 2, it restores B's rows (never A's).
+        let back = m.finish_err(second, true, 2, false).unwrap();
+        assert_eq!(ids(back), ["b1", "b2"]);
+
+        // If B was reloaded (look moved on to 3) before the failure arrives, do not overwrite it.
+        m.push(Job { svc: SP, id: "pl-b".into(), look: 2, way: Way::Songs(vec![]), before: rows(&["b1", "b2"]) });
+        let (stale, _) = m.take_next().unwrap();
+        assert!(m.finish_err(stale, true, 3, false).is_none());
+
+        // Succeeding on move 1 then failing on move 2 of the same playlist restores move 2's before.
+        m.push(Job { svc: SP, id: "pl-c".into(), look: 4, way: Way::Songs(vec![]), before: rows(&["c1", "c2", "c3"]) });
+        m.push(Job { svc: SP, id: "pl-c".into(), look: 4, way: Way::Songs(vec![]), before: rows(&["c2", "c1", "c3"]) });
+        let (one, _) = m.take_next().unwrap();
+        assert!(!m.finish_ok(one.id, one.look));
+        let (two, sure) = m.take_next().unwrap();
+        assert!(sure);
+        let back = m.finish_err(two, true, 4, false).unwrap();
+        assert_eq!(ids(back), ["c2", "c1", "c3"]);
     }
 }

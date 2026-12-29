@@ -84,6 +84,15 @@ impl ChannelPageAsker {
 
 impl McpAsker for ChannelPageAsker {
     fn ask<'a>(&'a self, command: &'a str, value: Option<Value>) -> AskFuture<'a> {
+        struct PendingGuard<'a> {
+            asker: &'a ChannelPageAsker,
+            id: u64,
+        }
+        impl Drop for PendingGuard<'_> {
+            fn drop(&mut self) {
+                self.asker.pending.lock().unwrap().remove(&self.id);
+            }
+        }
         Box::pin(async move {
             let Some(sender) = self.sender.lock().unwrap().clone() else {
                 return json!({ "error": "page_not_ready" });
@@ -91,13 +100,11 @@ impl McpAsker for ChannelPageAsker {
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             let (tx, rx) = oneshot::channel();
             self.pending.lock().unwrap().insert(id, tx);
+            let _guard = PendingGuard { asker: self, id };
             sender(id, command.to_string(), value);
             match tokio::time::timeout(self.timeout, rx).await {
                 Ok(Ok(val)) => val,
-                _ => {
-                    self.pending.lock().unwrap().remove(&id);
-                    json!({ "error": "timeout" })
-                }
+                _ => json!({ "error": "timeout" }),
             }
         })
     }
@@ -179,50 +186,39 @@ impl LocalApiManager {
         let _guard = self.op_lock.lock().await;
         match fn_name {
             "on" => {
-                {
-                    let mut cfg = self.cfg.lock().unwrap();
-                    cfg.on = true;
-                    if cfg.token.is_empty() {
-                        cfg.token = gen_token();
-                    }
-                    save_api_config(&self.cfg_path, &cfg)?;
+                let mut next = self.cfg.lock().unwrap().clone();
+                next.on = true;
+                if next.token.is_empty() {
+                    next.token = gen_token();
                 }
+                save_api_config(&self.cfg_path, &next)?;
+                *self.cfg.lock().unwrap() = next;
                 self.start_server().await;
             }
             "off" => {
-                {
-                    let mut cfg = self.cfg.lock().unwrap();
-                    cfg.on = false;
-                    save_api_config(&self.cfg_path, &cfg)?;
-                }
-                self.stop_server();
+                let mut next = self.cfg.lock().unwrap().clone();
+                next.on = false;
+                save_api_config(&self.cfg_path, &next)?;
+                *self.cfg.lock().unwrap() = next;
+                self.stop_and_wait().await;
             }
             "lan-on" | "lan-off" => {
-                let on = {
-                    let mut cfg = self.cfg.lock().unwrap();
-                    cfg.lan = fn_name == "lan-on";
-                    save_api_config(&self.cfg_path, &cfg)?;
-                    cfg.on
-                };
+                let mut next = self.cfg.lock().unwrap().clone();
+                next.lan = fn_name == "lan-on";
+                save_api_config(&self.cfg_path, &next)?;
+                let on = next.on;
+                *self.cfg.lock().unwrap() = next;
                 // It listens in another place now.
-                self.stop_server();
-                let old = self.runtime.lock().unwrap().task.take();
-                if let Some(mut old) = old {
-                    if tokio::time::timeout(Duration::from_secs(1), &mut old)
-                        .await
-                        .is_err()
-                    {
-                        old.abort();
-                    }
-                }
+                self.stop_and_wait().await;
                 if on {
                     self.start_server().await;
                 }
             }
             "new-token" => {
-                let mut cfg = self.cfg.lock().unwrap();
-                cfg.token = gen_token();
-                save_api_config(&self.cfg_path, &cfg)?;
+                let mut next = self.cfg.lock().unwrap().clone();
+                next.token = gen_token();
+                save_api_config(&self.cfg_path, &next)?;
+                *self.cfg.lock().unwrap() = next;
             }
             "copy-token" => {
                 let tok = self.cfg.lock().unwrap().token.clone();
@@ -252,9 +248,34 @@ impl LocalApiManager {
         rt.error.clear();
     }
 
+    async fn stop_and_wait(&self) {
+        self.stop_server();
+        let old = self.runtime.lock().unwrap().task.take();
+        if let Some(mut old) = old {
+            if tokio::time::timeout(Duration::from_secs(1), &mut old)
+                .await
+                .is_err()
+            {
+                old.abort();
+                let _ = old.await;
+            }
+        }
+    }
+
     async fn start_server(self: &Arc<Self>) {
         if self.runtime.lock().unwrap().shutdown.is_some() {
             return;
+        }
+        // Finish tearing down any previously stopped listener before re-binding the port.
+        let old = self.runtime.lock().unwrap().task.take();
+        if let Some(mut old) = old {
+            if tokio::time::timeout(Duration::from_secs(1), &mut old)
+                .await
+                .is_err()
+            {
+                old.abort();
+                let _ = old.await;
+            }
         }
         let lan = self.cfg.lock().unwrap().lan;
         let bind_addr = SocketAddr::from((

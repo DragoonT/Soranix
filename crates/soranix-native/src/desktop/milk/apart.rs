@@ -39,9 +39,9 @@ pub const CALLED: &str = "--milkdrop=";
 #[derive(Serialize, Deserialize)]
 enum Ask {
     /// Reads this preset and shows it.
-    Show(String),
+    Show(u32, String),
     /// Tries a preset sent in the trailing bytes without saving it.
-    Try(String),
+    Try(u32, String),
     /// The next picture, so many seconds after the last one. The numbers are what sounds now.
     Next { passed: f64, rate: u32, place: Place },
     /// The same picture again: the window or the letters have changed.
@@ -56,7 +56,7 @@ pub enum Says {
     /// It can't, and never will on this computer.
     Unable(String),
     /// The preset that was asked for last is shown now, or why not.
-    Came(Result<(), String>),
+    Came(u32, Result<(), String>),
     /// The picture that was asked for is there.
     Done { slow: bool, changing: bool },
     /// It ended by itself.
@@ -96,6 +96,8 @@ pub struct Apart {
     closing: Arc<AtomicBool>,
     /// It works on a picture: the next one is not asked for before that is done.
     busy: bool,
+    /// Which preset load request is current, so stale replies are discarded.
+    turn: u32,
     words: String,
     /// There was a picture.
     pub drawn: bool,
@@ -137,24 +139,31 @@ impl Apart {
             }
             let _ = says.send(Says::Gone);
         });
-        Ok(Self { child, _together: together, to, from, closing, busy: false, words: String::new(), drawn: false })
+        Ok(Self { child, _together: together, to, from, closing, busy: false, turn: 0, words: String::new(), drawn: false })
     }
     fn ask(&self, ask: Ask, numbers: Vec<u8>) {
         let _ = self.to.send((ask, numbers));
     }
-    pub fn show(&self, id: &str) {
-        self.ask(Ask::Show(id.to_owned()), vec![])
+    pub fn show(&mut self, id: &str) {
+        self.turn = self.turn.wrapping_add(1);
+        self.ask(Ask::Show(self.turn, id.to_owned()), vec![])
     }
-    pub fn try_preset(&self, name: &str, bytes: Vec<u8>) {
-        self.ask(Ask::Try(name.to_owned()), bytes)
+    pub fn try_preset(&mut self, name: &str, bytes: Vec<u8>) {
+        self.turn = self.turn.wrapping_add(1);
+        self.ask(Ask::Try(self.turn, name.to_owned()), bytes)
     }
     /// The next thing it said, if there is one.
     pub fn says(&mut self) -> Option<Says> {
-        let one = self.from.try_recv().ok()?;
-        if matches!(one, Says::Done { .. }) {
-            (self.busy, self.drawn) = (false, true)
+        loop {
+            let one = self.from.try_recv().ok()?;
+            if !keep_reply(&one, self.turn) {
+                continue;
+            }
+            if matches!(one, Says::Done { .. }) {
+                (self.busy, self.drawn) = (false, true)
+            }
+            return Some(one);
         }
-        Some(one)
     }
     /// Whether the last picture is done.
     pub fn free(&self) -> bool {
@@ -278,15 +287,15 @@ fn work(screen: &Screen, out: &mut impl Write) -> Option<()> {
                 Some(p) => screen.letters(p, (wide, high), &dots),
                 None => written = Some((wide, high, dots)),
             },
-            Event::Asked(Ask::Show(id), _) => {
-                turn += 1;
+            Event::Asked(Ask::Show(asked_turn, id), _) => {
+                turn = asked_turn;
                 match &picture {
                     Some(p) => read(id, turn, p, &to),
                     None => waits = Some(Wait::Show(id)),
                 }
             }
-            Event::Asked(Ask::Try(_), bytes) => {
-                turn += 1;
+            Event::Asked(Ask::Try(asked_turn, _), bytes) => {
+                turn = asked_turn;
                 match &picture {
                     Some(p) => read_bytes(bytes, turn, p, &to),
                     None => waits = Some(Wait::Try(bytes)),
@@ -302,7 +311,7 @@ fn work(screen: &Screen, out: &mut impl Write) -> Option<()> {
                         eprintln!("MilkDrop: {wrong}")
                     }
                 });
-                send(out, &Says::Came(came), &[]).ok()?
+                send(out, &Says::Came(of, came), &[]).ok()?
             }
             Event::Asked(Ask::Next { passed, rate, place }, heard) => {
                 let size = Size { w: place.2.max(1), h: place.3.max(1) };
@@ -342,23 +351,29 @@ fn work(screen: &Screen, out: &mut impl Write) -> Option<()> {
         }
     }
 }
+fn keep_reply(one: &Says, turn: u32) -> bool {
+    !matches!(one, Says::Came(of, _) if *of != turn)
+}
 #[test]
 fn what_is_said_arrives_whole() {
     let mut pipe = vec![];
     send(&mut pipe, &Ask::Next { passed: 0.016, rate: 48000, place: (1, -2, 3, 4) }, &[1, 2, 3]).unwrap();
-    send(&mut pipe, &Ask::Show("a \u{2605} \0 name".into()), &[]).unwrap();
-    send(&mut pipe, &Ask::Try("demo".into()), br#"{"baseVals":{}}"#).unwrap();
-    send(&mut pipe, &Says::Came(Err("why".into())), &[]).unwrap();
+    send(&mut pipe, &Ask::Show(1, "a \u{2605} \0 name".into()), &[]).unwrap();
+    send(&mut pipe, &Ask::Try(2, "demo".into()), br#"{"baseVals":{}}"#).unwrap();
+    send(&mut pipe, &Says::Came(2, Err("why".into())), &[]).unwrap();
     let mut from = &pipe[..];
     let (first, numbers) = receive::<Ask>(&mut from).unwrap();
     assert!(matches!(first, Ask::Next { rate: 48000, place: (1, -2, 3, 4), .. }) && numbers == [1, 2, 3]);
-    assert!(matches!(receive::<Ask>(&mut from), Some((Ask::Show(id), _)) if id == "a \u{2605} \0 name"));
+    assert!(matches!(receive::<Ask>(&mut from), Some((Ask::Show(1, id), _)) if id == "a \u{2605} \0 name"));
     assert!(matches!(
         receive::<Ask>(&mut from),
-        Some((Ask::Try(name), bytes)) if name == "demo" && bytes == br#"{"baseVals":{}}"#
+        Some((Ask::Try(2, name), bytes)) if name == "demo" && bytes == br#"{"baseVals":{}}"#
     ));
-    assert_eq!(receive::<Says>(&mut from).unwrap().0, Says::Came(Err("why".into())));
+    assert_eq!(receive::<Says>(&mut from).unwrap().0, Says::Came(2, Err("why".into())));
     assert!(receive::<Says>(&mut from).is_none());
+    assert!(!keep_reply(&Says::Came(1, Ok(())), 2));
+    assert!(keep_reply(&Says::Came(2, Err("why".into())), 2));
+    assert!(keep_reply(&Says::Done { slow: false, changing: false }, 2));
     // Something cut off, or lengths that make no sense: nothing.
     assert!(receive::<Ask>(&mut &pipe[..20]).is_none());
     assert!(receive::<Ask>(&mut &[255u8; 64][..]).is_none())

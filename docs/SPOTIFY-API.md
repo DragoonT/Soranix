@@ -6,8 +6,8 @@ Soranix signs in to Spotify Premium using **Authorization Code with PKCE**. It o
 
 - A **Personal Tier** app (formerly Development Mode) requires the app owner to have **Spotify Premium** and allows at most **5 users** added by hand in Spotify's dashboard.
 - One Personal Tier Client ID cannot serve everyone. Serving the public requires Spotify's **Business Tier** (registered business + verification).
-- Because of that limit, on Windows every user adds a Client ID of their own in step 2 of the Spotify Premium page (see [SPOTIFY-SETUP.md](SPOTIFY-SETUP.md)). A program built with one (`SORANIX_SPOTIFY_CLIENT_ID`) uses that when the user adds none.
-- The shared Client ID is only used for **It isn't in the list? Sign in instead** in step 1, and if Spotify refuses the built-in one for this user.
+- On Windows, the Spotify Premium setup starts by saving your own Client ID. A Client ID provided at build time is filled in for you if you haven't saved one. Soranix keeps an existing sign-in when you update. [Spotify setup guide](SPOTIFY-SETUP.md).
+- On Linux and macOS, **Connect Spotify** can use a Client ID provided at build time (`SORANIX_SPOTIFY_CLIENT_ID`).
 
 ---
 
@@ -21,9 +21,7 @@ Soranix signs in to Spotify Premium using **Authorization Code with PKCE**. It o
    http://127.0.0.1:8888/
    ```
    Do **not** use `localhost` — Spotify only allows explicit loopback IP addresses (`127.0.0.1`).
-5. Under **Which API/SDKs are you planning to use?**, check:
-   - **Web API**
-   - **Web Playback SDK**
+5. Under **Which API/SDKs are you planning to use?**, check **Web API**.
 6. Accept the terms and click **Save**.
 7. Open **Settings -> User Management** and add the name and email of every Spotify account that will sign in with this app (including your own).
 8. Open **Settings -> Basic Information** and copy **only the Client ID** (32 hex characters).

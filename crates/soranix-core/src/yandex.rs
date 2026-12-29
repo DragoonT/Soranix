@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -119,6 +120,7 @@ pub struct YandexClient {
     session: Mutex<Session>,
     liked_ids: Mutex<Vec<LikedTrack>>,
     liked_set: Mutex<HashSet<String>>,
+    liked_loaded: AtomicBool,
     wave_batch_id: Mutex<Option<String>>,
     wave_settings: Mutex<WaveSettings>,
     stream_cache: Mutex<HashMap<String, StreamCacheEntry>>,
@@ -201,9 +203,13 @@ fn may_have_token(address: &str, api_base: &str) -> bool {
     let (Ok(to), Ok(base)) = (url::Url::parse(address), url::Url::parse(api_base)) else {
         return false;
     };
+    if !to.username().is_empty() || to.password().is_some() {
+        return false;
+    }
     let host = to.host_str().unwrap_or("");
     to.origin() == base.origin()
         || to.scheme() == "https"
+            && to.port().is_none()
             && ["yandex.net", "yandex.ru", "yandex.com"].iter().any(|y| {
                 host.strip_suffix(y)
                     .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
@@ -615,6 +621,7 @@ impl YandexClient {
             session: Mutex::new(Session { login, revision: 0 }),
             liked_ids: Mutex::new(Vec::new()),
             liked_set: Mutex::new(HashSet::new()),
+            liked_loaded: AtomicBool::new(false),
             wave_batch_id: Mutex::new(None),
             wave_settings: Mutex::new(wave_settings),
             stream_cache: Mutex::new(HashMap::new()),
@@ -647,6 +654,7 @@ impl YandexClient {
     fn clear_caches(&self) {
         self.liked_ids.lock().unwrap().clear();
         self.liked_set.lock().unwrap().clear();
+        self.liked_loaded.store(false, Ordering::SeqCst);
         *self.wave_batch_id.lock().unwrap() = None;
         self.stream_cache.lock().unwrap().clear();
     }
@@ -905,8 +913,9 @@ impl YandexClient {
             total = total.max(res["playlists"]["total"].as_u64().unwrap_or(0) as usize);
         }
 
-        let has_more = (page + 1) * SEARCH_PAGE_SIZE < total && !items.is_empty();
-        let next = has_more.then(|| (page + 1).to_string());
+        let next_page = page.saturating_add(1);
+        let has_more = next_page.saturating_mul(SEARCH_PAGE_SIZE) < total && !items.is_empty();
+        let next = has_more.then(|| next_page.to_string());
         Ok(PageResult { items, next })
     }
 
@@ -964,8 +973,12 @@ impl YandexClient {
             })
             .collect();
         let _session = self.current(revision)?;
-        *self.liked_ids.lock().unwrap() = ids.clone();
-        *self.liked_set.lock().unwrap() = ids.iter().map(|row| row.id.clone()).collect();
+        // Only a recognized list can establish that the account has no likes.
+        if arr.is_some() {
+            *self.liked_ids.lock().unwrap() = ids.clone();
+            *self.liked_set.lock().unwrap() = ids.iter().map(|row| row.id.clone()).collect();
+            self.liked_loaded.store(true, Ordering::SeqCst);
+        }
         Ok(ids)
     }
 
@@ -1017,7 +1030,7 @@ impl YandexClient {
                 "hasMore": false,
             }));
         }
-        let end = (offset + take).min(total);
+        let end = offset.saturating_add(take).min(total);
         let items = self.liked_tracks(&ids[offset..end], revision).await?;
         let next = (end < total).then(|| end.to_string());
         Ok(json!({
@@ -1370,7 +1383,10 @@ impl YandexClient {
             )
             .await
         {
-            if let Some(dl_url) = res["downloadUrl"].as_str().filter(|s| !s.is_empty()) {
+            if let Some(dl_url) = res["downloadUrl"]
+                .as_str()
+                .filter(|s| may_have_token(s, &self.api_base))
+            {
                 if let Ok(resp) = self
                     .client
                     .get(dl_url)
@@ -1429,9 +1445,13 @@ impl YandexClient {
         if id.is_empty() {
             return Ok(false);
         }
-        if self.liked_set.lock().unwrap().is_empty() {
-            let _ = self.load_liked_ids().await?;
+        let loaded = self.liked_loaded.load(Ordering::SeqCst);
+        let liked = self.liked_set.lock().unwrap().contains(&id);
+        if liked || loaded {
+            return Ok(liked);
         }
+        // A local like can fill part of the cache before the account's list is loaded.
+        self.load_liked_ids().await?;
         Ok(self.liked_set.lock().unwrap().contains(&id))
     }
 
@@ -1564,7 +1584,7 @@ impl YandexClient {
             let direct = info["downloadInfo"]["url"]
                 .as_str()
                 .or_else(|| info["url"].as_str())
-                .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+                .filter(|s| may_have_token(s, &self.api_base));
             if let Some(url) = direct {
                 let kbps = info["downloadInfo"]["bitrate"]
                     .as_u64()
@@ -1601,7 +1621,7 @@ impl YandexClient {
         for item in list {
             let Some(raw_url) = item["downloadInfoUrl"]
                 .as_str()
-                .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+                .filter(|s| may_have_token(s, &self.api_base))
             else {
                 continue;
             };
@@ -1654,6 +1674,13 @@ impl YandexClient {
             let Some((host, path, ts_s, s)) = parsed else {
                 continue;
             };
+            if host.contains(['/', '\\', '?', '#', '@'])
+                || host.chars().any(char::is_whitespace)
+                || ts_s.contains(['/', '\\', '?', '#'])
+                || ts_s.chars().any(char::is_whitespace)
+            {
+                continue;
+            }
             let normalized_path = if path.starts_with('/') {
                 path
             } else {
@@ -1668,6 +1695,9 @@ impl YandexClient {
                 "get-mp3"
             };
             let url = format!("https://{host}/{prefix}/{md5}/{ts_s}{normalized_path}");
+            if !may_have_token(&url, &self.api_base) {
+                continue;
+            }
             let kbps = item["bitrateInKbps"].as_u64().map(|n| n as u32);
             let _session = self.current(revision)?;
             self.remember_stream(id.clone(), url.clone(), kbps);
@@ -1926,8 +1956,11 @@ mod tests {
         assert!(!ok("http://storage.mds.yandex.net/x"));
         assert!(!ok("https://notyandex.net/x"));
         assert!(!ok("https://yandex.net.example.org/x"));
+        assert!(!ok("https://user:pass@storage.mds.yandex.net/x"));
+        assert!(!ok("https://storage.mds.yandex.net:8443/x"));
         assert!(!ok("nothing"));
         assert!(may_have_token("http://127.0.0.1:9/x", "http://127.0.0.1:9"));
+        assert!(!may_have_token("http://127.0.0.1:10/x", "http://127.0.0.1:9"));
     }
 
     #[test]

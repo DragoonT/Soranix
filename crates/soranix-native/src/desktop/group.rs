@@ -5,7 +5,9 @@ pub(super) struct WindowGroup {
     pub visible: RefCell<Option<Vec<bool>>>,
     comments: Cell<bool>,
     milk: Cell<bool>,
+    small: Cell<bool>,
     background: Cell<bool>,
+    parking: Cell<bool>,
     raising: Cell<bool>,
     last_raise: Cell<Option<std::time::Instant>>,
 }
@@ -69,9 +71,11 @@ impl App {
         self.group
             .visible
             .replace(Some(self.windows.iter().map(|w| w.is_visible()).collect()));
+        self.group.parking.set(true);
         for w in &self.windows[1..] {
             w.hide()
         }
+        self.group.small.set(self.small_window().is_some_and(|w| w.is_visible()));
         self.park_small(true);
         if let Some(w) = self.now.comments.get() {
             self.group.comments.set(w.is_visible());
@@ -81,8 +85,12 @@ impl App {
             self.group.milk.set(w.is_visible());
             w.hide()
         }
+        self.group.parking.set(false);
     }
     pub(super) fn minimize_group(&self) {
+        if self.group.visible.borrow().is_some() {
+            return;
+        }
         self.park_panels();
         self.windows[0].iconify()
     }
@@ -96,25 +104,32 @@ impl App {
         let main = &self.windows[0];
         main.show();
         main.deiconify();
+        self.fit_saved_panel(0);
         self.restore_panels();
         self.raise_group();
         main.present();
     }
     fn restore_panels(self: &Rc<Self>) {
-        if self.group.background.get() {
+        if self.group.background.get() || self.group.parking.get() {
             return;
         }
         let Some(snapshot) = self.group.visible.take() else {
             return;
         };
-        for (w, visible) in self.windows.iter().zip(snapshot).skip(1) {
+        for (i, (w, visible)) in self.windows.iter().zip(snapshot).enumerate().skip(1) {
             if visible {
                 show_again(w);
                 w.deiconify();
+                self.fit_saved_panel(i);
                 lift(w)
             }
         }
-        self.park_small(self.mini.borrow().is_some());
+        if self.group.small.replace(false) && self.mini.borrow().is_none() {
+            self.park_small(false);
+            if let Some(w) = self.small_window().filter(|w| w.is_visible()) {
+                fit_window(w, w.position(), w.size());
+            }
+        }
         if self.group.comments.replace(false) {
             if let Some(w) = self.now.comments.get() {
                 show_again(w);
@@ -142,10 +157,12 @@ impl App {
                     if e.new_window_state().contains(WindowState::ICONIFIED) {
                         a.park_panels()
                     } else {
+                        a.fit_saved_panel(0);
                         a.restore_panels();
                         a.raise_group();
                         a.blink();
                         a.run_now_button();
+                        a.wake_modern();
                     }
                 }
             }
@@ -161,7 +178,7 @@ impl App {
         // without calling present() on skip-taskbar panels.
         let weak = Rc::downgrade(self);
         main.connect_is_active_notify(move |w| {
-            if w.is_active() {
+            if w.is_active() && w.window().is_none_or(|win| !win.state().contains(WindowState::ICONIFIED)) {
                 if let Some(a) = weak.upgrade() {
                     a.restore_panels();
                     a.raise_group();

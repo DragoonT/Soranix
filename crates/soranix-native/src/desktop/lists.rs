@@ -90,7 +90,298 @@ fn while_open(d: &gtk::Dialog, f: impl Fn() + 'static) {
 /// The row under the pointer.
 pub(super) fn row_under(tree: &gtk::TreeView, (x, y): (f64, f64)) -> Option<usize> {
     let path = tree.path_at_pos(x as i32, y as i32)?.0?;
-    Some(path.indices()[0] as usize)
+    path.indices()
+        .first()
+        .copied()
+        .and_then(|i| usize::try_from(i).ok())
+}
+
+pub(super) struct Upcoming {
+    pub table: Table,
+    panel: gtk::Box,
+    heading: gtk::Label,
+    shown: RefCell<UpcomingRows>,
+}
+
+#[derive(Default)]
+struct UpcomingRows {
+    version: Option<u64>,
+    rows: Vec<usize>,
+    total: u64,
+}
+
+#[derive(Clone, Copy)]
+enum UpcomingMove {
+    Earlier,
+    Later,
+    First,
+    Last,
+}
+
+impl UpcomingRows {
+    fn matches(&self, q: &Queue) -> bool {
+        self.version == Some(q.version) && self.rows == q.upcoming()
+    }
+
+    fn read(&mut self, q: &Queue) {
+        self.version = Some(q.version);
+        self.rows.clear();
+        self.rows.extend_from_slice(q.upcoming());
+        self.total = self.rows.iter().map(|&i| q.tracks[i].dur).fold(0, u64::saturating_add);
+    }
+
+    fn row(&self, q: &Queue, at: usize) -> Option<usize> {
+        self.current_rows(q).get(at).copied()
+    }
+
+    fn current_rows(&self, q: &Queue) -> &[usize] {
+        if self.matches(q) {
+            &self.rows
+        } else {
+            &[]
+        }
+    }
+
+    fn move_song(&self, q: &mut Queue, at: usize, how: UpcomingMove) -> Option<usize> {
+        let len = self.current_rows(q).len();
+        if at >= len {
+            return None;
+        }
+        let to = match how {
+            UpcomingMove::Earlier => at.checked_sub(1)?,
+            UpcomingMove::Later => at + 1,
+            UpcomingMove::First => 0,
+            UpcomingMove::Last => len - 1,
+        };
+        if to >= len || at == to {
+            return None;
+        }
+        q.move_next(at, to);
+        Some(to)
+    }
+}
+
+impl Upcoming {
+    fn new(app: &Rc<App>) -> Self {
+        let table = Table::new(false);
+        table.scroll.set_widget_name("list-scroll");
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let heading = gtk::Label::new(None);
+        heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        panel.pack_start(&heading, false, false, 3);
+        panel.pack_start(&table.scroll, true, true, 0);
+        let view = app.views[2].clone();
+        table.tree.selection().connect_changed(move |_| view.queue_draw());
+        let a = Rc::downgrade(app);
+        panel.connect_map(move |_| {
+            if let Some(a) = a.upgrade() {
+                a.refresh_up_next(&a.p.borrow().queue)
+            }
+        });
+        let a = Rc::downgrade(app);
+        table.tree.connect_row_activated(move |_, path, _| {
+            if let (Some(a), [i, ..]) = (a.upgrade(), path.indices().as_slice()) {
+                let row = a.up_next_row(*i as usize);
+                if let Some(row) = row {
+                    a.play_row(row, true)
+                }
+            }
+        });
+        let a = Rc::downgrade(app);
+        table.tree.connect_button_press_event(move |tree, e| {
+            if e.button() != 3 {
+                return Propagation::Proceed;
+            }
+            let Some((a, i)) = a.upgrade().zip(row_under(tree, e.position())) else {
+                return Propagation::Proceed;
+            };
+            let selection = tree.selection();
+            let path = gtk::TreePath::from_indicesv(&[i as i32]);
+            if !selection.path_is_selected(&path) {
+                selection.unselect_all();
+                selection.select_path(&path);
+            }
+            let rows = a.playlist_picks(&a.p.borrow().queue);
+            a.song_menu(rows, true);
+            Propagation::Stop
+        });
+        Self { table, panel, heading, shown: Default::default() }
+    }
+
+    pub(super) fn caption(&self, language: usize) {
+        let title = if self.shown.borrow().rows.is_empty() { "Up Next is empty" } else { "Up Next" };
+        self.heading.set_text(&popup::tr(language, title));
+    }
+}
+
+impl App {
+    pub(super) fn up_next_on(&self) -> bool {
+        self.cfg.borrow().playlist_up_next
+    }
+
+    pub(super) fn set_playlist_view(self: &Rc<Self>, up_next: bool) {
+        self.cfg.borrow_mut().playlist_up_next = up_next;
+        self.show_playlist_view();
+        self.playlist_table().tree.grab_focus();
+        self.save();
+    }
+
+    pub(super) fn show_playlist_view(self: &Rc<Self>) {
+        if self.up_next_on() {
+            let up = self.up_next.get_or_init(|| {
+                let up = Upcoming::new(self);
+                self.playlist_view.add(&up.panel);
+                up.panel.show_all();
+                up
+            });
+            up.table.wear_like(&self.playlist);
+            self.playlist_view.set_visible_child(&up.panel);
+        } else {
+            self.playlist_view.set_visible_child(&self.playlist.scroll);
+        }
+        self.views[2].queue_draw();
+    }
+
+    pub(super) fn show_current_song(self: &Rc<Self>) {
+        let row = self.p.borrow().queue.index();
+        let Some(row) = row else { return };
+        if self.up_next_on() {
+            self.set_playlist_view(false);
+        }
+        self.playlist.select(row);
+    }
+
+    pub(super) fn playlist_table(&self) -> &Table {
+        self.up_next.get().filter(|_| self.up_next_on()).map_or(&self.playlist, |up| &up.table)
+    }
+
+    fn up_next_row(&self, at: usize) -> Option<usize> {
+        let p = self.p.borrow();
+        self.up_next.get()?.shown.borrow().row(&p.queue, at)
+    }
+
+    pub(super) fn playlist_picks(&self, q: &Queue) -> Vec<usize> {
+        let picked = self.playlist_table().selected();
+        if let Some(up) = self.up_next.get().filter(|_| self.up_next_on()) {
+            let shown = up.shown.borrow();
+            if picked.is_empty() {
+                return vec![];
+            }
+            let rows = shown.current_rows(q);
+            return picked.into_iter().filter_map(|i| rows.get(i).copied()).collect();
+        }
+        picked
+    }
+
+    pub(super) fn up_next_duration(&self) -> Option<u64> {
+        self.up_next.get().filter(|_| self.up_next_on()).map(|up| up.shown.borrow().total)
+    }
+
+    pub(super) fn refresh_up_next(&self, q: &Queue) {
+        let Some(up) = self.up_next.get().filter(|up| up.panel.is_mapped()) else {
+            return;
+        };
+        let mut shown = up.shown.borrow_mut();
+        if shown.matches(q) {
+            return;
+        }
+        shown.read(q);
+        up.table.tree.selection().unselect_all();
+        up.table.fill_indices(&q.tracks, &shown.rows);
+        drop(shown);
+        up.caption(self.language());
+    }
+}
+
+#[test]
+fn playlist_up_next_addresses_occurrences_in_the_play_order() {
+    let mut q = Queue::default();
+    let earlier = Track { title: "Earlier".into(), dur: 10, ..Track::empty() };
+    let cover = Track { service: YT, title: "Same recording".into(), dur: 20, ..Track::empty() };
+    let later = Track { title: "Later".into(), dur: 30, ..Track::empty() };
+    q.replace(vec![earlier, later, cover.clone()]);
+    q.toggle_shuffle();
+    q.play_next(vec![cover]);
+    let mut shown = UpcomingRows::default();
+    shown.read(&q);
+    assert_eq!(shown.rows, q.upcoming());
+    let first = shown.row(&q, 0).unwrap();
+    assert_eq!(q.queued(), 1);
+    let other = shown.rows.iter().copied().find(|&i| i != first && q.tracks[i].service == YT).unwrap();
+    assert_eq!(q.tracks[first].title, q.tracks[other].title);
+    let after = shown.rows[1..].to_vec();
+    assert_eq!(shown.total, 70);
+    q.jump(first);
+    assert_eq!(q.upcoming(), after);
+    assert_eq!(shown.row(&q, 0), None);
+    shown.read(&q);
+    assert_eq!(shown.total, 50);
+    q.move_next(0, 1);
+    assert_eq!(shown.row(&q, 0), None);
+    shown.read(&q);
+    assert_eq!(shown.rows, q.upcoming());
+}
+
+#[test]
+fn queue_window_rejects_rows_from_before_a_track_advanced() {
+    let song = |title: &str| Track { title: title.into(), ..Track::empty() };
+    let mut q = Queue::default();
+    q.replace(vec![song("First"), song("Second"), song("Third")]);
+    let mut shown = UpcomingRows::default();
+    shown.read(&q);
+    assert_eq!(shown.current_rows(&q), &[1, 2]);
+    let version = q.version;
+    assert!(q.advance(false, true));
+    assert_eq!(q.version, version, "cursor changes do not change the stored playlist");
+    assert!(shown.current_rows(&q).is_empty());
+    assert_eq!(shown.move_song(&mut q, 0, UpcomingMove::Last), None);
+    assert_eq!(q.version, version);
+    shown.read(&q);
+    assert_eq!(shown.current_rows(&q), &[2]);
+    q.replace(vec![song("New first"), song("New second"), song("New third")]);
+    q.select(1);
+    assert_eq!(q.upcoming(), &[2]);
+    assert!(shown.current_rows(&q).is_empty());
+}
+
+#[test]
+fn queue_window_moves_a_song_to_either_end() {
+    let song = |title: &str| Track { title: title.into(), ..Track::empty() };
+    let titles = |q: &Queue| {
+        q.upcoming().iter().map(|&i| q.tracks[i].title.clone()).collect::<Vec<_>>()
+    };
+    for shuffle in [false, true] {
+        let mut q = Queue::default();
+        q.replace(vec![song("Playing"), song("Second"), song("Third"), song("Fourth")]);
+        if shuffle {
+            q.toggle_shuffle();
+        }
+        let mut shown = UpcomingRows::default();
+        shown.read(&q);
+        let order = titles(&q);
+        assert_eq!(shown.move_song(&mut q, 1, UpcomingMove::First), Some(0));
+        assert_eq!(titles(&q), [order[1].as_str(), order[0].as_str(), order[2].as_str()]);
+        shown.read(&q);
+        assert_eq!(shown.move_song(&mut q, 0, UpcomingMove::Last), Some(2));
+        assert_eq!(titles(&q), [order[0].as_str(), order[2].as_str(), order[1].as_str()]);
+        shown.read(&q);
+        let version = q.version;
+        assert_eq!(shown.move_song(&mut q, 2, UpcomingMove::Last), None);
+        assert_eq!(shown.move_song(&mut q, 0, UpcomingMove::First), None);
+        assert_eq!(shown.move_song(&mut q, 3, UpcomingMove::First), None);
+        assert_eq!(q.version, version);
+        assert_eq!(q.current().unwrap().title, "Playing");
+        assert!(q.advance(false, true));
+        assert_eq!(q.current().unwrap().title, order[0]);
+    }
+}
+
+#[test]
+fn playlist_up_next_is_opt_in_and_restored_from_settings() {
+    let load = |data| serde_json::from_value::<Settings>(data).unwrap();
+    assert!(!load(json!({})).playlist_up_next);
+    let cfg = load(json!({ "playlist_up_next": true }));
+    assert!(load(serde_json::to_value(cfg).unwrap()).playlist_up_next);
 }
 
 impl App {
@@ -103,7 +394,7 @@ impl App {
         let w = Rows::new(self, NAME, 540, 360);
         let t = Rc::new(Table::new(false));
         // The rows of the list that are shown.
-        let rows: Rc<RefCell<Vec<usize>>> = Default::default();
+        let rows: Rc<RefCell<UpcomingRows>> = Default::default();
         let head = gtk::Label::new(None);
         head.set_xalign(0.);
         head.set_margin(6);
@@ -120,10 +411,41 @@ impl App {
                 },
             )
         };
+        let refresh = {
+            let (a, table, list) = (Rc::downgrade(self), t.clone(), rows.clone());
+            let counted = Cell::new(None);
+            Rc::new(move || {
+                let Some(a) = a.upgrade() else {
+                    return;
+                };
+                let p = a.p.borrow();
+                let next = p.queue.upcoming();
+                let own = p.queue.queued();
+                let changed = !list.borrow().matches(&p.queue);
+                if counted.replace(Some(own)) == Some(own) && !changed {
+                    return;
+                }
+                if changed {
+                    list.borrow_mut().read(&p.queue);
+                    table.tree.selection().unselect_all();
+                    table.fill_indices(&p.queue.tracks, next);
+                }
+                clear.set_sensitive(own > 0);
+                let rest = next.len() - own;
+                head.set_text(&match (own, rest) {
+                    (0, 0) => "Nothing comes next. Right-click a song, then Add to queue.".into(),
+                    (0, n) => format!("{n} to come from the list that plays"),
+                    (q, 0) => format!("{q} added to the queue"),
+                    (q, n) => format!("{q} added to the queue, then {n} from the list that plays"),
+                });
+            })
+        };
         let picked = {
-            let (table, rows) = (t.clone(), rows.clone());
+            let (a, table, rows) = (self.clone(), t.clone(), rows.clone());
             Rc::new(move || -> Vec<usize> {
                 let rows = rows.borrow();
+                let p = a.p.borrow();
+                let rows = rows.current_rows(&p.queue);
                 let all = table.selected().into_iter();
                 all.filter_map(|i| rows.get(i).copied()).collect()
             })
@@ -137,65 +459,45 @@ impl App {
         };
         let go = remove.clone();
         w.button("REMOVE", "Take out the picked songs   (Del)", move || go());
-        let shift = {
-            let (a, table) = (self.clone(), t.clone());
-            Rc::new(move |by: isize| {
+        let reorder = {
+            let (a, table, rows, refresh) = (self.clone(), t.clone(), rows.clone(), refresh.clone());
+            Rc::new(move |how| {
                 let [at] = table.selected()[..] else {
                     a.flash("PICK ONE SONG", 1500);
                     return;
                 };
-                let Some(to) = at.checked_add_signed(by) else {
-                    return;
-                };
-                let n = a.p.borrow().queue.upcoming().len();
-                if to < n {
-                    a.p.borrow_mut().queue.move_next(at, to);
+                let moved = rows.borrow().move_song(&mut a.p.borrow_mut().queue, at, how);
+                if let Some(to) = moved {
                     a.refresh_queue();
+                    refresh();
                     table.select(to)
                 }
             })
         };
-        for (label, tip, by) in [
-            ("UP", "Play it earlier   (Alt+Up)", -1),
-            ("DOWN", "Play it later   (Alt+Down)", 1),
+        for (label, tip, how) in [
+            ("UP", "Move up one place (Alt+Up). Move to the top with Alt+Home.", UpcomingMove::Earlier),
+            ("DOWN", "Move down one place (Alt+Down). Move to the bottom with Alt+End.", UpcomingMove::Later),
         ] {
-            let go = shift.clone();
-            w.button(label, tip, move || go(by));
+            let go = reorder.clone();
+            w.button(label, &popup::tr(self.language(), tip), move || go(how));
         }
-        let (a, table, list) = (Rc::downgrade(self), t.clone(), rows.clone());
-        let seen = Cell::new(None);
-        while_open(&w.d, move || {
-            let Some(a) = a.upgrade() else {
-                return;
-            };
-            let p = a.p.borrow();
-            let next = p.queue.upcoming();
-            let own = p.queue.queued();
-            let now = Some((p.queue.version, next.len(), next.first().copied(), own));
-            if seen.replace(now) == now {
-                return;
-            }
-            table.fill_indices(&p.queue.tracks, next);
-            list.replace(next.to_vec());
-            clear.set_sensitive(own > 0);
-            let rest = next.len() - own;
-            head.set_text(&match (own, rest) {
-                (0, 0) => "Nothing comes next. Right-click a song, then Add to queue.".into(),
-                (0, n) => format!("{n} to come from the list that plays"),
-                (q, 0) => format!("{q} added to the queue"),
-                (q, n) => format!("{q} added to the queue, then {n} from the list that plays"),
-            });
-        });
+        while_open(&w.d, move || refresh());
         let (a, list) = (self.clone(), rows.clone());
         t.tree.connect_row_activated(move |_, path, _| {
-            let row = list.borrow().get(path.indices()[0] as usize).copied();
+            let row = path
+                .indices()
+                .first()
+                .copied()
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| list.borrow().row(&a.p.borrow().queue, i));
             if let Some(row) = row {
                 a.play_row(row, true)
             }
         });
         let (a, list) = (self.clone(), rows);
         t.tree.connect_button_press_event(move |tree, e| {
-            let row = row_under(tree, e.position()).and_then(|i| list.borrow().get(i).copied());
+            let row = row_under(tree, e.position())
+                .and_then(|i| list.borrow().row(&a.p.borrow().queue, i));
             match row {
                 Some(row) if e.button() == 3 => {
                     a.song_menu(vec![row], true);
@@ -206,11 +508,14 @@ impl App {
         });
         t.tree.connect_key_press_event(move |_, e| {
             use gtk::gdk::keys::constants as key;
-            let alt = e.state().contains(gtk::gdk::ModifierType::MOD1_MASK);
+            let alt = gtk::gdk::ModifierType::MOD1_MASK;
+            let alt_only = e.state() & gtk::accelerator_get_default_mod_mask() == alt;
             match e.keyval() {
                 k if k == key::Delete => remove(),
-                k if k == key::Up && alt => shift(-1),
-                k if k == key::Down && alt => shift(1),
+                k if k == key::Up && e.state().contains(alt) => reorder(UpcomingMove::Earlier),
+                k if k == key::Down && e.state().contains(alt) => reorder(UpcomingMove::Later),
+                key::Home | key::KP_Home if alt_only => reorder(UpcomingMove::First),
+                key::End | key::KP_End if alt_only => reorder(UpcomingMove::Last),
                 _ => return Propagation::Proceed,
             }
             Propagation::Stop
@@ -276,7 +581,7 @@ impl App {
                     let mixed = m.tracks.iter().any(|t| Some(t.service) != one);
                     Track {
                         title: m.name.clone(),
-                        dur: m.tracks.iter().map(|t| t.dur).sum(),
+                        dur: m.tracks.iter().map(|t| t.dur).fold(0, u64::saturating_add),
                         service: one.filter(|_| !mixed).unwrap_or(SP),
                         ..Track::empty()
                     }
@@ -414,9 +719,16 @@ impl App {
         let go = play.clone();
         lists.tree.connect_row_activated(move |_, _, _| go(Some(0)));
         let go = play.clone();
-        songs
-            .tree
-            .connect_row_activated(move |_, path, _| go(Some(path.indices()[0] as usize)));
+        songs.tree.connect_row_activated(move |_, path, _| {
+            if let Some(i) = path
+                .indices()
+                .first()
+                .copied()
+                .and_then(|i| usize::try_from(i).ok())
+            {
+                go(Some(i))
+            }
+        });
         // Changes to the songs of the list, from the menu and the keyboard.
         let change = {
             let (a, name, again, s) = (self.clone(), now.clone(), draw.clone(), songs.clone());

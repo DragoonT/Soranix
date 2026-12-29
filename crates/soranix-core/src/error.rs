@@ -9,6 +9,12 @@ pub enum CoreError {
     Auth(String),
 
     #[error("{0}")]
+    Permission(String),
+
+    #[error("{0}")]
+    Unsupported(String),
+
+    #[error("{0}")]
     NotFound(String),
 
     #[error("{0}")]

@@ -43,40 +43,34 @@ The library window now says **Connect your Spotify account**.
 
 ## Spotify Premium
 
-Click the **Spotify Premium** tab. There are three steps, from top to bottom. A step gets a ✓ when it's done, and the next one opens by itself. Click a step's name to open it again.
+On Windows, click the **Spotify Premium** tab. A tick marks a finished step and the next step opens by itself. Click a step's name to read it again.
 
-### 1. Link your Spotify app
+### 1. Your Client ID
 
-**Only the first time**, Spotify's small player needs a key:
+1. Click **Open Spotify for Developers**, then **Create app**. Enter a name and description and select **Web API**.
+2. Use **Copy** to copy the exact Redirect URI, `http://127.0.0.1:8888/`. Add it in Spotify and save the app.
+3. Open **User Management** and add your Spotify account's email address.
+4. Copy the app's **Client ID**, paste it in Soranix and click **Save**.
 
-1. Click **Open the key page**. Accept the terms if it asks, make a key and **copy** it.
-2. Come back to Soranix. It takes the key by itself.
+### 2. Open Spotify
 
-![The key, the first time](spotify-setup/3-key.png)
+Play a song in the Spotify app and open **Connect to a device**. If you use a phone, connect it to the same Wi-Fi as the computer. Then click **Devices are open** in Soranix.
 
-Then link it:
+### 3. Choose Soranix Player
 
-1. Open Spotify with your Premium account and play any song. On a phone, use the same Wi-Fi as the computer, and no VPN.
-2. Click the **devices** icon at the bottom right and choose **Soranix Player**. The song goes quiet; that's right.
+If Soranix asks for a player key, click **Open the key page**, make a key and copy it. Return to Soranix to save it, or use **Paste it myself**. Click **Start it** and choose **Soranix Player** under **Connect to a device** in Spotify. Soranix advances when it sees the player connect.
 
-![Link your Spotify app](spotify-setup/4-link.png)
+### 4. Connect Spotify
 
-*Is it not in the list? Click **It isn't in the list? Sign in instead** and sign in on Spotify's page. That links it too.*
+Click **Connect Spotify**, sign in with the same Premium account and allow access in your browser within three minutes. If you close the browser early, click **Cancel** in Soranix and try **Connect Spotify** again.
 
-### 2. Your Client ID
+### 5. You’re done
 
-1. Open **developer.spotify.com/dashboard** and click **Create app**. Tick **Web API**.
-2. Add the **Redirect URI** that Soranix shows, exactly.
-3. In the app, open **User Management** and add the email of your Spotify account.
-4. Copy the app's **Client ID**, paste it in Soranix and click **Save**. Never copy the *Client secret*: Soranix doesn't need it.
-
-![Your Client ID](spotify-setup/5-client-id.png)
-
-### 3. Connect
-
-Click **Connect Spotify**, sign in with the same Premium account and agree, within 3 minutes. Your library opens. Play a song.
+Click **Go to my library**. Soranix reconnects automatically the next time it starts, even with the Spotify app closed.
 
 > **Keep your key private.** It belongs to your account, so don't send it to anyone or show it in a screenshot. Everyone needs their own.
+
+On Linux and macOS, click **Connect Spotify** on the **Spotify Premium** tab and authorize in your browser. Use **Use my own Developer Client ID** to enter your own app details.
 
 ---
 
@@ -84,13 +78,13 @@ Click **Connect Spotify**, sign in with the same Premium account and agree, with
 
 | What you see | What to do |
 |---|---|
-| "Port 8888 is in use" | Close other music apps (or a second Soranix) and click sign in again. |
-| "Spotify sign-in timed out" | Click sign in again and finish within 3 minutes. |
+| "Port 8888 is in use" | Close the other app using that port and click **Connect Spotify** again. |
+| "Spotify sign-in timed out" | Click **Connect Spotify** again and finish within three minutes. |
 | "This Spotify account has no Premium" | Use the **Spotify Free** tab. |
 | "That isn't a key" | Copy the key again on Spotify's page, then come back to Soranix. Or click **Paste it myself**. |
-| "Spotify didn't let the player in" | Do step 1 again: open Spotify, play any song and choose **Soranix Player** in the list of devices. |
-| "That does not look like a Client ID" | Copy the **Client ID** again, not the app's name or secret. |
-| Spotify refuses the sign-in in step 3 | Check the Redirect URI and that your email is under **User Management**. |
-| Spotify says "Soranix Player: Unavailable" | Soranix isn't running, or it's still starting. Start it and wait a few seconds. |
-| "Spotify's player stopped" | Click **Try again**. If it stops again, click **Remove the key** in step 1 and make a new one. |
+| "Spotify didn't let the player in" | Open **Connect to a device** in Spotify and choose **Soranix Player** again. |
+| "Check the Client ID" | Copy the **Client ID** from the Spotify developer dashboard again. |
+| Spotify refuses the sign-in in step 4 | Check the Redirect URI and that your email is under **User Management**. Return to Soranix and try **Connect Spotify** again. |
+| Spotify says "Soranix Player: Unavailable" | Click **Start it** in step 3 and wait a few seconds. Check that both devices use the same network. |
+| "Spotify's player stopped" | Click **Start it** again. If it keeps stopping, click **Remove the key** in step 3 and make a new one. |
 | You want another account, or Free instead of Premium | Click **Use another account** on this page and do the steps with the other account, or right-click the player and pick **Spotify mode**. |

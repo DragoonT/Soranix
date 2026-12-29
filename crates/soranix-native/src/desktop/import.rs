@@ -14,12 +14,29 @@ struct Wanted {
 /// The cells of a file whose columns are separated by commas, semicolons or tabs.
 fn cells(text: &str) -> Vec<Vec<String>> {
     let text = text.trim_start_matches('\u{feff}');
-    let first = text.lines().next().unwrap_or("");
-    let count = |c: char| first.matches(c).count();
-    let between = match (count(','), count(';'), count('\t')) {
-        (comma, semi, _) if semi > comma => ';',
-        (comma, _, tab) if tab > comma => '\t',
-        _ => ',',
+    let (mut commas, mut semis, mut tabs) = (0, 0, 0);
+    let mut quoted = false;
+    // Count separators in the first record, including when a quoted heading spans lines.
+    let header = text.split_inclusive(['\r', '\n'])
+        .skip_while(|line| line.trim().is_empty())
+        .flat_map(str::chars);
+    for c in header {
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '\r' | '\n' => break,
+            ',' => commas += 1,
+            ';' => semis += 1,
+            '\t' => tabs += 1,
+            _ => {}
+        }
+    }
+    let between = if tabs > commas && tabs > semis {
+        '\t'
+    } else if semis > commas {
+        ';'
+    } else {
+        ','
     };
     let (mut rows, mut row, mut cell, mut quoted) = (vec![], vec![], String::new(), false);
     let mut chars = text.chars().peekable();
@@ -35,11 +52,13 @@ fn cells(text: &str) -> Vec<Vec<String>> {
                 cell.clear();
                 quoted = true
             }
-            '\n' => {
+            '\r' | '\n' => {
+                if c == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
                 row.push(std::mem::take(&mut cell));
                 rows.push(std::mem::take(&mut row))
             }
-            '\r' => {}
             _ if c == between => row.push(std::mem::take(&mut cell)),
             _ => cell.push(c),
         }
@@ -62,16 +81,25 @@ fn words(s: &str) -> Vec<String> {
 fn length(text: &str) -> u64 {
     let text = text.trim();
     if text.contains(':') {
-        let parts = text.split(':').map(|p| p.parse::<f64>().ok());
+        let parts = text
+            .split(':')
+            .map(|p| p.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.));
         let Some(parts) = parts.collect::<Option<Vec<_>>>() else {
             return 0;
         };
+        if parts.len() >= 4 {
+            return 0;
+        }
         let s = parts.iter().fold(0., |s, p| s * 60. + p);
-        return if parts.len() < 4 { s as u64 * 1000 } else { 0 };
+        return if s.is_finite() && s >= 0. {
+            (s * 1000.).round() as u64
+        } else {
+            0
+        };
     }
     match text.parse::<f64>() {
-        Ok(n) if n > 20_000. => n.round() as u64, // (that many are milliseconds already)
-        Ok(n) if n > 0. => (n * 1000.).round() as u64,
+        Ok(n) if n.is_finite() && n > 20_000. => n.round() as u64, // (that many are milliseconds already)
+        Ok(n) if n.is_finite() && n > 0. => (n * 1000.).round() as u64,
         _ => 0,
     }
 }
@@ -122,7 +150,11 @@ fn read(text: &str, name: &str) -> Result<Vec<Wanted>, &'static str> {
                 artist: of(artist),
                 album: of(album),
                 dur: match ms {
-                    Some(_) => of(ms).parse::<f64>().unwrap_or(0.).max(0.) as u64,
+                    Some(_) => of(ms)
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| n.is_finite() && *n > 0.)
+                        .map_or(0, |n| n as u64),
                     None => length(&of(time)),
                 },
                 list: of(list),
@@ -845,6 +877,54 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_import_accepts_carriage_return_record_endings() {
+        let csv = "\u{feff}\r \rTitle;Artist;Notes\rOne;Band;\"with\ra break\"\rTwo;Other;final\r";
+        let tracks = read(csv, "Playlist").unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].title, "One");
+        assert_eq!(tracks[0].artist, "Band");
+        assert_eq!(tracks[1].title, "Two");
+        assert_eq!(tracks[1].artist, "Other");
+        assert_eq!(cells(csv)[1][2], "with\ra break");
+    }
+
+    #[test]
+    fn playlist_import_finds_its_header_after_whitespace_only_lines() {
+        for (separator, blank) in [(';', " \t "), ('\t', "  ")] {
+            let csv = format!(
+                "\u{feff}\r\n{blank}\r\nTrack Name{separator}Artist\r\nSong{separator}Band\r\n"
+            );
+            let tracks = read(&csv, "Playlist").unwrap();
+            assert_eq!(tracks.len(), 1);
+            assert_eq!(tracks[0].title, "Song");
+            assert_eq!(tracks[0].artist, "Band");
+        }
+    }
+
+    #[test]
+    fn playlist_import_ignores_delimiters_inside_quoted_headers() {
+        let comma = concat!(
+            "title,artist,\"Notes; with; separators; and \"\"quotes\"\"\"\r\n",
+            "One,Two,\"three; four\"",
+        );
+        let rows = read(comma, "Test").unwrap();
+        assert_eq!((rows[0].title.as_str(), rows[0].artist.as_str()), ("One", "Two"));
+
+        let tab = "title\tartist\t\"Notes; with; separators;\n and, commas, too,\"\nOne\tTwo\tThree";
+        let rows = read(tab, "Test").unwrap();
+        assert_eq!((rows[0].title.as_str(), rows[0].artist.as_str()), ("One", "Two"));
+    }
+
+    #[test]
+    fn playlist_import_keeps_fractional_seconds_in_clock_times() {
+        let csv = "title,time\nShort,0:00.850\nSong,3:05.125\nLong,1:02:03.250\nSeconds,185.125";
+        let rows = read(csv, "f").unwrap();
+        let durations: Vec<_> = rows.iter().map(|row| row.dur).collect();
+        assert_eq!(durations, [850, 185_125, 3_723_250, 185_125]);
+    }
+
     #[test]
     fn playlist_files() {
         let exportify = "\u{feff}\"Track URI\",\"Track Name\",\"Album Name\",\"Artist Name(s)\",\"Track Duration (ms)\"\r\n\
@@ -869,6 +949,16 @@ mod tests {
         assert_eq!(
             (length("1:00:01"), length("240000"), length("x")),
             (3_601_000, 240_000, 0)
+        );
+        assert_eq!(
+            (
+                length("inf:00"),
+                length("-1:30"),
+                length("1:-30"),
+                length("inf"),
+                length("99999999999999999:00"),
+            ),
+            (0, 0, 0, 0, u64::MAX)
         );
     }
     #[test]

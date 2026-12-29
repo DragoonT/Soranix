@@ -2,6 +2,7 @@ use super::*;
 use gtk::cairo;
 use local::Take;
 use std::collections::{HashMap, HashSet};
+pub(super) const HEADER_RIGHT: i32 = 254;
 pub struct SpotifyLogin {
     pub(super) scroll: gtk::ScrolledWindow,
     tab_free: gtk::Button,
@@ -153,7 +154,55 @@ impl Source {
         args[at] = json!(next);
         args
     }
+
+    fn for_refresh(self, previous: Option<Self>) -> Self {
+        // A continuation extends the current view. Refresh still starts where that view began.
+        previous.unwrap_or(self)
+    }
 }
+
+#[test]
+fn library_refresh_starts_from_the_first_page_after_loading_more() {
+    let first = Source {
+        op: "findPage",
+        args: vec![json!("river"), json!("albums"), Value::Null],
+        name: "Search: river".into(),
+        cover: None,
+        album: None,
+    }
+    .for_refresh(None);
+    let page_two = Source { args: first.page("50"), ..first.clone() };
+    assert_eq!(page_two.args[2], json!("50"));
+    let refresh = page_two.for_refresh(Some(first));
+    let page_three = Source { args: refresh.page("100"), ..refresh.clone() };
+    let refresh = page_three.for_refresh(Some(refresh));
+    assert_eq!(refresh.args, [json!("river"), json!("albums"), Value::Null]);
+    assert_eq!(refresh.page("150")[2], json!("150"));
+}
+
+fn append_results(rows: &mut Vec<Track>, mut more: Vec<Track>) {
+    let seen: HashSet<_> = rows.iter().map(|t| (t.kind.as_str(), t.id.as_str())).collect();
+    more.retain(|t| !seen.contains(&(t.kind.as_str(), t.id.as_str())));
+    rows.extend(more);
+}
+
+#[test]
+fn later_library_results_keep_items_with_the_same_id_of_another_kind() {
+    let result = |kind: &str, id: &str| Track {
+        service: 1,
+        kind: kind.into(),
+        id: id.into(),
+        ..Track::empty()
+    };
+    let mut rows = vec![result("album", "17")];
+    append_results(
+        &mut rows,
+        vec![result("album", "17"), result("track", "17"), result("track", "42")],
+    );
+    let keys: Vec<_> = rows.iter().map(|t| (t.kind.as_str(), t.id.as_str())).collect();
+    assert_eq!(keys, [("album", "17"), ("track", "17"), ("track", "42")]);
+}
+
 /// A page of the library to come back to.
 struct View {
     rows: Vec<Track>,
@@ -184,6 +233,8 @@ pub struct Library {
     asked: RefCell<Option<searchcmd::Search>>,
     /// The cards that are on the page, and their pictures.
     cards: RefCell<Vec<(String, glib::WeakRef<gtk::Image>)>>,
+    card_covers: RefCell<Vec<Card>>,
+    pending_card_covers: Cell<usize>,
     tabs: gtk::Box,
     pages: gtk::Stack,
     grid: gtk::FlowBox,
@@ -243,6 +294,7 @@ pub struct Library {
     /// The user sorted the list: this isn't the playlist's own order.
     pub(super) sorted: Cell<bool>,
     pub(super) local_turn: Cell<usize>,
+    pub(super) local_takes: RefCell<Vec<local::PendingTake>>,
     serial: Cell<usize>,
     pending_cover: Cell<usize>,
     requested: RefCell<HashSet<usize>>,
@@ -359,6 +411,8 @@ impl Library {
             mixes: Default::default(),
             asked: Default::default(),
             cards: Default::default(),
+            card_covers: Default::default(),
+            pending_card_covers: Cell::new(0),
             tabs: gtk::Box::new(gtk::Orientation::Horizontal, 3),
             pages: gtk::Stack::new(),
             grid: gtk::FlowBox::new(),
@@ -417,6 +471,7 @@ impl Library {
             within: Default::default(),
             sorted: Default::default(),
             local_turn: Default::default(),
+            local_takes: Default::default(),
             serial: Cell::new(0),
             sortby: Cell::new(0),
             filter: RefCell::new(String::new()),
@@ -487,6 +542,10 @@ impl Library {
         self.show(rows, name);
         self.label_page(name);
     }
+    fn show_bookmarks(&self, rows: Vec<Track>, name: &'static str) {
+        self.request_id();
+        self.show_page(rows, name);
+    }
     fn yandex_discover_message(&self) {
         self.message.set_text(&popup::tr(self.language.get(), YANDEX_DISCOVER_SIGN_IN));
         self.pages.set_visible_child_name("message");
@@ -497,11 +556,15 @@ impl Library {
     pub(super) fn look(&self) -> usize {
         self.serial.get()
     }
+    pub(super) fn rows_version(&self) -> u64 {
+        self.generation.get()
+    }
     pub(super) fn show(&self, rows: Vec<Track>, heading: &str) {
         self.within.set(false);
         self.sorted.set(false);
         self.own_order.take();
         self.cards_mode.set(false);
+        self.card_covers.borrow_mut().clear();
         self.tabs.hide();
         self.pages.set_visible_child_name("rows");
         self.next.take();
@@ -728,6 +791,32 @@ fn year_sort_keeps_unknown_albums_last_in_both_directions() {
         "Artist • 2012", "Artist • 1994", "Another artist • 1994", "No year",
     ]);
 }
+/// Fits tab widths into the available row width without dividing by zero or producing negatives.
+fn tab_widths(widths: &[i32], room: i32) -> Vec<i32> {
+    let room = room.max(1);
+    let all: i64 = widths.iter().map(|&w| i64::from(w.max(1))).sum();
+    widths
+        .iter()
+        .map(|&wide| {
+            let wide = wide.max(1);
+            if all > i64::from(room) {
+                ((i64::from(wide) * i64::from(room)) / all).max(1) as i32
+            } else {
+                wide
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn tab_widths_stay_positive_without_panicking_when_narrow_or_empty() {
+    assert_eq!(tab_widths(&[], -10), Vec::<i32>::new());
+    assert_eq!(tab_widths(&[80, 100], 300), vec![80, 100]);
+    assert_eq!(tab_widths(&[100, 100, 100], 150), vec![50, 50, 50]);
+    assert_eq!(tab_widths(&[100, 100], -20), vec![1, 1]);
+    assert_eq!(tab_widths(&[0, 0], -5), vec![1, 1]);
+}
+
 #[test]
 fn date_added_sorts_real_instants_and_keeps_undated_songs_last() {
     let song = |id: &str, date: Value| Track {
@@ -753,7 +842,9 @@ fn library_translates_pages_and_keeps_added_date_order_as_rows_arrive() {
     let list = Library::new();
     list.pages.add_named(&list.table.scroll, "rows");
     list.language.set(3);
-    list.show_page(vec![], "Favorites");
+    let pending_search = list.request_id();
+    list.show_bookmarks(vec![], "Favorites");
+    assert!(!list.is_current(pending_search));
     assert_ne!(list.heading.text(), "Favorites");
     assert_eq!(list.title(), "Favorites");
     list.show(vec![], "Favorites");
@@ -777,6 +868,9 @@ fn library_translates_pages_and_keeps_added_date_order_as_rows_arrive() {
 }
 /// By title, artist, album, time, release year or the date added. Equal rows keep their order.
 pub(super) fn sort_songs(rows: &mut [Track], by: usize, desc: bool) {
+    sort_song_items(rows, by, desc, |t| t)
+}
+fn sort_song_items<T>(rows: &mut [T], by: usize, desc: bool, song: impl Fn(&T) -> &Track) {
     use std::cmp::Reverse;
     let text = |t: &Track| match by {
         0 => t.title.to_lowercase(),
@@ -784,18 +878,185 @@ pub(super) fn sort_songs(rows: &mut [Track], by: usize, desc: bool) {
         _ => t.album.to_lowercase(),
     };
     match (by, desc) {
-        (0..=2, false) => rows.sort_by_cached_key(text),
-        (0..=2, true) => rows.sort_by_cached_key(|t| Reverse(text(t))),
+        (0..=2, false) => rows.sort_by_cached_key(|t| text(song(t))),
+        (0..=2, true) => rows.sort_by_cached_key(|t| Reverse(text(song(t)))),
         (4, _) => rows.sort_by_cached_key(|t| {
-            let year = searchcmd::album_year(t);
+            let year = searchcmd::album_year(song(t));
             (year.is_none(), year.map_or(0, |y| if desc { u32::MAX - y } else { y }))
         }),
-        (5, false) => rows.sort_by_key(|t| (t.added.is_none(), t.added)),
-        (5, true) => rows.sort_by_key(|t| (t.added.is_none(), Reverse(t.added))),
-        (_, false) => rows.sort_by_key(|t| t.dur),
-        (_, true) => rows.sort_by_key(|t| Reverse(t.dur)),
+        (5, false) => rows.sort_by_key(|t| (song(t).added.is_none(), song(t).added)),
+        (5, true) => rows.sort_by_key(|t| (song(t).added.is_none(), Reverse(song(t).added))),
+        (_, false) => rows.sort_by_key(|t| song(t).dur),
+        (_, true) => rows.sort_by_key(|t| Reverse(song(t).dur)),
     }
 }
+fn song_order(rows: &[Track], by: usize, desc: bool) -> (Vec<usize>, Vec<Track>) {
+    let mut songs: Vec<_> = rows.iter().enumerate().collect();
+    sort_song_items(&mut songs, by, desc, |(_, t)| t);
+    songs.into_iter().map(|(i, t)| (i, t.clone())).unzip()
+}
+
+fn list_hits(rows: &[Track], words: &[&str]) -> Vec<usize> {
+    use std::borrow::Cow;
+    use unicode_normalization::UnicodeNormalization;
+
+    let words: Vec<_> = words.iter().map(|&word| {
+        if word.is_ascii() {
+            Cow::Borrowed(word)
+        } else {
+            Cow::Owned(word.nfc().collect::<String>())
+        }
+    }).collect();
+    let mut text = String::new();
+    rows.iter().enumerate().filter_map(|(i, t)| {
+        text.clear();
+        text.push_str(&t.title);
+        text.push(' ');
+        text.push_str(&t.artist);
+        text.push(' ');
+        text.push_str(&t.album);
+        let lower;
+        let text = if text.is_ascii() {
+            text.make_ascii_lowercase();
+            text.as_str()
+        } else {
+            lower = text.to_lowercase().nfc().collect::<String>();
+            &lower
+        };
+        words.iter().all(|w| text.contains(w.as_ref())).then_some(i)
+    }).collect()
+}
+
+enum ListFind {
+    AtOrAfter,
+    Next,
+    Previous,
+}
+
+const LIST_FIND_HINT: &str = "Enter for next, Shift+Enter for previous, Esc to clear";
+
+/// Match indices are in the order of the displayed rows.
+fn list_match_index(hits: &[usize], selected: Option<usize>, direction: ListFind) -> Option<usize> {
+    let last = hits.len().checked_sub(1)?;
+    let index = match (selected, direction) {
+        (None, ListFind::Previous) => last,
+        (None, _) => 0,
+        (Some(row), ListFind::Previous) => hits.partition_point(|i| *i < row).checked_sub(1).unwrap_or(last),
+        (Some(row), ListFind::Next) => hits.iter().position(|i| *i > row).unwrap_or(0),
+        (Some(row), ListFind::AtOrAfter) => hits.iter().position(|i| *i >= row).unwrap_or(0),
+    };
+    Some(index)
+}
+
+#[test]
+fn list_search_matches_all_words_and_keeps_unicode_lowercase() {
+    let rows = [
+        Track { title: "Night Song".into(), artist: "Heavy Band".into(), ..Track::empty() },
+        Track { title: "ΟΣ".into(), artist: "Björk".into(), album: "Café".into(), ..Track::empty() },
+        Track { title: "Night Song".into(), artist: "Other Band".into(), ..Track::empty() },
+    ];
+    assert_eq!(list_hits(&rows, &["night", "heavy"]), [0]);
+    assert_eq!(list_hits(&rows, &["ος", "björk", "café"]), [1]);
+    assert_eq!(list_hits(&rows, &["song heavy"]), [0]);
+    assert!(list_hits(&rows, &["οσ"]).is_empty());
+}
+
+#[test]
+fn list_search_matches_both_unicode_forms_of_the_same_accent() {
+    let rows = [
+        Track { title: "Cafe\u{301}".into(), artist: "Björk".into(), ..Track::empty() },
+        Track { title: "Cafe".into(), artist: "Bjork".into(), ..Track::empty() },
+    ];
+    assert_eq!(list_hits(&rows, &["café", "bjo\u{308}rk"]), [0]);
+    assert_eq!(list_hits(&rows, &["cafe\u{301}", "björk"]), [0]);
+}
+
+#[test]
+fn list_search_moves_in_both_directions_and_wraps() {
+    use ListFind::*;
+    let hits = [2, 5, 9];
+    assert_eq!(list_match_index(&hits, None, Next), Some(0));
+    assert_eq!(list_match_index(&hits, None, Previous), Some(2));
+    assert_eq!(list_match_index(&hits, Some(5), AtOrAfter), Some(1));
+    assert_eq!(list_match_index(&hits, Some(5), Next), Some(2));
+    assert_eq!(list_match_index(&hits, Some(5), Previous), Some(0));
+    assert_eq!(list_match_index(&hits, Some(7), Previous), Some(1));
+    assert_eq!(list_match_index(&hits, Some(9), Next), Some(0));
+    assert_eq!(list_match_index(&hits, Some(2), Previous), Some(2));
+    assert_eq!(list_match_index(&hits, Some(10), AtOrAfter), Some(0));
+    assert_eq!(list_match_index(&[5], Some(5), Previous), Some(0));
+    assert_eq!(list_match_index(&[], Some(5), Previous), None);
+}
+
+#[test]
+fn sorted_library_rows_keep_their_original_indices() {
+    let rows = ["Late", "Tied", "tied"].map(|title| Track {
+        title: title.into(),
+        added: (title == "Late").then_some(1),
+        ..Track::empty()
+    });
+    let (order, sorted) = song_order(&rows, 0, true);
+    assert_eq!(order, [1, 2, 0]);
+    assert_eq!(sorted.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Tied", "tied", "Late"]);
+    assert_eq!(song_order(&rows, 5, true).0, [0, 1, 2]);
+}
+
+#[test]
+#[ignore = "manual timing on an unmapped GTK table"]
+fn measure_library_5000() {
+    use std::time::Instant;
+    let start = Instant::now();
+    gtk::init().unwrap();
+    let table = Table::new(true);
+    eprintln!("GTK init and Library table: {:.2?}", start.elapsed());
+    let rows: Vec<_> = (0..5000).map(|i| Track {
+        service: YT,
+        id: i.to_string(),
+        title: format!("Song {:04}", i * 997 % 5000),
+        artist: format!("Artist {}", i % 51),
+        album: format!("Album {}{}", i % 97, if i % 8 == 0 { " Café" } else { "" }),
+        cover: format!("cover:{}", i % 97),
+        dur: 123_400 + i as u64 * 100,
+        added: Some(1_700_000_000 + i as i64 * 600),
+        ..Track::empty()
+    }).collect();
+    let median = |name: &str, samples: &mut [Duration]| {
+        samples.sort_unstable();
+        eprintln!("{name}: {:.2?} median, {:.2?} min, {:.2?} max",
+            samples[samples.len() / 2], samples[0], samples[samples.len() - 1]);
+    };
+    let (mut open, mut find, mut sort) = (vec![], vec![], vec![]);
+    let picture = skin::small_pixbuf(&vec![128; 22 * 22 * 3], 22);
+    for _ in 0..21 {
+        let songs = rows.clone();
+        table.fill(&[]);
+        let start = Instant::now();
+        table.fill(&songs);
+        open.push(start.elapsed());
+        table.set_picture(1, &picture);
+        table.select(1);
+
+        let start = Instant::now();
+        let hits = list_hits(&songs, &["song", "artist 23", "café"]);
+        find.push(start.elapsed());
+        assert!(!hits.is_empty());
+
+        let start = Instant::now();
+        let (order, sorted) = song_order(&songs, 0, false);
+        table.reorder(&order);
+        sort.push(start.elapsed());
+        assert_eq!(sorted[0].title, "Song 0000");
+        assert_eq!(table.selected(), [997]);
+        let model = table.tree.model().unwrap();
+        let at = model.iter_nth_child(None, 997).unwrap();
+        assert_eq!(model.value(&at, 1).get::<String>().unwrap(), "Song 0997");
+        assert_eq!(model.value(&at, 5).get::<gtk::gdk_pixbuf::Pixbuf>().unwrap(), picture);
+    }
+    median("5000 rows, fill", &mut open);
+    median("5000 rows, find", &mut find);
+    median("5000 rows, sort and update", &mut sort);
+}
+
 /// The heading above Favorites and Recent.
 const ACROSS: &str = "Across your services";
 const YANDEX_DISCOVER_SIGN_IN: &str =
@@ -836,7 +1097,7 @@ impl App {
                             *t = k.clone()
                         }
                     }
-                    q.version += 1;
+                    q.touch();
                 }
                 a.refresh_queue()
             },
@@ -851,10 +1112,19 @@ impl App {
         let Some((first, last)) = l.table.tree.visible_range() else {
             return;
         };
+        let (Some(start), Some(end)) = (
+            first.indices().first().copied(),
+            last.indices().first().copied(),
+        ) else {
+            return;
+        };
+        let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+            return;
+        };
         let generation = l.generation.get();
         let rows = l.rows.borrow();
         let mut ready = vec![];
-        for i in first.indices()[0] as usize..=last.indices()[0] as usize {
+        for i in start..=end {
             if l.pending_cover.get() >= AT_ONCE {
                 break;
             }
@@ -954,7 +1224,7 @@ impl App {
         let a = self.clone();
         l.query.connect_activate(move |_| {
             if a.lib.within.get() {
-                a.find_within(true)
+                a.find_within(ListFind::Next)
             } else {
                 a.find()
             }
@@ -962,7 +1232,28 @@ impl App {
         let weak = Rc::downgrade(self);
         l.query.connect_changed(move |_| {
             if let Some(a) = weak.upgrade().filter(|a| a.lib.within.get()) {
-                a.find_within(false)
+                a.find_within(ListFind::AtOrAfter)
+            }
+        });
+        let weak = Rc::downgrade(self);
+        l.query.connect_key_press_event(move |query, event| {
+            use glib::Propagation::{Proceed, Stop};
+            use gtk::gdk::{keys::constants as key, ModifierType as Mod};
+            let Some(a) = weak.upgrade().filter(|a| a.lib.within.get()) else {
+                return Proceed;
+            };
+            let modifiers = event.state() & gtk::accelerator_get_default_mod_mask();
+            match event.keyval() {
+                key::Return | key::KP_Enter if modifiers == Mod::SHIFT_MASK => {
+                    a.find_within(ListFind::Previous);
+                    Stop
+                }
+                key::Escape if modifiers.is_empty() && !query.text().is_empty() => {
+                    query.set_text("");
+                    a.status(&popup::tr(a.language(), LIST_FIND_HINT));
+                    Stop
+                }
+                _ => Proceed,
             }
         });
         let weak = Rc::downgrade(self);
@@ -985,8 +1276,14 @@ impl App {
             28,
             26,
         );
-        put(f, &l.heading, x, 64, w - x - 184, 18);
-        put(f, &l.count, x, 81, w - x - 184, 17);
+        put(f, &l.heading, x, 64, w - x - HEADER_RIGHT - 6, 18);
+        put(f, &l.count, x, 81, w - x - HEADER_RIGHT - 6, 17);
+        let a = self.clone();
+        let label = popup::tr(self.language(), "Queue");
+        let queue = button(&label, move || a.queue_window());
+        queue.set_widget_name("queue-shortcut");
+        queue.set_tooltip_text(Some(&popup::tr(self.language(), "Queue window")));
+        put(f, &queue, w - HEADER_RIGHT, 66, 70, 26);
         let a = self.clone();
         let download = plain_button("↓", move || a.download_view());
         download.set_widget_name("download");
@@ -1011,6 +1308,12 @@ impl App {
         l.grid.set_max_children_per_line(8);
         l.grid.set_valign(gtk::Align::Start);
         l.grid.set_widget_name("covers");
+        let weak = Rc::downgrade(self);
+        l.grid.connect_map(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.load_card_covers();
+            }
+        });
         sc.add(&l.grid);
         for list in [&l.table.scroll, &sc] {
             let weak = Rc::downgrade(self);
@@ -1191,6 +1494,10 @@ impl App {
         let a = self.clone();
         #[cfg(windows)]
         {
+            sl.cid_box.set_no_show_all(false);
+            sl.cid_entry.set_width_chars(8);
+            sl.cid_entry.set_placeholder_text(Some(&popup::tr(self.language(), "Client ID")));
+            sl.prem_btn.set_label(&popup::tr(self.language(), "Save"));
             sl.prem_direct_btn.connect_clicked(move |_| a.connect_with_client_id());
             self.build_soloist_setup(&sl.pane_prem, &note, &sl.cid_box, &sl.prem_direct_btn)
         }
@@ -1223,25 +1530,20 @@ impl App {
             }
         });
 
-        let step1 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let s1a = gtk::Label::new(Some("• Open "));
-        s1a.set_widget_name("sp-login-note");
-        let dash = gtk::Button::with_label("developer.spotify.com/dashboard");
+        let lang = self.language();
+        let note = |text| note(&popup::tr(lang, text));
+        let dash = gtk::Button::with_label(&popup::tr(lang, "Open Spotify for Developers"));
         dash.set_widget_name("sp-login-link");
         dash.set_relief(gtk::ReliefStyle::None);
+        dash.set_halign(gtk::Align::Start);
         let a = self.clone();
         dash.connect_clicked(move |_| {
             if !catalog::open("https://developer.spotify.com/dashboard") {
                 a.status("Could not open browser");
             }
         });
-        let s1b = gtk::Label::new(None);
-        s1b.set_markup(" and click <b>Create app</b>. Tick <b>Web API</b> there.");
-        s1b.set_widget_name("sp-login-note");
-        step1.pack_start(&s1a, false, false, 0);
-        step1.pack_start(&dash, false, false, 0);
-        step1.pack_start(&s1b, false, false, 0);
-        sl.cid_box.pack_start(&step1, false, false, 0);
+        sl.cid_box.pack_start(&dash, false, false, 0);
+        sl.cid_box.pack_start(&note("Click <b>Create app</b>. Enter an app name and description, then select <b>Web API</b>."), false, false, 0);
 
         sl.cid_box.pack_start(
             &note("• Add this <b>Redirect URI</b> exactly:"),
@@ -1250,20 +1552,20 @@ impl App {
             0,
         );
         let code_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let code = gtk::Label::new(Some("http://127.0.0.1:8888/"));
+        let code = gtk::Label::new(Some(spotify_auth::REDIRECT));
         code.set_widget_name("sp-login-code");
         code.set_selectable(true);
         code.set_xalign(0.);
-        let copy = gtk::Button::with_label("Copy");
+        let copy = gtk::Button::with_label(&popup::tr(lang, "Copy"));
         copy.set_widget_name("sp-copy-btn");
-        copy.connect_clicked(|b| {
+        copy.connect_clicked(move |b| {
             let cb = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
-            cb.set_text("http://127.0.0.1:8888/");
-            b.set_label("Copied!");
+            cb.set_text(spotify_auth::REDIRECT);
+            b.set_label(&popup::tr(lang, "Copied!"));
             let weak = b.downgrade();
             glib::timeout_add_local_once(Duration::from_millis(1400), move || {
                 if let Some(btn) = weak.upgrade() {
-                    btn.set_label("Copy");
+                    btn.set_label(&popup::tr(lang, "Copy"));
                 }
             });
         });
@@ -1272,13 +1574,13 @@ impl App {
         sl.cid_box.pack_start(&code_row, false, false, 0);
 
         sl.cid_box.pack_start(
-            &note("• In the app, open <b>User Management</b> and add the email of each Spotify account you'll sign in with (yours too)."),
+            &note("Save the app. Under <b>User Management</b>, add the email address for your Spotify account."),
             false,
             false,
             0,
         );
         sl.cid_box.pack_start(
-            &note("• Copy the app's <b>Client ID</b> (not the secret) and paste it here:"),
+            &note("Paste the app’s <b>Client ID</b> here and click <b>Save</b>."),
             false,
             false,
             0,
@@ -1287,6 +1589,10 @@ impl App {
         let saved_cid = self.cfg.borrow().spotify_client_id.clone();
         if !saved_cid.is_empty() {
             sl.cid_entry.set_text(&saved_cid);
+        } else if cfg!(windows) {
+            if let Some(id) = spotify_auth::BUILTIN_SPOTIFY_CLIENT_ID {
+                sl.cid_entry.set_text(id);
+            }
         }
         let a = self.clone();
         sl.cid_entry.connect_activate(move |e| {
@@ -1331,6 +1637,7 @@ impl App {
         put(f, &sl.scroll, 6, 26, w - 12, 430);
         sl.pane_prem.hide();
         sl.dc_box.hide();
+        #[cfg(not(windows))]
         if !sl.cid_shown.get() {
             sl.cid_box.hide();
         }
@@ -1345,7 +1652,7 @@ impl App {
         sl.dc_box.set_no_show_all(true);
         sl.dc_entry.grab_focus();
     }
-    pub(super) fn set_sp_login_tab(&self, free: bool) {
+    pub(super) fn set_sp_login_tab(self: &Rc<Self>, free: bool) {
         let sl = &self.lib.sp_login;
         sl.free_tab.set(free);
         let ctx_f = sl.tab_free.style_context();
@@ -1367,6 +1674,9 @@ impl App {
             ctx_f.remove_class("sp-tab-on");
             sl.pane_free.hide();
             sl.pane_prem.show_all();
+            #[cfg(windows)]
+            self.soloist_page();
+            #[cfg(not(windows))]
             if sl.cid_shown.get() {
                 sl.cid_box.set_no_show_all(false);
                 sl.cid_box.show_all();
@@ -1416,6 +1726,7 @@ impl App {
             } else {
                 sl.pane_free.hide();
                 sl.pane_prem.show_all();
+                #[cfg(not(windows))]
                 if sl.cid_shown.get() {
                     sl.cid_box.set_no_show_all(false);
                     sl.cid_box.show_all();
@@ -1444,7 +1755,7 @@ impl App {
         self.set_sp_login_error(reason.unwrap_or(""));
     }
     pub(super) fn set_sp_login_error(&self, msg: &str) {
-        self.lib.sp_login.err.set_text(msg);
+        self.lib.sp_login.err.set_text(&popup::tr(self.language(), msg));
     }
     pub(super) fn set_sp_login_busy(self: &Rc<Self>, busy: bool) {
         let sl = &self.lib.sp_login;
@@ -1490,27 +1801,38 @@ impl App {
     }
     fn sort_rows(self: &Rc<Self>) {
         let (i, desc) = (self.lib.sortby.get(), self.lib.sort_desc.get());
+        let cards = self.lib.cards_mode.get();
+        let local = self.svc() == 0 && i != 4 && !cards;
+        if !cards && !local {
+            let (order, rows) = {
+                let rows = self.lib.rows.borrow();
+                if !self.lib.sorted.get() {
+                    self.lib.own_order.replace(Some(rows.iter().map(key_of).collect()));
+                }
+                song_order(&rows, i, desc)
+            };
+            self.lib.sorted.set(true);
+            self.lib.moved(&order, rows);
+            return;
+        }
         let rows = {
             let mut rows = self.lib.rows.borrow_mut();
-            if self.svc() == 0 && i != 4 && !self.lib.cards_mode.get() {
+            if local {
                 self.cfg.borrow_mut().local_sort = (i, desc);
                 local::sort(&mut rows, i, desc)
             } else {
-                if !self.lib.sorted.get() && !self.lib.cards_mode.get() {
-                    self.lib.own_order.replace(Some(rows.iter().map(key_of).collect()));
-                }
                 sort_songs(&mut rows, i, desc)
             }
             rows.clone()
         };
         self.lib.requested.borrow_mut().clear();
         self.lib.generation.set(self.lib.generation.get() + 1);
-        if self.lib.cards_mode.get() {
+        if cards {
             let tabs_vis = self.lib.tabs.is_visible();
             let heading = self.lib.heading.text();
             let sub = self.lib.count.text().to_string();
-            let id = self.lib.request_id();
-            self.render_cards_grid(id, &rows);
+            self.lib.request_id();
+            self.render_cards_grid(&rows);
             self.lib.heading.set_text(&heading);
             self.lib.count.set_text(&sub);
             if tabs_vis {
@@ -1924,6 +2246,13 @@ impl App {
         l.left.set_label(&tr("Folder"));
         l.right.set_tooltip_text(Some(&tr("Open files")));
         l.search_button.set_label(&tr("Search"));
+        if let Some(queue) = l.lib_widgets.borrow().iter()
+            .find(|w| w.widget_name() == "queue-shortcut")
+            .and_then(|w| w.downcast_ref::<gtk::Button>())
+        {
+            queue.set_label(&tr("Queue"));
+            queue.set_tooltip_text(Some(&tr("Queue window")));
+        }
         l.place_footer();
     }
     pub fn service(self: &Rc<Self>, svc: usize) {
@@ -2426,36 +2755,24 @@ impl App {
         let songs = !l.cards_mode.get() && !l.rows.borrow().is_empty();
         l.within.set(list && songs);
         if list && songs {
-            self.status("Type to find a song in this list; Enter goes to the next one")
+            self.status(&popup::tr(self.language(), LIST_FIND_HINT))
         } else if list {
             self.status("Open a list of songs to search inside it")
         }
     }
-    /// Goes to the first song of the open list with the typed words, or to the next one.
-    fn find_within(&self, next: bool) {
+    /// Selects a matching song in the open list.
+    fn find_within(&self, direction: ListFind) {
         let l = &self.lib;
         let words = l.query.text().to_lowercase();
         let words: Vec<&str> = words.split_whitespace().collect();
         if words.is_empty() {
             return;
         }
-        let hits: Vec<usize> = {
-            let rows = l.rows.borrow();
-            let fits = |t: &Track| {
-                let text = format!("{} {} {}", t.title, t.artist, t.album).to_lowercase();
-                words.iter().all(|w| text.contains(w))
-            };
-            (0..rows.len()).filter(|i| fits(&rows[*i])).collect()
-        };
-        let from = l
-            .table
-            .selected()
-            .first()
-            .map_or(0, |i| i + usize::from(next));
-        let at = hits.iter().position(|i| *i >= from).unwrap_or(0);
-        match hits.get(at) {
-            Some(row) => {
-                l.table.select(*row);
+        let hits = list_hits(&l.rows.borrow(), &words);
+        let selected = l.table.selected().first().copied();
+        match list_match_index(&hits, selected, direction) {
+            Some(at) => {
+                l.table.select(hits[at]);
                 self.status(&format!("{} of {} in this list", at + 1, hits.len()))
             }
             None => self.status("Nothing in this list matches"),
@@ -2620,18 +2937,18 @@ impl App {
                 };
                 let rows = list.iter().filter_map(ytm::Bookmark::track).collect();
                 drop(c);
-                self.lib.show_page(rows, name)
+                self.lib.show_bookmarks(rows, name)
             }
             "Home" => self.reload(),
             "Recently played" | "Favorite songs" => {
-                let cfg = self.cfg.borrow();
-                let paths = if name == "Recently played" {
-                    &cfg.recent
-                } else {
-                    &cfg.favorites
-                };
-                let all = self.lib.all.borrow();
-                self.lib.show_page(
+                let rows = {
+                    let cfg = self.cfg.borrow();
+                    let paths = if name == "Recently played" {
+                        &cfg.recent
+                    } else {
+                        &cfg.favorites
+                    };
+                    let all = self.lib.all.borrow();
                     paths
                         .iter()
                         .filter_map(|p| {
@@ -2639,9 +2956,9 @@ impl App {
                                 .find(|t| t.uri.to_file_path().ok().as_ref() == Some(p))
                                 .cloned()
                         })
-                        .collect(),
-                    name,
-                )
+                        .collect()
+                };
+                self.lib.show_bookmarks(rows, name)
             }
             "All songs" if self.svc() == 0 => self.local_page("all", ""),
             "Albums" if self.svc() == 0 => self.local_page("albums", ""),
@@ -2853,14 +3170,14 @@ impl App {
             Some(q) => q.to_owned(),
             None => self.lib.query.text().trim().to_owned(),
         };
-        if let Some(link) = links::parse(&q) {
+        if let Some(link) = (!more).then(|| links::parse(&q)).flatten() {
             self.lib.query.set_text("");
             self.play_link(link);
             return;
         }
         if matches!(self.svc(), SP | YT) {
             let next = if more && self.svc() == SP {
-                self.lib.next.take()
+                self.lib.next.borrow().clone()
             } else {
                 None
             };
@@ -3024,10 +3341,7 @@ impl App {
 
                         if append {
                             let mut all = a.lib.rows.borrow().clone();
-                            let seen: HashSet<&str> = all.iter().map(|t| t.id.as_str()).collect();
-                            rows.retain(|t| !seen.contains(t.id.as_str()));
-                            drop(seen);
-                            all.append(&mut rows);
+                            append_results(&mut all, rows);
                             rows = all;
                         }
                         let count = rows.len();
@@ -3045,6 +3359,7 @@ impl App {
                         if let Some(first) = rows.first().filter(|_| made) {
                             source.args = vec![json!(first.station)]
                         }
+                        let previous = if append { a.lib.source_of.take() } else { None };
                         if show_as_cards {
                             a.show_cards(rows, &name, NAMES[svc]);
                         } else if append {
@@ -3053,7 +3368,9 @@ impl App {
                             a.lib.show(rows, &name);
                         }
                         a.lib.next.replace(v["next"].as_str().map(String::from));
-                        a.lib.source_of.replace((op != "logout").then_some(source));
+                        a.lib.source_of.replace(
+                            (op != "logout").then(|| source.for_refresh(previous)),
+                        );
                         a.lib.shown_for.set(svc);
                         if op == "findPage" {
                             a.search_kinds()
@@ -3278,14 +3595,28 @@ impl App {
             },
         );
     }
-    /// Put songs right after the one that plays, in the order they were added.
+    /// Add songs after those already queued.
     pub(super) fn queue_tracks(self: &Rc<Self>, rows: Vec<Track>) {
+        self.add_to_queue(rows, false);
+    }
+    pub(super) fn queue_tracks_first(self: &Rc<Self>, rows: Vec<Track>) {
+        self.add_to_queue(rows, true);
+    }
+    fn add_to_queue(&self, rows: Vec<Track>, first: bool) {
         let n = rows.len();
         if n == 0 {
             self.status("No songs to add");
             return;
         }
-        self.p.borrow_mut().queue.play_next(rows);
+        let mut p = self.p.borrow_mut();
+        if first {
+            if !p.queue.queue_first(rows) {
+                return;
+            }
+        } else {
+            p.queue.play_next(rows);
+        }
+        drop(p);
         self.refresh_queue();
         self.status(&format!(
             "Added {n} {} to queue",
@@ -3368,19 +3699,63 @@ impl App {
             }
             let a = self.clone();
             items.push(("Player menu".into(), Box::new(move || a.menu())));
+            if one.service == SP && one.kind == "playlist" {
+                return self.show_spotify_playlist_menu(items);
+            }
             return menu(items);
         }
+        let has_song_selection = !songs.is_empty() && songs.len() == picked.len();
+        let show_songs = |mut items, player_menu| {
+            self.song_extras(&mut items, &songs);
+            let m = built(items);
+            let language = self.language();
+            self.selection_length_item(&m, &songs, has_song_selection);
+            if !songs.is_empty() {
+                self.share_items(&m, &songs, has_song_selection);
+                if has_song_selection {
+                    let timer = self.sleep_items();
+                    self.translate_menu(&timer);
+                    popup::sub(&m, "Sleep timer", timer);
+                } else {
+                    let label = popup::tr(language, "Sleep timer…");
+                    self.item(&m, &label, |a| popup::show(a.sleep_items()));
+                }
+            }
+            if player_menu {
+                let label = popup::tr(language, "Player menu");
+                self.item(&m, &label, |a| a.menu());
+            }
+            if has_song_selection {
+                self.song_mnemonics(&m);
+            }
+            popup::show(m);
+        };
         let a = self.clone();
         items.push(("Play".into(), Box::new(move || a.use_rows(false))));
         let a = self.clone();
+        let selected_songs = has_song_selection.then(|| songs.clone());
+        let queue_songs = selected_songs.clone();
         items.push((
             "Add to queue".into(),
-            Box::new(move || a.with_all(a.lib.picked_or_all(), |a, rows| a.queue_tracks(rows))),
+            Box::new(move || {
+                let rows = queue_songs.clone().unwrap_or_else(|| a.lib.picked_or_all());
+                a.with_all(rows, |a, rows| a.queue_tracks(rows));
+            }),
         ));
+        if has_song_selection && self.p.borrow().queue.current().is_some() {
+            let (a, rows) = (self.clone(), songs.clone());
+            items.push((
+                popup::tr(self.language(), "Add to front of queue"),
+                Box::new(move || a.queue_tracks_first(rows.clone())),
+            ));
+        }
         let a = self.clone();
         items.push((
             "Add to Soranix playlist".into(),
-            Box::new(move || a.use_rows(true)),
+            Box::new(move || {
+                let rows = selected_songs.clone().unwrap_or_else(|| a.lib.picked_or_all());
+                a.enqueue(rows);
+            }),
         ));
         if !songs.is_empty() {
             let (a, tr) = (self.clone(), songs.clone());
@@ -3399,13 +3774,11 @@ impl App {
         }
         if self.lib.open_mix().is_some() {
             self.mix_items(&mut items, &picked);
-            self.song_extras(&mut items);
-            return menu(items);
+            return show_songs(items, false);
         }
         if svc == SP {
             self.spotify_items(&mut items, &picked, true);
-            self.song_extras(&mut items);
-            return menu(items);
+            return show_songs(items, false);
         }
         if !songs.is_empty() {
             self.like_items(&mut items, &songs, svc)
@@ -3482,10 +3855,7 @@ impl App {
                 Box::new(move || a.select_remote("playlists", ids.clone())),
             ));
         }
-        self.song_extras(&mut items);
-        let a = self.clone();
-        items.push(("Player menu".into(), Box::new(move || a.menu())));
-        menu(items)
+        show_songs(items, true)
     }
     /// A song that shall not play any more stops right away.
     fn skip_if_playing(self: &Rc<Self>, ids: &[String]) {
@@ -3495,18 +3865,12 @@ impl App {
         }
     }
     /// What every service's songs have in their menu.
-    fn song_extras(self: &Rc<Self>, items: &mut Actions) {
-        let songs: Vec<Track> = self
-            .lib
-            .selected()
-            .into_iter()
-            .filter(|t| t.kind == "track")
-            .collect();
+    fn song_extras(self: &Rc<Self>, items: &mut Actions, songs: &[Track]) {
         if songs.is_empty() {
             return;
         }
-        self.download_item(items, &songs);
-        if let [one] = &songs[..] {
+        self.download_item(items, songs);
+        if let [one] = songs {
             if let Some(path) = one.uri.to_file_path().ok().filter(|_| one.service == 0) {
                 let a = self.clone();
                 items.push((
@@ -3529,20 +3893,6 @@ impl App {
                 items.push(("Remove from My music".into(), Box::new(move || a.take_out(&files))))
             }
         }
-        let a = self.clone();
-        items.push((
-            "Share…".into(),
-            Box::new(move || {
-                let m = popup::popup();
-                a.share_items(&m, &songs);
-                popup::show(m)
-            }),
-        ));
-        let a = self.clone();
-        items.push((
-            "Sleep timer…".into(),
-            Box::new(move || popup::show(a.sleep_items())),
-        ));
     }
     /// "Go to album", "Go to artist" and, for Spotify songs that play from YouTube Music, the
     /// choice of another one.
@@ -3887,14 +4237,17 @@ impl App {
             .map(|b| (ui::button_width(&b.label().unwrap_or_default()), b))
             .collect();
         let x = if self.library_width >= 880 { 255 } else { 212 };
-        let room = width - x - 6 - 3 * tabs.len() as i32;
-        let all: i32 = tabs.iter().map(|t| t.0).sum();
-        for (wide, b) in &tabs {
+        let room = width
+            .saturating_sub(x)
+            .saturating_sub(6)
+            .saturating_sub(3i32.saturating_mul(i32::try_from(tabs.len()).unwrap_or(i32::MAX)));
+        let widths: Vec<i32> = tabs.iter().map(|t| t.0).collect();
+        for (wide, (_, b)) in tab_widths(&widths, room).into_iter().zip(&tabs) {
             // (the window would grow to what the name alone would like)
             if let Some(label) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
                 label.set_max_width_chars(1)
             }
-            b.set_size_request(if all > room { wide * room / all } else { *wide }, -1)
+            b.set_size_request(wide, -1)
         }
     }
     /// The kinds of results the service can be searched for.
@@ -3932,13 +4285,14 @@ impl App {
         let services = self.services.clone();
         let a = self.clone();
         self.services.task(
-            async move { services.dispatch(svc, "home", vec![]).await },
+            async move { services.discover(svc).await },
             move |result| {
                 if !a.lib.is_current(id) || a.svc() != svc {
                     return;
                 }
                 match result {
-                    Ok(Value::Array(list)) => {
+                    Ok((Value::Array(list), missing_albums)) => {
+                        let note = "This server does not offer all album lists.";
                         let mut parsed: Vec<NdShelf> = list
                             .iter()
                             .filter_map(|s| {
@@ -3961,13 +4315,16 @@ impl App {
                         }
                         if parsed.is_empty() {
                             a.lib.show_page(vec![], "Discover new music");
-                            a.status("No items available");
+                            a.status(&popup::tr(a.language(), if missing_albums { note } else { "No items available" }));
                             return;
                         }
                         a.lib.nd_shelves.replace(parsed);
                         a.show_nd_shelf(0);
+                        if missing_albums {
+                            a.status(&popup::tr(a.language(), note));
+                        }
                     }
-                    Err(e) => a.status(&services::explain(&e)),
+                    Err(e) => a.status(&popup::tr(a.language(), &services::explain(&e))),
                     _ => a.status("Unable to load Discover."),
                 }
             },
@@ -4047,7 +4404,7 @@ impl App {
     }
     pub(super) fn show_cards(self: &Rc<Self>, rows: Vec<Track>, heading: &str, sub: &str) {
         let l = &self.lib;
-        let id = l.request_id();
+        l.request_id();
         l.show(rows.clone(), heading);
         l.cards_mode.set(true);
         l.count.set_text(sub);
@@ -4056,13 +4413,13 @@ impl App {
             rows.len(),
             if rows.len() == 1 { "item" } else { "items" }
         ));
-        self.render_cards_grid(id, &rows);
+        self.render_cards_grid(&rows);
     }
     pub(super) fn show_cards_page(self: &Rc<Self>, rows: Vec<Track>, name: &'static str, sub: &str) {
         self.show_cards(rows, name, sub);
         self.lib.label_page(name);
     }
-    fn render_cards_grid(self: &Rc<Self>, id: usize, rows: &[Track]) {
+    fn render_cards_grid(self: &Rc<Self>, rows: &[Track]) {
         let l = &self.lib;
         let key = |t: &Track| {
             let kept = t.kind == "shared"; // (these can get another picture)
@@ -4142,10 +4499,8 @@ impl App {
             }
         }
         todo.reverse();
-        let todo = Rc::new(RefCell::new(todo));
-        for _ in 0..AT_ONCE {
-            self.next_card(id, todo.clone());
-        }
+        l.card_covers.replace(todo);
+        self.load_card_covers();
     }
     fn yt_tabs(self: &Rc<Self>, labels: Vec<String>, active: usize, discover: bool) {
         let a = self.clone();
@@ -4165,7 +4520,7 @@ impl App {
         self.lib.shelves.borrow_mut().clear();
         let a = self.clone();
         self.services.task(ytm::discover(), move |result| {
-            if !a.lib.is_current(id) {
+            if !a.lib.is_current(id) || a.svc() != YT {
                 return;
             }
             match result {
@@ -4185,21 +4540,28 @@ impl App {
         self.show_cards(rows.clone(), "Discover new music", "YouTube Music");
         self.yt_tabs(shelves.iter().map(|s| s.0.clone()).collect(), index, true);
     }
-    fn next_card(self: &Rc<Self>, id: usize, todo: Rc<RefCell<Vec<Card>>>) {
-        if !self.lib.is_current(id) {
-            return;
-        }
-        let Some((image, t)) = todo.borrow_mut().pop() else {
-            return;
-        };
-        let (a, service) = (self.clone(), self.services.clone());
-        self.services
-            .task(async move { service.small(&t, 142).await }, move |rgb| {
-                if let (Some(pic), Some(rgb)) = (image.upgrade(), rgb) {
-                    pic.set_from_pixbuf(Some(&skin::small_pixbuf(&rgb, 142)));
+    fn load_card_covers(self: &Rc<Self>) {
+        let l = &self.lib;
+        let generation = l.generation.get();
+        // Keep the waiting covers for when the grid maps again.
+        while l.grid.is_mapped() && l.pending_card_covers.get() < AT_ONCE {
+            let Some((image, t)) = l.card_covers.borrow_mut().pop() else {
+                break;
+            };
+            l.pending_card_covers.set(l.pending_card_covers.get() + 1);
+            let (weak, service) = (Rc::downgrade(self), self.services.clone());
+            self.services.task(async move { service.small(&t, 142).await }, move |rgb| {
+                let Some(app) = weak.upgrade() else { return };
+                let l = &app.lib;
+                l.pending_card_covers.set(l.pending_card_covers.get() - 1);
+                if generation == l.generation.get() {
+                    if let (Some(pic), Some(rgb)) = (image.upgrade(), rgb) {
+                        pic.set_from_pixbuf(Some(&skin::small_pixbuf(&rgb, 142)));
+                    }
                 }
-                a.next_card(id, todo);
+                app.load_card_covers();
             });
+        }
     }
     fn yt_find(self: &Rc<Self>, q: String, filter: usize, append: bool) {
         let l = &self.lib;
@@ -4231,7 +4593,7 @@ impl App {
         let a = self.clone();
         self.services
             .task(ytm::search(q, filter, next), move |result| {
-                if !a.lib.is_current(id) {
+                if !a.lib.is_current(id) || a.svc() != YT {
                     return;
                 }
                 match result {
@@ -4248,7 +4610,11 @@ impl App {
                             rows = old;
                         }
                         let count = rows.len();
-                        a.lib.show(rows, &heading);
+                        if append {
+                            a.lib.show_longer(rows, &heading);
+                        } else {
+                            a.lib.show(rows, &heading);
+                        }
                         a.lib.next.replace(next);
                         a.lib.count.set_text("YouTube Music");
                         a.yt_tabs(
@@ -4314,7 +4680,7 @@ impl App {
                     }
                     Err(e) => {
                         a.lib.next.replace(before);
-                        a.status(e)
+                        a.status(&popup::tr(a.language(), e))
                     }
                 }
             },

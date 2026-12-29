@@ -1,8 +1,97 @@
-//! Reads the settings and the playlist of the last time. A mistake in one of the files must not
+//! Saves and reads the settings and the playlist. A mistake in one of the files must not
 //! cost the rest of it: what can be read stays, the file with the mistake is kept beside it, and
 //! there is a copy from the last good start.
 use super::*;
 use serde::de::DeserializeOwned;
+use std::hash::{Hash, Hasher};
+use std::sync::mpsc;
+
+#[derive(Clone, Copy)]
+struct Written {
+    digest: u64,
+    list_version: u64,
+}
+
+pub(super) struct Writer {
+    written: Written,
+    pending: Option<mpsc::Receiver<Written>>,
+}
+
+impl Writer {
+    pub fn new(list_version: u64) -> Self {
+        Self { written: Written { digest: 0, list_version }, pending: None }
+    }
+
+    pub fn list_version(&self) -> u64 {
+        self.written.list_version
+    }
+
+    /// Only one snapshot can write at a time. Normal saves never wait for the disk.
+    pub fn collect(&mut self, exiting: bool) -> bool {
+        if let Some(pending) = &self.pending {
+            let result = if exiting {
+                pending.recv().map_err(|_| mpsc::TryRecvError::Disconnected)
+            } else {
+                pending.try_recv()
+            };
+            match result {
+                Ok(written) => self.written = written,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => {}
+            }
+            self.pending = None;
+        }
+        true
+    }
+
+    pub fn save(
+        &mut self,
+        rt: &tokio::runtime::Runtime,
+        settings: Settings,
+        list: Option<(SavedQueue, u64)>,
+        exiting: bool,
+    ) {
+        let before = self.written;
+        let write = move || write_state(before, &config(), &queue_file(), &settings, list);
+        if exiting {
+            self.written = write();
+        } else {
+            let (tx, rx) = mpsc::channel();
+            self.pending = Some(rx);
+            rt.spawn_blocking(move || {
+                let _ = tx.send(write());
+            });
+        }
+    }
+}
+
+fn write_state(
+    mut written: Written,
+    settings_path: &Path,
+    queue_path: &Path,
+    settings: &Settings,
+    list: Option<(SavedQueue, u64)>,
+) -> Written {
+    let write = soranix_core::storage::write_private_file;
+    if let Some((list, version)) = list {
+        match serde_json::to_vec(&list).map_err(Into::into).and_then(|data| write(queue_path, &data)) {
+            Ok(()) => written.list_version = version,
+            Err(e) => eprintln!("Playlist: {e}"),
+        }
+    }
+    if let Ok(data) = serde_json::to_vec(settings) {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        data.hash(&mut hash);
+        let digest = hash.finish();
+        if digest != written.digest {
+            match write(settings_path, &data) {
+                Ok(()) => written.digest = digest,
+                Err(e) => eprintln!("Settings: {e}"),
+            }
+        }
+    }
+    written
+}
 
 /// What had to be done to read a file, the worst last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -128,9 +217,68 @@ pub(super) fn read<T: DeserializeOwned + Default>(file: &Path) -> (T, Hurt) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_save_keeps_the_newer_snapshot_waiting_until_exit() {
+        let mut saver = Writer::new(1);
+        let (done, pending) = mpsc::channel();
+        saver.pending = Some(pending);
+        assert!(!saver.collect(false));
+        assert_eq!(saver.list_version(), 1);
+        done.send(Written { digest: 2, list_version: 3 }).unwrap();
+        assert!(saver.collect(true));
+        assert_eq!(saver.list_version(), 3);
+        assert!(saver.pending.is_none());
+    }
+
+    #[test]
+    fn a_failed_playlist_write_can_be_retried_with_newer_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path = dir.path().join("settings.json");
+        let queue_path = dir.path().join("queue.json");
+        std::fs::create_dir(&queue_path).unwrap();
+        let cfg = Settings { volume: 0.25, ..Settings::default() };
+        let written = write_state(
+            Writer::new(0).written, &settings_path, &queue_path, &cfg,
+            Some((SavedQueue::default(), 1)),
+        );
+        assert_eq!(written.list_version, 0);
+        assert_eq!(serde_json::from_slice::<Settings>(&std::fs::read(&settings_path).unwrap()).unwrap().volume, 0.25);
+
+        std::fs::remove_dir(&queue_path).unwrap();
+        let cfg = Settings { volume: 0.75, ..cfg };
+        let written = write_state(
+            written, &settings_path, &queue_path, &cfg, Some((SavedQueue::default(), 2)),
+        );
+        assert_eq!(written.list_version, 2);
+        assert!(queue_path.is_file());
+        assert_eq!(serde_json::from_slice::<Settings>(&std::fs::read(&settings_path).unwrap()).unwrap().volume, 0.75);
+    }
+
     fn song(title: &str) -> Value {
         json!({"service": 0, "id": "", "kind": "track", "artist": "A", "album": "", "dur": 1000,
             "title": title, "cover": "", "uri": "file:///C:/a.mp3"})
+    }
+
+    #[test]
+    fn a_cleared_library_queue_stays_empty_after_restart() {
+        let track = |title| serde_json::from_value::<SavedTrack>(song(title)).unwrap().to_track().unwrap();
+        let mut own_queue = Queue::default();
+        own_queue.replace(vec![track("My song")]);
+        let mut library_queue = Queue::beside(&own_queue, vec![track("Library song")]);
+        library_queue.arrange(&[]);
+
+        let saved = serde_json::to_vec(&SavedQueue::from_queues(&library_queue, Some(&own_queue))).unwrap();
+        let saved: SavedQueue = serde_json::from_slice(&saved).unwrap();
+        let mut active = Queue::default();
+        let own = saved.restore(&mut active);
+        assert!(active.tracks.is_empty());
+        assert_eq!(own.unwrap().tracks[0].title, "My song");
+
+        let old_file = json!({"tracks": [song("Old playlist")]});
+        let saved: SavedQueue = serde_json::from_value(old_file).unwrap();
+        assert!(saved.restore(&mut active).is_none());
+        assert_eq!(active.tracks[0].title, "Old playlist");
     }
     fn full() -> Value {
         json!({

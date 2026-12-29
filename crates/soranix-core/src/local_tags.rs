@@ -1,11 +1,11 @@
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-pub const TAGS_V: u32 = 2;
+pub const TAGS_V: u32 = 3;
 
 pub const PLAYABLE_EXT: &[&str] = &[
     ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wav", ".webm",
@@ -306,8 +306,23 @@ fn parse_mp3(fh: &mut File, size: u64, want_cover: bool, out: &mut RawMeta) {
         };
         let to_read = tag_size.min(cap);
         if let Ok(tag) = read_at(fh, 10, to_read) {
-            let mut pos = 0;
-            while pos + 10 <= tag.len() {
+            let mut pos = if matches!(ver, 3 | 4) && head[5] & 0x40 != 0 {
+                // In v2.3 the size excludes its own four bytes. In v2.4 it includes them.
+                tag.get(..4)
+                    .and_then(|bytes| {
+                        if ver == 3 {
+                            let len = u32_be(bytes) as usize;
+                            (len >= 6).then(|| len.saturating_add(4))
+                        } else {
+                            let len = syncsafe(bytes);
+                            (len >= 6).then_some(len)
+                        }
+                    })
+                    .unwrap_or(tag.len())
+            } else {
+                0
+            };
+            while tag.len().saturating_sub(pos) >= 10 {
                 let id_bytes = &tag[pos..pos + 4];
                 if !id_bytes
                     .iter()
@@ -320,11 +335,14 @@ fn parse_mp3(fh: &mut File, size: u64, want_cover: bool, out: &mut RawMeta) {
                 } else {
                     u32_be(&tag[pos + 4..pos + 8]) as usize
                 };
-                if fsize == 0 || pos + 10 + fsize > tag.len() {
+                let Some(next_pos) = pos.checked_add(10).and_then(|p| p.checked_add(fsize)) else {
+                    break;
+                };
+                if fsize == 0 || next_pos > tag.len() {
                     break;
                 }
-                let frame = &tag[pos + 10..pos + 10 + fsize];
-                pos += 10 + fsize;
+                let frame = &tag[pos + 10..next_pos];
+                pos = next_pos;
 
                 if id_bytes == b"APIC" {
                     out.has_cover = true;
@@ -398,7 +416,7 @@ fn parse_mp3(fh: &mut File, size: u64, want_cover: bool, out: &mut RawMeta) {
     const SR_V2: [u32; 3] = [22050, 24000, 16000];
     const SR_V25: [u32; 3] = [11025, 12000, 8000];
 
-    let probe_len = 16384usize.min(size.saturating_sub(audio_start) as usize);
+    let probe_len = size.saturating_sub(audio_start).min(16384) as usize;
     let Ok(b) = read_at(fh, audio_start, probe_len) else {
         return;
     };
@@ -504,23 +522,28 @@ fn parse_vorbis_comment_block(b: &[u8], out: &mut RawMeta) {
         return;
     }
     let vlen = u32_le(&b[0..4]) as usize;
-    let mut p = 4 + vlen;
-    if p + 4 > b.len() {
+    let Some(mut p) = 4usize.checked_add(vlen) else {
+        return;
+    };
+    if p.checked_add(4).is_none_or(|e| e > b.len()) {
         return;
     }
     let count = u32_le(&b[p..p + 4]) as usize;
     p += 4;
     for _ in 0..count {
-        if p + 4 > b.len() {
+        if p.checked_add(4).is_none_or(|e| e > b.len()) {
             break;
         }
         let clen = u32_le(&b[p..p + 4]) as usize;
         p += 4;
-        if p + clen > b.len() {
+        let Some(next_p) = p.checked_add(clen) else {
+            break;
+        };
+        if next_p > b.len() {
             break;
         }
-        let entry = String::from_utf8_lossy(&b[p..p + clen]);
-        p += clen;
+        let entry = String::from_utf8_lossy(&b[p..next_p]);
+        p = next_p;
         if let Some((k, v)) = entry.split_once('=') {
             vorbis_tag(out, k, v);
         }
@@ -586,19 +609,28 @@ fn parse_flac(fh: &mut File, size: u64, want_cover: bool, out: &mut RawMeta) {
                 if let Ok(b) = read_at(fh, pos, len) {
                     if b.len() >= 32 {
                         let mlen = u32_be(&b[4..8]) as usize;
-                        if 8 + mlen + 4 <= b.len() {
-                            let mime = String::from_utf8_lossy(&b[8..8 + mlen]).to_string();
-                            let dlen_pos = 8 + mlen;
-                            let dlen = u32_be(&b[dlen_pos..dlen_pos + 4]) as usize;
-                            let ilen_pos = dlen_pos + 4 + dlen + 16;
-                            if ilen_pos + 4 <= b.len() {
-                                let ilen = u32_be(&b[ilen_pos..ilen_pos + 4]) as usize;
-                                let istart = ilen_pos + 4;
-                                if istart + ilen <= b.len() {
-                                    out.cover = Some(EmbeddedCover {
-                                        mime,
-                                        data: b[istart..istart + ilen].to_vec(),
-                                    });
+                        if let Some(dlen_pos) = 8usize.checked_add(mlen) {
+                            if dlen_pos.checked_add(4).is_some_and(|e| e <= b.len()) {
+                                let mime = String::from_utf8_lossy(&b[8..dlen_pos]).to_string();
+                                let dlen = u32_be(&b[dlen_pos..dlen_pos + 4]) as usize;
+                                if let Some(ilen_pos) = dlen_pos
+                                    .checked_add(4)
+                                    .and_then(|p| p.checked_add(dlen))
+                                    .and_then(|p| p.checked_add(16))
+                                {
+                                    if let Some(istart) = ilen_pos.checked_add(4) {
+                                        if istart <= b.len() {
+                                            let ilen = u32_be(&b[ilen_pos..istart]) as usize;
+                                            if let Some(iend) = istart.checked_add(ilen) {
+                                                if iend <= b.len() {
+                                                    out.cover = Some(EmbeddedCover {
+                                                        mime,
+                                                        data: b[istart..iend].to_vec(),
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -615,36 +647,52 @@ fn parse_flac(fh: &mut File, size: u64, want_cover: bool, out: &mut RawMeta) {
 }
 
 fn parse_wav(fh: &mut File, size: u64, out: &mut RawMeta) {
-    let Ok(b) = read_at(fh, 0, 4096.min(size as usize)) else {
-        return;
-    };
-    if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
+    let mut file = BufReader::new(fh);
+    let mut riff = [0; 12];
+    if file.read_exact(&mut riff).is_err() || &riff[..4] != b"RIFF" || &riff[8..] != b"WAVE" {
         return;
     }
-    let mut pos = 12usize;
+    let mut left = size.saturating_sub(riff.len() as u64);
     let mut byte_rate = 0u32;
-    let mut data_size = 0u32;
-    while pos + 8 <= b.len() {
-        let id = &b[pos..pos + 4];
-        let len = u32_le(&b[pos + 4..pos + 8]) as usize;
-        pos += 8;
-        if id == b"fmt " && pos + 12 <= b.len() {
-            let sr = u32_le(&b[pos + 4..pos + 8]);
-            byte_rate = u32_le(&b[pos + 8..pos + 12]);
+    // A recorder can put large chunks before the audio. Skip their bodies and bound the scan.
+    for _ in 0..512 {
+        let mut header = [0; 8];
+        if left < 8 || file.read_exact(&mut header).is_err() {
+            break;
+        }
+        left -= 8;
+        let len = u32_le(&header[4..]) as u64;
+        if &header[..4] == b"data" {
+            if byte_rate > 0 {
+                // A copied or interrupted recording can end before its declared data size.
+                out.dur = (len.min(left) as f64 / byte_rate as f64 * 1000.0).round() as u64;
+            }
+            break;
+        }
+        let padded = len + (len & 1);
+        if padded > left {
+            break;
+        }
+        let mut skip = padded;
+        if &header[..4] == b"fmt " && len >= 16 {
+            let mut format = [0; 16];
+            if file.read_exact(&mut format).is_err() {
+                break;
+            }
+            skip -= format.len() as u64;
+            let sr = u32_le(&format[4..8]);
+            byte_rate = u32_le(&format[8..12]);
             if sr > 0 {
                 out.khz = (sr as f64 / 1000.0).round() as u32;
             }
             if byte_rate > 0 {
                 out.kbps = ((byte_rate as f64 * 8.0) / 1000.0).round() as u32;
             }
-        } else if id == b"data" {
-            data_size = len as u32;
+        }
+        left -= padded;
+        if skip > 0 && file.seek_relative(skip as i64).is_err() {
             break;
         }
-        pos += len + (len & 1);
-    }
-    if byte_rate > 0 && data_size > 0 {
-        out.dur = ((data_size as f64 / byte_rate as f64) * 1000.0).round() as u64;
     }
 }
 
@@ -665,8 +713,8 @@ fn walk_mp4_atoms(
         return;
     }
     let mut pos = start;
-    while pos + 8 <= end {
-        let Ok(ah) = read_at(fh, pos, 16.min((end - pos) as usize)) else {
+    while end.saturating_sub(pos) >= 8 {
+        let Ok(ah) = read_at(fh, pos, (end - pos).min(16) as usize) else {
             break;
         };
         if ah.len() < 8 {
@@ -686,11 +734,13 @@ fn walk_mp4_atoms(
         } else {
             len32
         };
-        if len < hdr || pos + len > end {
+        let Some(next) = pos.checked_add(len) else {
+            break;
+        };
+        if len < hdr || next > end {
             break;
         }
         let body = pos + hdr;
-        let next = pos + len;
 
         match name {
             b"moov" | b"udta" | b"ilst" | b"trak" | b"mdia" | b"minf" | b"stbl" => {
@@ -702,7 +752,7 @@ fn walk_mp4_atoms(
                 }
             }
             b"mvhd" => {
-                if let Ok(b) = read_at(fh, body, 32.min((next - body) as usize)) {
+                if let Ok(b) = read_at(fh, body, (next - body).min(32) as usize) {
                     if !b.is_empty() {
                         let ver = b[0];
                         let (ts, dur) = if ver == 1 && b.len() >= 32 {
@@ -724,22 +774,23 @@ fn walk_mp4_atoms(
                     }
                 }
             }
-            b"stsd" if next - body > 40 => {
+            b"stsd" if next - body >= 44 => {
                 if let Ok(b) = read_at(fh, body + 8, 36) {
-                    if b.len() >= 26 {
-                        let sr = u16_be(&b[24..26]) as u32;
-                        if (8000..=192000).contains(&sr) {
-                            out.khz = (sr as f64 / 1000.0).round() as u32;
+                    if b.len() == 36 && u32_be(&b[..4]) >= 36 {
+                        // The audio sample entry stores the sample rate in 16.16 fixed point.
+                        let sr = u32_be(&b[32..36]) as f64 / 65536.0;
+                        if sr >= 8000.0 {
+                            out.khz = (sr / 1000.0).round() as u32;
                         }
                     }
                 }
             }
             _ if depth >= 2 => {
-                let dlen = (next - body) as usize;
+                let dlen = next - body;
                 if name == b"covr" && dlen > 16 {
                     out.has_cover = true;
                     if want_cover && out.cover.is_none() && dlen < 10 * 1024 * 1024 {
-                        if let Ok(b) = read_at(fh, body, dlen) {
+                        if let Ok(b) = read_at(fh, body, dlen as usize) {
                             if b.len() > 16 && &b[4..8] == b"data" {
                                 let dtype = u32_be(&b[8..12]);
                                 let mime = if dtype == 14 {
@@ -755,7 +806,7 @@ fn walk_mp4_atoms(
                         }
                     }
                 } else if dlen > 16 && dlen < 256 * 1024 {
-                    if let Ok(b) = read_at(fh, body, dlen) {
+                    if let Ok(b) = read_at(fh, body, dlen as usize) {
                         if b.len() > 16 && &b[4..8] == b"data" {
                             let payload = &b[16..];
                             match name {
@@ -815,7 +866,7 @@ fn rfind_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn parse_ogg(fh: &mut File, size: u64, out: &mut RawMeta) {
-    let head_len = 65536usize.min(size as usize);
+    let head_len = size.min(65536) as usize;
     let Ok(head) = read_at(fh, 0, head_len) else {
         return;
     };
@@ -829,7 +880,7 @@ fn parse_ogg(fh: &mut File, size: u64, out: &mut RawMeta) {
         out.khz = 48;
     } else if let Some(vi) = find_bytes(&head, b"\x01vorbis") {
         if vi + 16 <= head.len() {
-            sr = u32_le(&head[vi + 12..vi + 16]).max(1);
+            sr = u32_le(&head[vi + 12..vi + 16]);
             if sr == 0 {
                 sr = 44100;
             }
@@ -848,7 +899,7 @@ fn parse_ogg(fh: &mut File, size: u64, out: &mut RawMeta) {
         }
     }
 
-    let tail_len = 65536usize.min(size as usize);
+    let tail_len = size.min(65536) as usize;
     let tail_pos = size.saturating_sub(tail_len as u64);
     if let Ok(tail) = read_at(fh, tail_pos, tail_len) {
         if let Some(last_ogg) = rfind_bytes(&tail, b"OggS") {

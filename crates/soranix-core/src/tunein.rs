@@ -13,7 +13,7 @@ use url::Url;
 use crate::error::{CoreError, CoreResult};
 use crate::http_server::StreamProxyRegistry;
 use crate::models::{Account, NowPlayingInfo, PageResult, Shelf, StreamInfo, Track};
-use crate::radio::{icy_title_fetch, song_on_air};
+use crate::radio::{icy_title_fetch_checked, is_public_url, no_redirect_client, song_on_air};
 use crate::storage::write_private_file;
 
 const OPML_BASE: &str = "https://opml.radiotime.com";
@@ -43,6 +43,7 @@ pub fn clean_name(t: &str) -> String {
 
 pub struct TuneInClient {
     file_path: PathBuf,
+    favorites_write: Mutex<()>,
     client: reqwest::Client,
     ua: String,
     base_url: String,
@@ -74,6 +75,7 @@ impl TuneInClient {
     ) -> Arc<Self> {
         Arc::new(Self {
             file_path: user_data.join("tunein.json"),
+            favorites_write: Mutex::new(()),
             client,
             ua: format!("Soranix/{version}"),
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -199,7 +201,10 @@ impl TuneInClient {
             "Live radio".to_string()
         };
         t.dur = if topic {
-            o.get("topic_duration").and_then(Value::as_u64).unwrap_or(0) * 1000
+            o.get("topic_duration")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .saturating_mul(1000)
         } else {
             0
         };
@@ -484,13 +489,25 @@ impl TuneInClient {
     }
 
     pub async fn like(&self, ids: &[String]) -> CoreResult<bool> {
-        let mut favs = self.load_favs();
+        let mut known: HashSet<_> = self.load_favs().into_iter().map(|t| t.video_id).collect();
+        let mut added = Vec::new();
         for id in ids.iter().rev() {
-            if favs.iter().any(|f| f.video_id == *id) {
-                continue;
+            if known.insert(id.clone()) {
+                let track = self.describe(id).await;
+                known.insert(track.video_id.clone());
+                added.push(track);
             }
-            let tr = self.describe(id).await;
-            favs.insert(0, tr);
+        }
+        if added.is_empty() {
+            return Ok(true);
+        }
+        // Another favorite may have changed while TuneIn was looking up a station.
+        let _write = self.favorites_write.lock().unwrap();
+        let mut favs = self.load_favs();
+        for track in added {
+            if !favs.iter().any(|f| f.video_id == track.video_id) {
+                favs.insert(0, track);
+            }
         }
         self.save_favs(&favs)?;
         Ok(true)
@@ -498,10 +515,68 @@ impl TuneInClient {
 
     pub fn unlike(&self, ids: &[String]) -> CoreResult<bool> {
         let remove: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let _write = self.favorites_write.lock().unwrap();
         let mut favs = self.load_favs();
         favs.retain(|f| !remove.contains(f.video_id.as_str()));
         self.save_favs(&favs)?;
         Ok(true)
+    }
+
+    fn allow_stream_url(&self, u: &Url) -> bool {
+        if !matches!(u.scheme(), "http" | "https")
+            || !u.username().is_empty()
+            || u.password().is_some()
+        {
+            return false;
+        }
+        if is_public_url(u) {
+            return true;
+        }
+        #[cfg(test)]
+        if let Ok(base) = Url::parse(&self.base_url) {
+            if base.scheme() == "http" && u.origin() == base.origin() {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn fetch_playlist_text(&self, url: &str) -> Option<String> {
+        const MAX_PLAYLIST_BYTES: usize = 64 * 1024;
+        let client = no_redirect_client();
+        let mut uri = Url::parse(url).ok()?;
+        for _ in 0..=5 {
+            if !self.allow_stream_url(&uri) {
+                return None;
+            }
+            let mut resp = client
+                .get(uri.clone())
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+                .ok()?;
+            if resp.status().is_redirection() {
+                let loc = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)?
+                    .to_str()
+                    .ok()?;
+                uri = uri.join(loc).ok()?;
+                continue;
+            }
+            if !resp.status().is_success() {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = resp.chunk().await.ok()? {
+                if bytes.len().saturating_add(chunk.len()) > MAX_PLAYLIST_BYTES {
+                    return None;
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            return String::from_utf8(bytes).ok();
+        }
+        None
     }
 
     pub async fn stream(&self, id: &str) -> CoreResult<StreamInfo> {
@@ -520,7 +595,7 @@ impl TuneInClient {
                     && o.get("url")
                         .and_then(Value::as_str)
                         .is_some_and(|u| {
-                            (u.starts_with("http://") || u.starts_with("https://"))
+                            Url::parse(u).is_ok_and(|parsed| self.allow_stream_url(&parsed))
                                 && !not_compat.is_match(u)
                         })
             })
@@ -557,17 +632,14 @@ impl TuneInClient {
             .to_string();
         let pls_re = Regex::new(r"(?i)\.(pls|m3u)(\?|$)").unwrap();
         if media_type != "hls" && pls_re.is_match(&stream_url) {
-            if let Ok(resp) = self
-                .client
-                .get(&stream_url)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-            {
-                if let Ok(text) = resp.text().await {
-                    let url_re = Regex::new(r#"https?://[^\s"'<>]+"#).unwrap();
-                    if let Some(m) = url_re.find(&text) {
-                        stream_url = m.as_str().to_string();
+            if let Some(text) = self.fetch_playlist_text(&stream_url).await {
+                let url_re = Regex::new(r#"https?://[^\s"'<>]+"#).unwrap();
+                for m in url_re.find_iter(&text) {
+                    if let Ok(parsed) = Url::parse(m.as_str()) {
+                        if self.allow_stream_url(&parsed) {
+                            stream_url = parsed.to_string();
+                            break;
+                        }
                     }
                 }
             }
@@ -623,7 +695,9 @@ impl TuneInClient {
         let st_opt = { self.streams.lock().unwrap().get(id).cloned() };
         if let Some(st) = st_opt {
             if !st.hls {
-                if let Some(raw) = icy_title_fetch(&self.client, &st.url, &self.ua).await {
+                if let Some(raw) =
+                    icy_title_fetch_checked(&st.url, &self.ua, |u| self.allow_stream_url(u)).await
+                {
                     let desc = self.describe(id).await;
                     if let Some(mut info) = song_on_air(&raw, &desc.title) {
                         info.kind = Some("song".to_string());
@@ -703,5 +777,209 @@ impl TuneInClient {
             "nowPlaying" => Ok(serde_json::to_value(self.now_playing(&str_arg(0)).await)?),
             _ => Err(CoreError::validation("unknown TuneIn call")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn topic_duration_overflow_saturates() {
+        let dir = tempfile::tempdir().unwrap();
+        let ti = TuneInClient::new(
+            dir.path().to_path_buf(),
+            reqwest::Client::new(),
+            "1.0",
+            Arc::new(|| {}),
+            None,
+        );
+        let track = ti
+            .map_song(
+                &json!({
+                    "type": "audio",
+                    "guide_id": "t99",
+                    "item": "topic",
+                    "text": "Episode 1 (1h)",
+                    "topic_duration": u64::MAX
+                }),
+                "Podcast",
+            )
+            .unwrap();
+        assert_eq!(track.dur, u64::MAX);
+    }
+
+    #[tokio::test]
+    async fn a_slow_favorite_keeps_other_changes_to_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let mock = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", mock.local_addr().unwrap());
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ti = TuneInClient::with_base(
+            dir.path().to_path_buf(), http, "1.0", &base, Arc::new(|| {}), None,
+        );
+        ti.save_favs(&[Track::new("s1", "First")]).unwrap();
+        ti.cache_track(&Track::new("s3", "Third"));
+
+        let slow = {
+            let ti = ti.clone();
+            tokio::spawn(async move { ti.like(&["s2".into()]).await.unwrap() })
+        };
+        let (mut request, _) = tokio::time::timeout(Duration::from_secs(5), mock.accept())
+            .await.unwrap().unwrap();
+        ti.unlike(&["s1".into()]).unwrap();
+        ti.like(&["s3".into()]).await.unwrap();
+
+        let body = json!({"head": {"status": "200"}, "body": []}).to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        );
+        request.write_all(response.as_bytes()).await.unwrap();
+        slow.await.unwrap();
+        let ids: Vec<_> = ti.load_favs().into_iter().map(|track| track.video_id).collect();
+        assert_eq!(ids, ["s2", "s3"]);
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_local_candidates_untrusted_pls_entries_redirects_and_huge_playlists() {
+        let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trap_addr = trap.local_addr().unwrap();
+        let trap_hits = Arc::new(AtomicUsize::new(0));
+        let hits = trap_hits.clone();
+        let trap_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = trap.accept().await {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+
+        let mock = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_base = format!("http://{}", mock.local_addr().unwrap());
+        let mock_base_srv = mock_base.clone();
+        let mock_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = mock.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                if first.contains(" /redir.pls ") {
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/secret.pls\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                    continue;
+                }
+                let (ct, body) = if first.contains("/Describe.ashx") {
+                    (
+                        "application/json",
+                        json!({"head": {"status": "200"}, "body": []}).to_string(),
+                    )
+                } else if first.contains("id=s1&") {
+                    (
+                        "application/json",
+                        json!({
+                            "head": {"status": "200"},
+                            "body": [
+                                {"element": "audio", "url": format!("http://{trap_addr}/trap.mp3"), "reliability": 100, "bitrate": 320, "media_type": "mp3"},
+                                {"element": "audio", "url": "https://stream.example.org/ok.mp3", "reliability": 50, "bitrate": 128, "media_type": "mp3"}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                } else if first.contains("id=s2&") {
+                    (
+                        "application/json",
+                        json!({
+                            "head": {"status": "200"},
+                            "body": [
+                                {"element": "audio", "url": format!("http://{trap_addr}/only-trap.mp3"), "reliability": 100, "bitrate": 128, "media_type": "mp3"}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                } else if first.contains("id=s3&") {
+                    (
+                        "application/json",
+                        json!({
+                            "head": {"status": "200"},
+                            "body": [
+                                {"element": "audio", "url": format!("{mock_base_srv}/mixed.pls"), "reliability": 90, "bitrate": 128, "media_type": "mp3"}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                } else if first.contains("id=s4&") {
+                    (
+                        "application/json",
+                        json!({
+                            "head": {"status": "200"},
+                            "body": [
+                                {"element": "audio", "url": format!("{mock_base_srv}/redir.pls"), "reliability": 90, "bitrate": 128, "media_type": "mp3"}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                } else if first.contains("id=s5&") {
+                    (
+                        "application/json",
+                        json!({
+                            "head": {"status": "200"},
+                            "body": [
+                                {"element": "audio", "url": format!("{mock_base_srv}/huge.pls"), "reliability": 90, "bitrate": 128, "media_type": "mp3"}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                } else if first.contains(" /mixed.pls ") {
+                    (
+                        "audio/x-scpls",
+                        format!(
+                            "[playlist]\nFile1=http://{trap_addr}/secret.mp3\nFile2=https://stream.example.org/from-pls.mp3\n"
+                        ),
+                    )
+                } else if first.contains(" /huge.pls ") {
+                    let mut big = "x".repeat(70 * 1024);
+                    big.push_str("\nFile1=https://stream.example.org/late.mp3\n");
+                    ("audio/x-scpls", big)
+                } else {
+                    ("text/plain", String::new())
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(body.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ti = TuneInClient::with_base(
+            dir.path().to_path_buf(),
+            client,
+            "1.0",
+            &mock_base,
+            Arc::new(|| {}),
+            None,
+        );
+
+        assert_eq!(ti.stream("s1").await.unwrap().url, "https://stream.example.org/ok.mp3");
+        assert!(matches!(ti.stream("s2").await, Err(CoreError::NotFound(_))));
+        assert_eq!(
+            ti.stream("s3").await.unwrap().url,
+            "https://stream.example.org/from-pls.mp3"
+        );
+        assert_eq!(ti.stream("s4").await.unwrap().url, format!("{mock_base}/redir.pls"));
+        assert_eq!(ti.stream("s5").await.unwrap().url, format!("{mock_base}/huge.pls"));
+        assert_eq!(trap_hits.load(Ordering::SeqCst), 0);
+
+        trap_task.abort();
+        mock_task.abort();
     }
 }

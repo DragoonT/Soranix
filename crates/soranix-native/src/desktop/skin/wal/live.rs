@@ -47,6 +47,8 @@ pub enum Act {
     Band(usize, f64),
     /// 0 to 1; let go?
     Seek(f64, bool),
+    /// Jump by this many five-second steps.
+    SeekBy(f64),
     /// 0 bars, 1 the line, 2 nothing.
     VisMode(u8),
     /// The visualizer was clicked, or clicked twice.
@@ -603,7 +605,13 @@ impl Wal {
             return (click, name.map_or(String::new(), |w| w.0.into()));
         }
         let time = me.tag == "text" && me.low("display") == "time";
-        let or = if time { "Click: elapsed / remaining" } else { "" };
+        let or = if me.low("action") == "minimize" {
+            "Minimize"
+        } else if time {
+            "Click: elapsed / remaining"
+        } else {
+            ""
+        };
         (click, me.full("tooltip").unwrap_or(or).into())
     }
     fn mouse_at(&mut self, x: f64, y: f64) {
@@ -751,13 +759,21 @@ impl Wal {
         let song = o.is_some_and(|o| self.objs[o].tag == "text" && self.objs[o].low("display") == "songname");
         self.live.acts.push(if song && self.live.now.has() { Act::SongMenu } else { Act::MainMenu })
     }
-    /// The wheel over one of the equalizer's sliders. `false`: it is for something else.
+    /// Handle a wheel over a seek or equalizer slider.
     pub fn wheel(&mut self, place: Place, x: f64, y: f64, up: bool) -> bool {
         let Some(win) = self.index(place) else { return false };
         let o = self.under(self.live.wins[win].o, x, y);
-        let Some(o) = o.filter(|o| self.objs[*o].tag == "slider" && self.objs[*o].low("action").starts_with("eq_")) else {
+        let Some(o) = o.filter(|o| self.objs[*o].tag == "slider") else {
             return false;
         };
+        let action = self.objs[o].low("action");
+        if action == "seek" {
+            self.live.acts.push(Act::SeekBy(if up { 1. } else { -1. }));
+            return true;
+        }
+        if !action.starts_with("eq_") {
+            return false;
+        }
         let f = self.slid(o, &self.live.now.clone()) + if up { 1. } else { -1. } / 24.;
         self.slide(o, f, false);
         self.objs[o].hold = None;

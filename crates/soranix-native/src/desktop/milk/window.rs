@@ -29,7 +29,7 @@ mod here {
     pub enum Says {
         Open,
         Unable(String),
-        Came(Result<(), String>),
+        Came(u32, Result<(), String>),
         Done { slow: bool, changing: bool },
         Gone,
     }
@@ -41,8 +41,8 @@ mod here {
         pub fn start(_: isize) -> std::io::Result<Self> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
-        pub fn show(&self, _: &str) {}
-        pub fn try_preset(&self, _: &str, _: Vec<u8>) {}
+        pub fn show(&mut self, _: &str) {}
+        pub fn try_preset(&mut self, _: &str, _: Vec<u8>) {}
         pub fn says(&mut self) -> Option<Says> {
             None
         }
@@ -102,27 +102,75 @@ fn span_bounds(a: Bounds, b: Bounds) -> Option<Span> {
     })
 }
 
-fn neighboring_span(w: &gtk::Window) -> Option<Span> {
-    let display = w.display();
-    if !cfg!(windows) && display.type_().name() != "GdkX11Display" {
-        return None;
+#[derive(Clone, Copy)]
+struct DisplayPlace {
+    bounds: Bounds,
+    scale: i32,
+}
+
+impl DisplayPlace {
+    fn of(monitor: &gdk::Monitor) -> Self {
+        let r = monitor.geometry();
+        Self { bounds: (r.x(), r.y(), r.width(), r.height()), scale: monitor.scale_factor() }
     }
-    let window = w.window()?;
-    let here = display.monitor_at_window(&window)?;
-    let bounds = |m: &gdk::Monitor| {
-        let r = m.geometry();
-        (r.x(), r.y(), r.width(), r.height())
-    };
-    let a = bounds(&here);
-    (0..display.n_monitors())
-        .filter_map(|i| display.monitor(i))
-        .filter(|other| *other != here && other.scale_factor() == here.scale_factor())
-        .filter_map(|other| span_bounds(a, bounds(&other)))
+
+    fn span(self, other: Self) -> Option<Span> {
+        if self.scale != other.scale {
+            return None;
+        }
+        span_bounds(self.bounds, other.bounds)
+    }
+}
+
+fn display_pairs(places: &[DisplayPlace]) -> Vec<[usize; 2]> {
+    let mut pairs = vec![];
+    for (i, a) in places.iter().enumerate() {
+        for (j, b) in places.iter().enumerate().skip(i + 1) {
+            if a.span(*b).is_some() {
+                pairs.push([i, j]);
+            }
+        }
+    }
+    pairs
+}
+
+fn span_display(w: &gtk::Window) -> Option<gdk::Display> {
+    let display = w.display();
+    (cfg!(windows) || display.type_().name() == "GdkX11Display").then_some(display)
+}
+
+fn monitors(display: &gdk::Display) -> impl Iterator<Item = gdk::Monitor> + '_ {
+    (0..display.n_monitors()).filter_map(|i| display.monitor(i))
+}
+
+fn neighboring_span(display: &gdk::Display, window: &gdk::Window) -> Option<Span> {
+    let here = display.monitor_at_window(window)?;
+    let a = DisplayPlace::of(&here);
+    monitors(display)
+        .filter(|other| *other != here)
+        .filter_map(|other| a.span(DisplayPlace::of(&other)))
         .max_by_key(|span| {
             let [(ax, ay, aw, ah), (bx, by, bw, bh)] = span.panes;
             // Prefer the display that shares the longest edge.
             (ax + aw).min(bx + bw) - ax.max(bx) + (ay + ah).min(by + bh) - ay.max(by)
         })
+}
+
+fn chosen_span(display: &gdk::Display, window: &gdk::Window, pair: &[gdk::Monitor; 2]) -> Option<Span> {
+    let [a, b] = pair;
+    // A display can be disconnected or moved while the menu is open.
+    let connected: Vec<_> = monitors(display).collect();
+    if !connected.contains(a) || !connected.contains(b) {
+        return None;
+    }
+    let here = display.monitor_at_window(window);
+    // Prefer the window's display for overlays when either pane could hold them.
+    let (a, b) = if here.as_ref() == Some(b) || (here.as_ref() != Some(a) && b.is_primary()) {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    DisplayPlace::of(a).span(DisplayPlace::of(b))
 }
 
 /// What is kept in the settings.
@@ -176,7 +224,7 @@ pub(in super::super) struct Milk {
     /// When the last picture was made, on the window's clock.
     last: Cell<i64>,
     small: Cell<bool>,
-    full: Cell<bool>,
+    pub(in super::super) full: Cell<bool>,
     span: Cell<Option<(Span, Bounds)>>,
     /// It moves until then, with or without music.
     until: Cell<Option<Instant>>,
@@ -398,15 +446,19 @@ impl App {
             unlayered(|| if on { w.fullscreen() } else { w.unfullscreen() })
         }
     }
-    fn milk_span(self: &Rc<Self>) {
-        if self.milk.span.get().is_some() {
-            self.milk_unspan();
-            return;
-        }
+    fn milk_span(self: &Rc<Self>, pair: Option<&[gdk::Monitor; 2]>) {
         let parts = self.milk_parts();
         let w = &parts.window;
-        let Some(span) = neighboring_span(w) else { return };
+        if self.milk.full.get() || !w.is_visible() {
+            return;
+        }
+        let Some(display) = span_display(w) else { return };
         let Some(window) = w.window() else { return };
+        let span = match pair {
+            Some(pair) => chosen_span(&display, &window, pair),
+            None => neighboring_span(&display, &window),
+        };
+        let Some(span) = span else { return };
         let ((x, y), (width, height)) = (w.position(), w.size());
         self.milk.span.set(Some((span, (x, y, width, height))));
         self.milk.full.set(true);
@@ -546,13 +598,51 @@ impl App {
         });
         let full = self.milk.full.get();
         self.tick(&m, "Full screen   (double click)", full, move |a| a.milk_full(!full));
-        let spanning = self.milk.span.get().is_some();
-        if spanning || (!full && neighboring_span(&self.milk_parts().window).is_some()) {
-            self.tick(&m, "Full screen across two displays", spanning, |a| a.milk_span());
-        }
+        self.milk_span_menu(&m);
         self.item(&m, "Close", |a| a.milkdrop());
         self.translate_menu(&m);
         popup::show(m)
+    }
+
+    fn milk_span_menu(self: &Rc<Self>, m: &gtk::Menu) {
+        if self.milk.span.get().is_some() {
+            self.tick(m, "Full screen across two displays", true, |a| a.milk_unspan());
+            return;
+        }
+        if self.milk.full.get() {
+            return;
+        }
+        let w = &self.milk_parts().window;
+        let Some(display) = span_display(w) else { return };
+        let Some(window) = w.window() else { return };
+        let nearby = neighboring_span(&display, &window).is_some();
+        if nearby {
+            self.tick(m, "Full screen across two displays", false, |a| a.milk_span(None));
+        }
+        let mut screens: Vec<_> = monitors(&display).collect();
+        screens.sort_by_key(|m| {
+            let r = m.geometry();
+            (r.x(), r.y())
+        });
+        let places: Vec<_> = screens.iter().map(DisplayPlace::of).collect();
+        let pairs = display_pairs(&places);
+        if pairs.is_empty() || (nearby && pairs.len() == 1) {
+            return;
+        }
+        let menu = popup::popup();
+        let name = popup::tr(self.language(), "Display {number}");
+        let label = |i: usize| {
+            let number = name.replace("{number}", &(i + 1).to_string());
+            match screens[i].model().filter(|model| !model.trim().is_empty()) {
+                Some(model) => format!("{number} ({model})"),
+                None => number,
+            }
+        };
+        for [i, j] in pairs {
+            let pair = [screens[i].clone(), screens[j].clone()];
+            self.item(&menu, &format!("{} + {}", label(i), label(j)), move |a| a.milk_span(Some(&pair)));
+        }
+        popup::sub(m, "Choose two displays", menu);
     }
 
     // ---- which preset -------------------------------------------------------------------------
@@ -636,7 +726,7 @@ impl App {
         if !self.milk_seen() {
             self.milkdrop();
         }
-        let made = if let Some(apart) = &*self.milk.apart.borrow() {
+        let made = if let Some(apart) = &mut *self.milk.apart.borrow_mut() {
             apart.try_preset(name, bytes);
             None
         } else {
@@ -977,7 +1067,7 @@ impl App {
     }
     /// Has a preset read, away from the player, and shows it when that is done.
     fn milk_show(self: &Rc<Self>, id: &str, by_itself: bool) {
-        let made = if let Some(apart) = &*self.milk.apart.borrow() {
+        let made = if let Some(apart) = &mut *self.milk.apart.borrow_mut() {
             apart.show(id);
             None
         } else {
@@ -1061,7 +1151,7 @@ impl App {
             match one {
                 Says::Open => {}
                 Says::Done { slow, changing } => self.milk_after(milk.passed.get(), slow, changing),
-                Says::Came(got) => {
+                Says::Came(_, got) => {
                     let Some(coming) = milk.coming.take() else { continue };
                     match got {
                         Ok(()) => self.milk_came(coming.id, coming.trying),
@@ -1379,6 +1469,21 @@ fn a_span_covers_only_two_joined_displays() {
     assert_eq!(span_bounds((2560, 1440, 100, 100), right), None);
     assert_eq!(span_bounds((3000, 0, 100, 100), right), None);
 }
+#[test]
+fn the_picker_lists_each_compatible_pair_once() {
+    let places = [
+        DisplayPlace { bounds: (-1920, 120, 1920, 1080), scale: 1 },
+        DisplayPlace { bounds: (0, 0, 2560, 1440), scale: 1 },
+        DisplayPlace { bounds: (2560, 0, 1920, 1080), scale: 1 },
+        DisplayPlace { bounds: (2560, 1080, 1920, 1080), scale: 2 },
+        DisplayPlace { bounds: (5000, 0, 1920, 1080), scale: 1 },
+    ];
+    assert_eq!(display_pairs(&places), [[0, 1], [1, 2]]);
+    assert!(display_pairs(&places[..1]).is_empty());
+    let span = places[2].span(places[1]).unwrap();
+    assert_eq!(span.bounds, (0, 0, 4480, 1440));
+    assert_eq!(span.panes, [(2560, 0, 1920, 1080), (0, 0, 2560, 1440)]);
+}
 /// A text in the middle, in as many lines as it needs.
 fn message(c: &gtk::cairo::Context, text: &str, w: f64, h: f64) {
     let words = Words::new(c, text, 14., true);
@@ -1396,11 +1501,14 @@ fn every_text_is_there_in_all_languages() {
     let own = include_str!("window.rs").split("#[test]").next().unwrap();
     let find = regex::Regex::new(r#"(?:tr\(self.language\(\), |item\(&m, |tick\(&m, |milk_answer\(|milk_bad\(.*?, |const NO_OPENGL: &str = |if on \{ |else \{ )"([^"]+)""#);
     let mut texts: Vec<&str> = find.unwrap().captures_iter(own).map(|c| c.get(1).unwrap().as_str()).collect();
-    texts.push("MilkDrop window");
+    texts.extend(["MilkDrop window", "Full screen across two displays", "Choose two displays"]);
     assert!(texts.len() > 20, "{texts:?}");
     for text in texts {
         for language in 1..5 {
             assert_ne!(popup::tr(language, text), text, "{language}")
         }
+    }
+    for language in 1..5 {
+        assert_eq!(popup::tr(language, "Display {number}").matches("{number}").count(), 1);
     }
 }

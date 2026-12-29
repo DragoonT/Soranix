@@ -43,6 +43,9 @@ impl Now {
         }
         self.frame.take();
     }
+    pub fn cancel_swap(&self) {
+        self.swaps.set(self.swaps.get() + 1);
+    }
     pub fn media(&self) -> bool {
         self.art.get() || self.video.get()
     }
@@ -220,10 +223,18 @@ impl App {
             let p = self.p.borrow();
             (p.queue.current().cloned(), p.a.state == State::Null)
         };
-        let Some(t) = t.filter(|_| !idle) else {
+        let Some(t) = t.filter(|_| !idle && self.yt_recovery.get().is_none()) else {
             // (what is on its way, or started later, looks for itself)
             return;
         };
+        if t.exact_video {
+            let movie = self.wants_video().then_some(t.id);
+            self.now.movie.replace(movie.clone());
+            if let Some(movie) = movie.filter(|_| self.shows_video()) {
+                self.start_picture(movie);
+            }
+            return;
+        }
         let a = self.clone();
         match (self.wants_video(), movie) {
             (true, _) if t.service != YT => self.video_error(),
@@ -236,7 +247,7 @@ impl App {
                 self.flash("LOOKING FOR THE MUSIC VIDEO...", 2000);
                 self.services
                     .task(async move { ytm::movie_sound(&t).await }, move |found| {
-                        if a.now.serial.get() != serial || a.play_id.get() != id {
+                        if a.now.serial.get() != serial || a.play_id.get() != id || a.yt_recovery.get().is_some() {
                             return;
                         }
                         let Some((movie, url)) = found else {
@@ -266,7 +277,7 @@ impl App {
                         (t, uri)
                     },
                     move |(mut t, uri)| {
-                        if a.now.serial.get() != serial || a.play_id.get() != id {
+                        if a.now.serial.get() != serial || a.play_id.get() != id || a.yt_recovery.get().is_some() {
                             return;
                         }
                         // (no answer: the video's sound goes on)
@@ -315,7 +326,6 @@ impl App {
             (p.kbps, p.khz) = (0, 0);
             to
         };
-        self.play_retry.set(0);
         self.from_disk.set(uri.scheme() == "file");
         self.update_timer();
         let weak = Rc::downgrade(self);
@@ -323,7 +333,10 @@ impl App {
             let Some(a) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if a.play_id.get() != id || a.now.swaps.get() != n || a.p.borrow().a.state == State::Null
+            if a.play_id.get() != id
+                || a.now.swaps.get() != n
+                || a.yt_recovery.get().is_some()
+                || a.p.borrow().a.state == State::Null
             {
                 return glib::ControlFlow::Break;
             }
@@ -389,7 +402,8 @@ impl App {
         a.run_video();
     }
     fn video_seen(&self) -> bool {
-        self.on_show(6) && self.cover.is_mapped() && self.p.borrow().state() == State::Playing
+        self.yt_recovery.get().is_none()
+            && self.on_show(6) && self.cover.is_mapped() && self.p.borrow().state() == State::Playing
     }
     pub(super) fn run_video(self: &Rc<Self>) {
         let Some(player) = self.now.player.borrow().clone() else { return };
@@ -398,7 +412,10 @@ impl App {
         }
         let serial = self.now.serial.get();
         let sink = player.property::<gst::Element>("video-sink");
-        let bus = player.bus().unwrap();
+        let Some(bus) = player.bus() else {
+            self.now.video_runs.set(false);
+            return;
+        };
         let weak = Rc::downgrade(self);
         let mut ticks = 0u32;
         let (mut synced, mut ended) = (false, false);

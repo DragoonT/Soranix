@@ -56,6 +56,18 @@ pub fn parse(text: &str) -> Option<Link> {
     text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
         .find_map(one)
 }
+
+/// An explicitly pasted address can also be a station without a directory entry.
+pub(super) fn pasted(text: &str) -> Option<Link> {
+    parse(text).or_else(|| {
+        let address = text.trim();
+        if address.chars().any(char::is_whitespace) {
+            return None;
+        }
+        soranix_core::radio::stream_address(address)?;
+        Some(Link { svc: 3, what: What::Station, id: format!("url:{address}") })
+    })
+}
 fn one(word: &str) -> Option<Link> {
     const STARTS: [&str; 12] = [
         "https://",
@@ -286,20 +298,30 @@ fn youtube(what: What, id: &str) -> Option<Link> {
         id: id.into(),
     })
 }
+fn trusted_short_redirect(u: &Url) -> bool {
+    if u.scheme() != "https" || u.port().is_some() || !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    let Some(h) = u.host_str() else {
+        return false;
+    };
+    if h.starts_with('.') {
+        return false;
+    }
+    h == "spotify-alternate.app.link"
+        || ["spotify.link", "spotify.app.link", "spotify.com", "soundcloud.com"]
+            .iter()
+            .any(|d| h == *d || h.strip_suffix(d).is_some_and(|p| p.ends_with('.') && !p.starts_with('.')))
+}
 /// Where a short link leads. Only Spotify's and SoundCloud's own addresses are followed.
 async fn resolve(short: &str) -> Result<Link, &'static str> {
     const FAILED: &str = "Could not open that link";
-    let own = |u: &Url| {
-        u.scheme() == "https"
-            && u.host_str().is_some_and(|h| {
-                ["spotify.link", "app.link", "spotify.com", "soundcloud.com"]
-                    .iter()
-                    .any(|d| h == *d || h.strip_suffix(d).is_some_and(|p| p.ends_with('.')))
-            })
-    };
+    if !Url::parse(short).is_ok_and(|u| trusted_short_redirect(&u)) {
+        return Err(FAILED);
+    }
     let c = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::custom(move |a| {
-            if a.previous().len() < 6 && own(a.url()) {
+            if a.previous().len() < 6 && trusted_short_redirect(a.url()) {
                 a.follow()
             } else {
                 a.stop()
@@ -334,10 +356,16 @@ async fn resolve(short: &str) -> Result<Link, &'static str> {
         .ok_or(FAILED)
 }
 /// Get what a link stands for.
+fn linked_video(id: &str) -> Option<Track> {
+    let mut track = catalog::track(YT, id)?;
+    track.exact_video = true;
+    Some(track)
+}
+
 /// All songs behind a YouTube link; a playlist's or an album's with its name.
 pub(super) async fn youtube_songs(link: Link) -> Result<(Option<String>, Vec<Track>), String> {
     if link.what == What::Song {
-        let mut rows: Vec<Track> = catalog::track(YT, &link.id).into_iter().collect();
+        let mut rows: Vec<Track> = linked_video(&link.id).into_iter().collect();
         let unnamed: Vec<String> = rows.iter().map(|t| t.title.clone()).collect();
         ytm::enrich(&mut rows).await;
         for (t, old) in rows.iter_mut().zip(unnamed) {
@@ -354,12 +382,8 @@ pub(super) async fn youtube_songs(link: Link) -> Result<(Option<String>, Vec<Tra
         _ => link.id.clone(),
     };
     let page = ytm::open(&id, None).await?;
-    let mut rows = page.rows;
-    if page.next.is_some() {
-        rows = ytm::songs(&id).await?
-    }
-    let name = if page.title.is_empty() { link.label() } else { page.title };
-    Ok((Some(name), rows))
+    let name = if page.title.is_empty() { link.label() } else { page.title.clone() };
+    Ok((Some(name), ytm::songs_from(&id, page).await))
 }
 async fn open(s: Arc<Services>, tok: Option<Token>, link: &Link) -> Result<Page, String> {
     let page = |title: String, sub: String, rows: Vec<Track>| Page {
@@ -390,7 +414,7 @@ async fn open(s: Arc<Services>, tok: Option<Token>, link: &Link) -> Result<Page,
             })
         }
         (YT, What::Song) => {
-            let mut rows: Vec<Track> = catalog::track(YT, &link.id).into_iter().collect();
+            let mut rows: Vec<Track> = linked_video(&link.id).into_iter().collect();
             ytm::enrich(&mut rows).await;
             Ok(page(String::new(), String::new(), rows))
         }
@@ -425,6 +449,14 @@ async fn open(s: Arc<Services>, tok: Option<Token>, link: &Link) -> Result<Page,
                 title,
                 next: p.next,
             })
+        }
+        (3, _) if link.id.starts_with("url:") => {
+            let address = &link.id["url:".len()..];
+            let v = s
+                .dispatch(3, "stationByAddress", vec![json!(address)])
+                .await
+                .map_err(|e| services::explain(&e))?;
+            Ok(page(String::new(), String::new(), services::items(3, &json!([v]))))
         }
         (3, _) => {
             let v = s
@@ -519,6 +551,42 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_explicit_paste_accepts_an_unlisted_radio_address() {
+        for path in ["listen", "live.pls?quality=high", "live.m3u", "live.m3u8"] {
+            let address = format!("http://radio.example:8000/{path}");
+            assert!(parse(&address).is_none());
+            let link = pasted(&format!("  {address}\n")).unwrap();
+            assert_eq!((link.svc, link.what, link.id), (3, What::Station, format!("url:{address}")));
+        }
+        assert!(pasted("https://example.com/radio and words").is_none());
+        assert!(pasted("file:///radio.m3u").is_none());
+        assert_eq!(pasted("https://youtu.be/aqz-KE-bpKQ").unwrap().svc, YT);
+    }
+    #[test]
+    fn single_video_intent_survives_the_queue_and_saved_rows() {
+        let cover = "coverVID001";
+        for text in [
+            format!("https://music.youtube.com/watch?v={cover}&list=PLsomething"),
+            format!("https://youtu.be/{cover}"),
+            format!("https://m.youtube.com/watch?v={cover}"),
+        ] {
+            let link = parse(&text).unwrap();
+            assert_eq!((link.what, link.id.as_str()), (What::Song, cover));
+            let exact = linked_video(&link.id).unwrap();
+            let ordinary = catalog::track(YT, &link.id).unwrap();
+            let mut queue = Queue::default();
+            queue.replace(vec![exact, ordinary]);
+            assert!(queue.tracks[0].exact_video);
+            assert!(!queue.tracks[1].exact_video);
+            let kept = serde_json::to_value(SavedTrack::from_track(&queue.tracks[0])).unwrap();
+            let track = serde_json::from_value::<SavedTrack>(kept).unwrap().to_track().unwrap();
+            assert!(track.exact_video && track.id == cover);
+            let older = serde_json::to_value(SavedTrack::from_track(&queue.tracks[1])).unwrap();
+            assert!(older.get("exact_video").is_none());
+            assert!(!serde_json::from_value::<SavedTrack>(older).unwrap().to_track().unwrap().exact_video);
+        }
+    }
     #[test]
     #[ignore = "asks YouTube Music"]
     fn a_link_gives_all_its_songs() {
@@ -633,6 +701,29 @@ mod tests {
             Some((YM, What::Playlist, "playlist:tester:3".into()))
         );
         assert_eq!(of("no link here: spotify is nice"), None);
+    }
+    #[test]
+    fn short_link_redirects_refuse_foreign_hosts_ports_and_credentials() {
+        for ok in [
+            "https://spotify.link/abc",
+            "https://spotify.app.link/abc",
+            "https://spotify-alternate.app.link/abc",
+            "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
+            "https://on.soundcloud.com/AbC",
+            "https://soundcloud.com/ada/song",
+        ] {
+            assert!(trusted_short_redirect(&Url::parse(ok).unwrap()), "{ok}");
+        }
+        for bad in [
+            "https://evil.app.link/abc",
+            "https://open.spotify.com:8443/track/4uLU6hMCjMI75M1A2tKUQC",
+            "https://user@open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
+            "http://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
+            "https://127.0.0.1/track",
+            "https://.spotify.com/track",
+        ] {
+            assert!(!trusted_short_redirect(&Url::parse(bad).unwrap()), "{bad}");
+        }
     }
     /// Asks the real services; run it by hand with `--ignored`.
     #[test]

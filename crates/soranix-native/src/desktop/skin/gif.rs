@@ -79,6 +79,9 @@ impl Film {
                     let n = |i| n16(d, at + i);
                     let (Some(x), Some(y), Some(fw), Some(fh), Some(flags)) = (n(1), n(3), n(5), n(7), d.get(at + 9)) else { break };
                     let (own, start) = palette(d, at + 10, *flags);
+                    if fw > 8192 || fh > 8192 {
+                        return None;
+                    }
                     if frames.is_empty() {
                         (w, h) = (w.max(x + fw), h.max(y + fh));
                         if w < 1 || h < 1 || w > 8192 || h > 8192 {
@@ -124,7 +127,9 @@ impl Film {
             match (old.after, self.before.take()) {
                 (3, Some(before)) => self.now = before,
                 (2, _) => {
-                    for (y, x) in (old.y..old.y + old.h).flat_map(|y| (old.x..old.x + old.w).map(move |x| (y, x))) {
+                    let ys = old.y.max(0)..old.y.saturating_add(old.h).min(self.now.h);
+                    let xs = old.x.max(0)..old.x.saturating_add(old.w).min(self.now.w);
+                    for (y, x) in ys.flat_map(|y| xs.clone().map(move |x| (y, x))) {
                         self.now.clear(x, y)
                     }
                 }
@@ -136,7 +141,8 @@ impl Film {
             self.before = Some(self.now.clone())
         }
         let colors = f.colors.as_ref().unwrap_or(&self.colors);
-        let px = pixels(&self.data, f.at, (f.w * f.h) as usize);
+        let most = (f.w.max(0) as usize).saturating_mul(f.h.max(0) as usize);
+        let px = pixels(&self.data, f.at, most);
         let rows: Vec<i32> = if f.woven {
             [(0, 8), (4, 8), (2, 4), (1, 2)].iter().flat_map(|(from, by)| (*from..f.h).step_by(*by)).collect()
         } else {
@@ -158,7 +164,7 @@ impl Film {
 }
 /// The packed pixels of a frame (LZW).
 fn pixels(d: &[u8], mut at: usize, most: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(most);
+    let mut out = Vec::with_capacity(most.min(65536));
     let Some(small) = d.get(at).copied().filter(|n| (1..=11).contains(n)) else { return out };
     at += 1;
     let (clear, end) = (1usize << small, (1usize << small) + 1);
@@ -250,4 +256,30 @@ fn frames_lie_over_each_other() {
             f.show(f.len() - 1);
         }
     }
+}
+#[test]
+fn oversized_or_out_of_bounds_later_frames_never_panic_or_hang() {
+    let mut base = b"GIF89a".to_vec();
+    base.extend([2, 0, 1, 0, 0x81, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0]);
+    let word = |codes: &[u32]| codes.iter().rev().fold(0u32, |a, c| a << 3 | c);
+    let f0 = word(&[4, 0, 1, 5]).to_le_bytes();
+    base.extend([0x2c, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 2, f0[0], f0[1], 0]);
+
+    // A later frame with 65535x65535 must be rejected rather than overflowing i32 or OOMing.
+    let mut huge = base.clone();
+    huge.extend([0x2c, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 2, 0, 0x3b]);
+    assert!(Film::open(huge).is_none());
+
+    // A later frame with disposal=2 larger than the canvas clears only in-bounds pixels quickly.
+    let mut big_clear = base;
+    let f1 = word(&[4, 2, 5]).to_le_bytes();
+    big_clear.extend([0x21, 0xf9, 4, 2 << 2, 2, 0, 0, 0]);
+    big_clear.extend([0x2c, 0, 0, 0, 0, 0x00, 0x1f, 0x00, 0x1f, 0, 2, 2, f1[0], f1[1], 0]);
+    big_clear.extend([0x2c, 1, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, f1[0], f1[1], 0, 0x3b]);
+    let start = std::time::Instant::now();
+    let mut f = Film::open(big_clear).unwrap();
+    let pic = f.show(2);
+    assert!(start.elapsed().as_secs() < 2);
+    assert_eq!(pic.solid(0, 0), 0);
+    assert_eq!(pic.at(1, 0), [0, 0, 255]);
 }

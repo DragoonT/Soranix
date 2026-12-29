@@ -12,6 +12,21 @@ fn files(all: &[(&str, &[u8])]) -> Files {
     all.iter().map(|(k, v)| (k.to_string(), v.to_vec())).collect()
 }
 #[test]
+fn wheel_seeks_only_on_the_wal_seek_slider() {
+    use super::live::Place;
+    let xml = br#"<container id="main"><layout id="normal" w="100" h="50">
+        <slider id="time" action="SEEK" x="0" y="0" w="100" h="10" rectrgn="1"/>
+        <slider id="volume" action="VOLUME" x="0" y="20" w="100" h="10" rectrgn="1"/>
+        </layout></container>"#;
+    let mut skin = Wal::parse(files(&[("skin.xml", xml)]));
+    skin.wear(Now::default(), HashMap::new(), (100., 50.));
+    skin.live.acts.clear();
+    assert!(skin.wheel(Place::Main, 10., 5., true));
+    assert!(skin.wheel(Place::Main, 10., 5., false));
+    assert!(!skin.wheel(Place::Main, 10., 25., true));
+    assert_eq!(skin.live.acts, [Act::SeekBy(1.), Act::SeekBy(-1.)]);
+}
+#[test]
 fn files_in_folders_never_outside_the_skin() {
     let f = files(&[("pic/bg.png", b""), ("xml/player.xml", b""), ("xml/sub/eq.xml", b"")]);
     assert_eq!(find(&f, "PIC\\BG.png", "xml/"), "pic/bg.png");
@@ -44,6 +59,139 @@ fn a_group_that_holds_itself_does_not_hang() {
     let l = w.layout("main", None).unwrap();
     let n = w.each(l.o).len();
     assert!(n > 1 && n <= most::THINGS, "{n}");
+}
+
+#[test]
+fn wal_playlist_keeps_its_close_mark_readable() {
+    use crate::desktop::skin::picture::{contrast, Pic};
+
+    let xml = br#"<WasabiXML>
+      <bitmap id="bar" file="bar.png"/>
+      <bitmap id="cross" file="cross.png"/>
+      <groupdef id="wasabi.standardframe.nostatusbar">
+        <layer image="bar" w="0" h="0" relatw="1" relath="1"/>
+        <button image="cross" action="CLOSE" x="287" y="3" w="9" h="9"/>
+      </groupdef>
+    </WasabiXML>"#;
+    for (face, authored) in [
+        ([20; 3], None),
+        ([17, 80, 128], Some([0; 3])),
+        ([20; 3], Some([12; 3])),
+        ([20; 3], Some([238, 210, 80])),
+    ] {
+        let mut wal = Wal::parse(files(&[("skin.xml", xml)]));
+        wal.bitmaps.get_mut("bar").unwrap().key = "bar.png".into();
+        wal.bitmaps.get_mut("cross").unwrap().key = "cross.png".into();
+        let mut bar = Pic::new(1, 1);
+        bar.set(0, 0, [54; 3]);
+        wal.pics.insert("bar.png".into(), bar);
+        if let Some(ink) = authored {
+            let mut close = Pic::new(9, 9);
+            close.fill(0, 0, 9, 9, face);
+            for i in 2..7 {
+                close.set(i, i, ink);
+                close.set(8 - i, i, ink);
+            }
+            wal.pics.insert("cross.png".into(), close);
+        }
+        let classic = wal.classic(None);
+        assert!(!classic.generated_frame, "the fixture supplies a frame");
+        let (_, list) = classic.pics.iter().find(|(name, _)| *name == "pledit").unwrap();
+        for (x, y) in [(167, 3), (167, 24), (52, 42)] {
+            let ink = list.at(x + 4, y + 4);
+            assert!(
+                contrast(ink, list.at(x + 4, y + 2)) >= 4.5,
+                "{authored:?} at {x},{y}"
+            );
+            if authored == Some([238, 210, 80]) {
+                assert_eq!(ink, authored.unwrap());
+            }
+        }
+        if authored.is_some() {
+            let (_, gen) = classic.pics.iter().find(|(name, _)| *name == "gen").unwrap();
+            for (x, y) in [(144, 3), (144, 24), (148, 42)] {
+                let ink = gen.at(x + 4, y + 4);
+                assert!(contrast(ink, gen.at(x + 4, y + 2)) >= 4.5, "{authored:?} at {x},{y}");
+                if authored == Some([238, 210, 80]) {
+                    assert_eq!(ink, authored.unwrap());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wal_playlist_clock_uses_readable_digits() {
+    use crate::desktop::skin::{parts::spell, picture::contrast};
+
+    for (background, ink) in [
+        ("0,0,0", "14,70,112"),
+        ("242,241,234", "201,186,160"),
+        ("0,0,0", "122,214,235"),
+    ] {
+        let xml = format!(r#"<WasabiXML>
+            <color id="wasabi.list.background" value="{background}"/>
+            <color id="wasabi.list.text" value="{ink}"/>
+            <color id="wasabi.window.background" value="54,55,60"/>
+            <color id="wasabi.window.text" value="210,215,221"/>
+            <color id="wasabi.button.text" value="200,200,215"/>
+            <color id="wasabi.border.sunken" value="16,16,26"/>
+            <container id="main"><layout id="normal" w="100" h="50"/></container>
+        </WasabiXML>"#);
+        let color = |s: &str| -> [u8; 3] {
+            let mut values = s.split(',').map(|part| part.parse::<u8>().unwrap());
+            std::array::from_fn(|_| values.next().unwrap())
+        };
+        let mut wal = Wal::open(files(&[("skin.xml", xml.as_bytes())]), "").unwrap();
+        let classic = wal.classic(None);
+        let (_, text) = classic.pics.iter().find(|(name, _)| *name == "text").unwrap();
+        let (_, list) = classic.pics.iter().find(|(name, _)| *name == "pledit").unwrap();
+        let (x, y) = spell("8").unwrap()[0];
+        let pixels = text.colors(x * 5, y * 6, 5, 6);
+        assert_eq!(pixels.len(), 2);
+        let bg = color(background);
+        assert_eq!(list.at(131, 80), bg);
+        assert_eq!(list.at(189, 95), bg);
+        let digit = pixels.iter().find(|(pixel, _)| *pixel != bg).unwrap().0;
+        assert!(contrast(digit, bg) >= 4.5, "{digit:?} on {bg:?}");
+        if contrast(color(ink), bg) >= 4.5 {
+            assert_eq!(digit, color(ink));
+        }
+    }
+}
+
+#[test]
+fn wal_playlist_title_contrasts_with_the_authored_bar() {
+    use crate::desktop::skin::picture::{contrast, Pic};
+
+    let xml = br#"<WasabiXML>
+      <bitmap id="bar" file="bar.png"/>
+      <groupdef id="wasabi.standardframe.nostatusbar">
+        <layer image="bar" w="0" h="0" relatw="1" relath="1"/>
+        <text id="window.titlebar.title" color="65,65,65"/>
+      </groupdef>
+    </WasabiXML>"#;
+    for ground in [[64; 3], [210; 3]] {
+        let mut wal = Wal::parse(files(&[("skin.xml", xml)]));
+        wal.bitmaps.get_mut("bar").unwrap().key = "bar.png".into();
+        let mut bar = Pic::new(1, 1);
+        bar.set(0, 0, ground);
+        wal.pics.insert("bar.png".into(), bar);
+        let classic = wal.classic(None);
+        assert!(!classic.generated_frame);
+        let (_, list) = classic.pics.iter().find(|(name, _)| *name == "pledit").unwrap();
+        assert_eq!(list.at(138, 8), ground);
+        for top in [0, 21] {
+            let title = (top + 6..top + 11).flat_map(|y| (26..126).map(move |x| list.at(x, y)));
+            assert!(
+                title.filter(|ink| contrast(*ink, ground) >= 4.5).count() > 100,
+                "{ground:?} in the title row at {top}"
+            );
+        }
+        if ground == [210; 3] {
+            assert!((26..126).any(|x| list.at(x, 6) == [65; 3]));
+        }
+    }
 }
 
 /// A small writer of .maki files. `vars`: 0 the system, 2 a number, 6 a text; `code`: instruction
@@ -201,4 +349,43 @@ fn its_small_window_opens_real_windows() {
     let names: std::collections::HashSet<_> = WINDOWS.iter().map(|w| w.1).collect();
     assert_eq!(names.len(), WINDOWS.len());
     assert_eq!(WINDOWS.iter().find(|w| w.0 == "Now Playing").map(|w| w.1), Some("lyr"));
+}
+#[test]
+fn malformed_wal_sizes_huge_tiles_and_eq_band_overflow_stay_safe() {
+    use crate::desktop::skin::{picture::Pic, shape};
+    use std::rc::Rc;
+
+    // Negative layout dimensions fall back cleanly instead of producing a negative scale.
+    let xml = br#"<WasabiXML>
+      <bitmap id="dot" file="dot.png"/>
+      <container id="main"><layout id="normal" w="-100" h="-50">
+        <layer id="huge" image="dot" x="0" y="0" w="32768" h="32768" tile="1"/>
+      </layout></container>
+    </WasabiXML>"#;
+    let mut w = Wal::parse(files(&[("skin.xml", xml)]));
+    let mut dot = Pic::new(1, 1);
+    dot.set(0, 0, [10, 20, 30]);
+    w.pics.insert("dot.png".into(), dot);
+    if let Some(b) = w.bitmaps.get_mut("dot") {
+        b.key = "dot.png".into();
+    }
+    let l = w.layout("main", None).unwrap();
+    assert_eq!((l.w, l.h), (275., 116.));
+    assert!(shape(Some(&vec![[0, 0, 10, 10]]), (0, 10), (10, 10)).is_none());
+
+    let start = std::time::Instant::now();
+    let pic = w.picture(&l, &draw::Look::words(&Now::sample()), 1.);
+    assert!(start.elapsed().as_secs() < 2);
+    assert_eq!(pic.at(100, 50), [10, 20, 30]);
+
+    // Huge float index in getEqBand must not overflow usize or wrap to preamp eq[0].
+    let mut w = put(&maki(&["onScriptLoaded"], &[V::Sys], &[(33, 0, 0)]));
+    {
+        let now = Rc::make_mut(&mut w.live.now);
+        now.eq[0] = 12.;
+        now.eq[1] = 6.;
+    }
+    let sys = Val::Obj(w.live.sys);
+    assert_eq!(w.call(0, &sys, "geteqband", &[Val::Num(0.)]).unwrap().v, Val::Num(64.));
+    assert_eq!(w.call(0, &sys, "geteqband", &[Val::Num(1e20)]).unwrap().v, Val::Num(0.));
 }

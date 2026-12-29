@@ -1,8 +1,9 @@
 //! The frame of the other windows for a skin without gen.bmp, made from the playlist's own as
 //! skin authors make theirs: the playlist without its buttons and its scrollbar.
 use super::{
-    colors::{BLACK, WHITE},
+    colors::{readable, BLACK, WHITE},
     picture::{apart, contrast, middle, mix, Pic, Rgb},
+    windows::boxed,
 };
 
 pub type At<'a> = &'a dyn Fn(i32, i32) -> Rgb;
@@ -133,6 +134,38 @@ pub fn tile_odd(at: At) -> bool {
 }
 
 pub type Pieces = Vec<(&'static str, Pic)>;
+
+/// Look inside the bevel so a plain frame edge or a horizontal stripe does not count as a mark.
+pub fn has_close_mark(at: At, min_contrast: f64) -> bool {
+    (2..8)
+        .filter(|&y| (2..7).any(|x| contrast(at(x, y), at(x + 1, y)) >= min_contrast))
+        .count()
+        >= 3
+}
+
+/// A close button for a bare title corner.
+pub fn close_fallback(pic: &Pic, (left, top): (i32, i32), ground: Rgb) -> Option<(Pic, Pic)> {
+    let at = |x, y| {
+        let (x, y) = (left + x, top + y);
+        mix(ground, pic.at(x, y), f64::from(pic.solid(x, y)) / 255.)
+    };
+    if has_close_mark(&at, 2.) {
+        return None;
+    }
+    let bar = at(4, 4);
+    Some((close_button(bar, false), close_button(bar, true)))
+}
+
+pub fn close_button(face: Rgb, down: bool) -> Pic {
+    let mut pic = boxed(9, 9, face, down, &[]);
+    let ink = readable(pic.at(4, 2), 4.5, &[]);
+    for i in 2..7 {
+        pic.set(i, i, ink);
+        pic.set(8 - i, i, ink);
+    }
+    pic
+}
+
 /// The frame's pieces by their names in Electron, and how high its bottom is.
 pub fn from_playlist(p: &Pic) -> Option<(Pieces, i32)> {
     if !p.reaches(276, 110) {

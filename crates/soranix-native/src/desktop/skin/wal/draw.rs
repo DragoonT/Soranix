@@ -567,15 +567,20 @@ impl Wal {
             }
             return;
         }
-        let (bw, bh) = (b.w as f64, b.h as f64);
-        let mut y = 0.;
-        while y < h {
-            let mut x = 0.;
-            while x < w {
-                put(c, &b, a, 0., 0., bw.min(w - x), bh.min(h - y), x, y);
-                x += bw
-            }
-            y += bh
+        let Some(s) = b.surface() else { return };
+        if w <= 0. || h <= 0. || b.w <= 0 || b.h <= 0 || c.set_source_surface(s, 0., 0.).is_err() {
+            return;
+        }
+        c.source().set_filter(cairo::Filter::Nearest);
+        c.source().set_extend(cairo::Extend::Repeat);
+        c.rectangle(0., 0., w, h);
+        if a >= 1. {
+            let _ = c.fill();
+        } else {
+            let _ = c.save();
+            c.clip();
+            let _ = c.paint_with_alpha(a);
+            let _ = c.restore();
         }
     }
     /// `top`: the window itself, which nothing cuts off.

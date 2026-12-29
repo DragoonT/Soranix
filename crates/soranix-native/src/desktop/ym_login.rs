@@ -40,6 +40,20 @@ pub fn restore() {
 }
 
 #[cfg(not(target_os = "linux"))]
+fn is_yandex_oauth_landing(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if url.scheme() != "https" || url.port().is_some() {
+        return false;
+    }
+    let host = url.host_str().unwrap_or("");
+    matches!(host, "music.yandex.ru" | "music.yandex.com")
+        || (host == "oauth.yandex.ru"
+            && (url.path().contains("verification_code") || url.path().contains("callback")))
+}
+
+#[cfg(not(target_os = "linux"))]
 fn inspect_pages(pages: &Value) -> (Option<String>, Vec<String>) {
     let mut cdp_targets = Vec::new();
     for p in pages.as_array().into_iter().flatten() {
@@ -49,22 +63,16 @@ fn inspect_pages(pages: &Value) -> (Option<String>, Vec<String>) {
         let Some(raw) = p["url"].as_str() else {
             continue;
         };
+        if !is_yandex_oauth_landing(raw) {
+            continue;
+        }
         if raw.contains("access_token=") {
             if let Some(tok) = extract_token(raw) {
                 return (Some(tok), Vec::new());
             }
         }
-        if let Ok(url) = url::Url::parse(raw) {
-            let host = url.host_str().unwrap_or("");
-            let landed = matches!(host, "music.yandex.ru" | "music.yandex.com")
-                || (host == "oauth.yandex.ru"
-                    && (url.path().contains("verification_code")
-                        || url.path().contains("callback")));
-            if landed {
-                if let Some(ws) = p["webSocketDebuggerUrl"].as_str() {
-                    cdp_targets.push(ws.to_owned());
-                }
-            }
+        if let Some(ws) = p["webSocketDebuggerUrl"].as_str() {
+            cdp_targets.push(ws.to_owned());
         }
     }
     (None, cdp_targets)
@@ -83,7 +91,7 @@ async fn read_location_token(ws_url: &str) -> Option<String> {
         .await
         .ok()?;
     let href = res.pointer("/result/value").and_then(Value::as_str)?;
-    if href.contains("access_token=") {
+    if is_yandex_oauth_landing(href) && href.contains("access_token=") {
         extract_token(href)
     } else {
         None
@@ -345,5 +353,21 @@ mod tests {
         let (tok2, targets2) = inspect_pages(&landed);
         assert!(tok2.is_none());
         assert_eq!(targets2, vec!["ws://127.0.0.1:9999/devtools/page/2"]);
+
+        let untrusted = json!([
+            {
+                "type": "page",
+                "url": "https://evil.example/#access_token=y0_ForeignToken999&token_type=bearer", // not a secret
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9999/devtools/page/3"
+            },
+            {
+                "type": "page",
+                "url": "http://music.yandex.ru/#access_token=y0_PlainHttpToken999&token_type=bearer", // not a secret
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9999/devtools/page/4"
+            }
+        ]);
+        let (tok3, targets3) = inspect_pages(&untrusted);
+        assert!(tok3.is_none());
+        assert!(targets3.is_empty());
     }
 }

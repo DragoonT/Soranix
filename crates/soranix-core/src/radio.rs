@@ -1,15 +1,16 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use regex::Regex;
-use reqwest::header::{ACCEPT, USER_AGENT};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use unicode_normalization::UnicodeNormalization;
+use url::Url;
 
 use crate::error::{CoreError, CoreResult};
 use crate::http_server::StreamProxyRegistry;
@@ -95,6 +96,216 @@ pub fn song_on_air(raw: &str, station_name: &str) -> Option<NowPlayingInfo> {
     }
 }
 
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        || o[0] == 0
+        || o[0] >= 240)
+}
+
+fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let segs = ip.segments();
+    if segs[..6] == [0; 6] {
+        return false;
+    }
+    let seg0 = segs[0];
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (seg0 & 0xfe00) == 0xfc00
+        || (seg0 & 0xffc0) == 0xfe80
+        || (seg0 & 0xffc0) == 0xfec0)
+}
+
+pub(crate) fn is_public_url(uri: &url::Url) -> bool {
+    if !matches!(uri.scheme(), "http" | "https")
+        || !uri.username().is_empty()
+        || uri.password().is_some()
+    {
+        return false;
+    }
+    match uri.host() {
+        Some(url::Host::Ipv4(ip)) => is_public_ipv4(ip),
+        Some(url::Host::Ipv6(ip)) => is_public_ipv6(ip),
+        Some(url::Host::Domain(host)) => {
+            let host = host.trim_end_matches('.');
+            if host.is_empty() || host.starts_with('.') {
+                return false;
+            }
+            if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                return match ip {
+                    std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
+                    std::net::IpAddr::V6(v6) => is_public_ipv6(v6),
+                };
+            }
+            let lower = host.to_ascii_lowercase();
+            !(lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+                || lower.ends_with(".home.arpa"))
+        }
+        None => false,
+    }
+}
+
+fn is_public_radio_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|u| is_public_url(&u))
+}
+
+/// An explicit station address may be local, but cannot carry HTTP credentials.
+pub fn stream_address(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+        .then_some(url)
+}
+
+fn playlist_kind(url: &Url) -> Option<&'static str> {
+    let (_, ext) = url.path().rsplit_once('.')?;
+    ["pls", "m3u", "m3u8"]
+        .into_iter()
+        .find(|kind| ext.eq_ignore_ascii_case(kind))
+}
+
+fn playlist_stream(
+    base: &Url, text: &str, kind: &str, allow: impl Fn(&Url) -> bool,
+) -> Option<(Url, bool)> {
+    let text = text.trim_start_matches('\u{feff}');
+    if kind != "pls" && text.lines().any(|line| line.trim_start().starts_with("#EXT-X-")) {
+        return Some((base.clone(), true));
+    }
+    let (_, url) = text.lines()
+        .map(str::trim)
+        .filter_map(|line| {
+            if kind == "pls" {
+                let (key, value) = line.split_once('=')?;
+                let key = key.trim().to_ascii_lowercase();
+                let n = key.strip_prefix("file")?.parse::<u32>().ok()?;
+                Some((n, value.trim()))
+            } else {
+                (!line.is_empty() && !line.starts_with('#')).then_some((0, line))
+            }
+        })
+        .filter_map(|(n, address)| {
+            let url = base.join(address).ok()?;
+            let url = stream_address(url.as_str())?;
+            (allow(&url) && !matches!(playlist_kind(&url), Some("pls" | "m3u"))).then_some((n, url))
+        })
+        .min_by_key(|(n, _)| *n)?;
+    let hls = playlist_kind(&url) == Some("m3u8");
+    Some((url, hls))
+}
+
+async fn resolve_station_playlist(start: Url, ua: &str, kind: &str) -> Option<(Url, bool)> {
+    let client = no_redirect_client();
+    let allow = |url: &Url| url.origin() == start.origin() || is_public_url(url);
+    let mut url = start.clone();
+    for _ in 0..=5 {
+        let mut response = client
+            .get(url.clone())
+            .header(USER_AGENT, ua)
+            .timeout(Duration::from_secs(10))
+            .send().await.ok()?;
+        if response.status().is_redirection() {
+            let to = response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+            url = url.join(to).ok()?;
+            url = stream_address(url.as_str()).filter(&allow)?;
+            continue;
+        }
+        if !response.status().is_success() {
+            return None;
+        }
+        let resolved_kind = playlist_kind(&url);
+        let mime = response.headers().get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|mime| mime.split(';').next())
+            .unwrap_or_default().trim().to_ascii_lowercase();
+        let mime_kind = match mime.as_str() {
+            "audio/mpegurl" | "audio/x-mpegurl" => Some("m3u"),
+            "audio/scpls" | "audio/x-scpls" => Some("pls"),
+            _ => None,
+        };
+        // A station list can redirect to an endless audio stream. Let the player read it.
+        if resolved_kind.is_none() && mime_kind.is_none() && mime.starts_with("audio/") {
+            return Some((url, false));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > 64 * 1024 {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        return playlist_stream(
+            &url, &String::from_utf8_lossy(&bytes), resolved_kind.or(mime_kind).unwrap_or(kind), allow,
+        );
+    }
+    None
+}
+
+pub(crate) fn no_redirect_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            let builder = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10));
+            #[cfg(test)]
+            let builder = builder.no_proxy();
+            builder.build().unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
+}
+
+async fn read_icy_title(resp: reqwest::Response) -> Option<String> {
+    if !resp.status().is_success() {
+        return None;
+    }
+    let every: usize = resp
+        .headers()
+        .get("icy-metaint")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse().ok())
+        .filter(|&n| n > 0 && n <= 256_000)?;
+
+    let limit = every + 4081;
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::with_capacity((every + 1024).min(limit));
+    while let Some(chunk_res) = stream.next().await {
+        let Ok(chunk) = chunk_res else {
+            break;
+        };
+        let take = chunk.len().min(limit.saturating_sub(buf.len()));
+        buf.extend_from_slice(&chunk[..take]);
+        if buf.len() > every {
+            let meta_len = (buf[every] as usize) * 16;
+            if buf.len() >= every + 1 + meta_len {
+                let meta = &buf[every + 1..every + 1 + meta_len];
+                let text = String::from_utf8_lossy(meta);
+                let re = Regex::new(r"(?s)StreamTitle='(.*?)';").unwrap();
+                return re.captures(&text).map(|c| c[1].trim().to_string());
+            }
+            if buf.len() >= limit {
+                break;
+            }
+        }
+    }
+    None
+}
+
 pub async fn icy_title_fetch(client: &reqwest::Client, url: &str, ua: &str) -> Option<String> {
     let resp = client
         .get(url)
@@ -104,32 +315,38 @@ pub async fn icy_title_fetch(client: &reqwest::Client, url: &str, ua: &str) -> O
         .send()
         .await
         .ok()?;
-    let every: usize = resp
-        .headers()
-        .get("icy-metaint")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse().ok())
-        .filter(|&n| n > 0 && n <= 256_000)?;
+    read_icy_title(resp).await
+}
 
-    let mut stream = resp.bytes_stream();
-    let mut buf = Vec::with_capacity(every + 1024);
-    while let Some(chunk_res) = stream.next().await {
-        let Ok(chunk) = chunk_res else {
-            break;
-        };
-        buf.extend_from_slice(&chunk);
-        if buf.len() > every {
-            let meta_len = (buf[every] as usize) * 16;
-            if buf.len() >= every + 1 + meta_len {
-                let meta = &buf[every + 1..every + 1 + meta_len];
-                let text = String::from_utf8_lossy(meta);
-                let re = Regex::new(r"(?s)StreamTitle='(.*?)';").unwrap();
-                return re.captures(&text).map(|c| c[1].trim().to_string());
-            }
-            if buf.len() > every + 5000 {
-                break;
-            }
+pub(crate) async fn icy_title_fetch_checked(
+    url: &str,
+    ua: &str,
+    allow: impl Fn(&url::Url) -> bool,
+) -> Option<String> {
+    let client = no_redirect_client();
+    let mut uri = url::Url::parse(url).ok()?;
+    for _ in 0..=5 {
+        if !allow(&uri) {
+            return None;
         }
+        let resp = client
+            .get(uri.clone())
+            .header("Icy-MetaData", "1")
+            .header(USER_AGENT, ua)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .ok()?;
+        if resp.status().is_redirection() {
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)?
+                .to_str()
+                .ok()?;
+            uri = uri.join(loc).ok()?;
+            continue;
+        }
+        return read_icy_title(resp).await;
     }
     None
 }
@@ -256,7 +473,7 @@ impl RadioClient {
             .filter(|s| !s.is_empty())
             .or_else(|| st.get("url").and_then(Value::as_str))
             .unwrap_or("");
-        if !stream_url.starts_with("http://") && !stream_url.starts_with("https://") {
+        if !is_public_radio_url(stream_url) {
             return None;
         }
         let title = st.get("name").and_then(Value::as_str).unwrap_or("").trim();
@@ -414,7 +631,7 @@ impl RadioClient {
         Ok(PageResult {
             items,
             next: if raw_len >= PAGE_SIZE {
-                Some((off + PAGE_SIZE).to_string())
+                off.checked_add(PAGE_SIZE).map(|n| n.to_string())
             } else {
                 None
             },
@@ -520,7 +737,8 @@ impl RadioClient {
         Ok(PageResult {
             items,
             next: if raw_len >= HOME_PAGE_SIZE {
-                Some(format!("{kind}:{}", off + HOME_PAGE_SIZE))
+                off.checked_add(HOME_PAGE_SIZE)
+                    .map(|n| format!("{kind}:{n}"))
             } else {
                 None
             },
@@ -576,12 +794,16 @@ impl RadioClient {
     pub async fn stream(&self, id: &str) -> CoreResult<StreamInfo> {
         (self.on_stream)();
         if let Some(address) = id.strip_prefix("url:") {
-            let lower = address.to_ascii_lowercase();
-            if !lower.starts_with("http://") && !lower.starts_with("https://") {
-                return Err(CoreError::not_found("Could not resolve radio stream URL."));
-            }
-            let track = address_station(address);
-            return Ok(self.opened(id, address, false, track));
+            let missing = || CoreError::not_found("Could not resolve radio stream URL.");
+            let url = stream_address(address).ok_or_else(missing)?;
+            let (url, hls) = match playlist_kind(&url) {
+                // HLS is read by the player. Only resolve station lists that point to a stream.
+                Some(kind @ ("pls" | "m3u")) => {
+                    resolve_station_playlist(url, &self.ua, kind).await.ok_or_else(missing)?
+                }
+                kind => (url, kind == Some("m3u8")),
+            };
+            return Ok(self.opened(id, url.as_str(), hls, self.custom_station(address)));
         }
         let click = self
             .api(&format!("/json/url/{}", urlencoding::encode(id)))
@@ -603,14 +825,13 @@ impl RadioClient {
             .filter(|s| !s.is_empty())
             .or_else(|| st.get("url").and_then(Value::as_str))
             .unwrap_or("");
-        let raw_url = if !click_url.is_empty() {
+        let raw_url = if is_public_radio_url(click_url) {
             click_url
-        } else {
+        } else if is_public_radio_url(fallback_url) {
             fallback_url
-        };
-        if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
+        } else {
             return Err(CoreError::not_found("Could not resolve radio stream URL."));
-        }
+        };
         let hls = st.get("hls").and_then(Value::as_i64) == Some(1);
         Ok(self.opened(id, raw_url, hls, track))
     }
@@ -675,7 +896,11 @@ impl RadioClient {
             }
             na.0.insert(id.to_string(), Instant::now());
         }
-        let raw_title = icy_title_fetch(&self.client, &entry.url, &self.ua).await?;
+        let raw_title = if id.starts_with("url:") {
+            icy_title_fetch(&self.client, &entry.url, &self.ua).await?
+        } else {
+            icy_title_fetch_checked(&entry.url, &self.ua, is_public_url).await?
+        };
         song_on_air(&raw_title, &entry.name)
     }
 
@@ -708,6 +933,12 @@ impl RadioClient {
             "logout" => Ok(json!(true)),
             "playlists" => Ok(json!([])),
             "liked" => Ok(serde_json::to_value(self.load_favs())?),
+            "stationByAddress" => {
+                let address = str_arg(0);
+                stream_address(&address)
+                    .ok_or_else(|| CoreError::validation("Could not resolve radio stream URL."))?;
+                Ok(serde_json::to_value(self.custom_station(&address))?)
+            }
             "findPage" => {
                 let next = args.get(2).and_then(Value::as_str);
                 Ok(serde_json::to_value(
@@ -727,6 +958,12 @@ impl RadioClient {
             "nowPlaying" => Ok(serde_json::to_value(self.now_playing(&str_arg(0)).await)?),
             _ => Err(CoreError::validation("unknown Radio Browser call")),
         }
+    }
+
+    fn custom_station(&self, address: &str) -> Track {
+        let mut track = address_station(address);
+        track.starred = Some(self.fav_ids().contains(&track.video_id));
+        track
     }
 }
 
@@ -768,6 +1005,214 @@ fn stations_by_link_and_address() {
     assert_eq!(t.title, "ice.example.org/jazz.mp3");
     assert_eq!(t.video_id, "url:http://ice.example.org:8000/live/jazz.mp3?x=1");
     assert_eq!(address_station("nonsense").title, "Custom Stream");
+    assert!(is_public_radio_url("http://ice.example.org:8000/live.mp3"));
+    assert!(is_public_radio_url("https://stream.example.org/radio"));
+    for bad in [
+        "http://127.0.0.1:8889/status",
+        "http://localhost:8000/live.mp3",
+        "http://router.local/stream",
+        "http://192.168.1.10/stream",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/stream",
+        "http://user:pass@ice.example.org/live.mp3",
+        "file:///etc/passwd",
+    ] {
+        assert!(!is_public_radio_url(bad), "{bad}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn pasted_station_lists_resolve_and_keep_the_original_favorite() {
+        let dir = tempfile::tempdir().unwrap();
+        let radio = || RadioClient::new(
+            dir.path().to_path_buf(), reqwest::Client::new(), "test", Arc::new(|| {}), None,
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (path, body) in [
+                ("/a/list.pls", "[playlist]\nFile2=../other\nFile1=../live\n"),
+                ("/a/list.m3u", "\u{feff}#EXTM3U\n#EXTINF:-1,Station\n../live\n"),
+                ("/a/list.pls", "[playlist]\nFile1=../new-live\n"),
+            ] {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut request = vec![];
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(conn.read_u8().await.unwrap());
+                }
+                assert!(request.starts_with(format!("GET {path} ").as_bytes()));
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                conn.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let rb = radio();
+        let pls = format!("url:{base}/a/list.pls");
+        for id in [pls.clone(), format!("url:{base}/a/list.m3u")] {
+            let stream = rb.stream(&id).await.unwrap();
+            assert_eq!(stream.url, format!("{base}/live"));
+            assert_eq!(stream.track.video_id, id);
+            assert!(!stream.hls);
+        }
+        rb.like(std::slice::from_ref(&pls)).await.unwrap();
+        let reopened = radio();
+        let replay = reopened.stream(&pls).await.unwrap();
+        assert_eq!(replay.url, format!("{base}/new-live"));
+        assert_eq!(replay.track.starred, Some(true));
+        assert_eq!(reopened.load_favs()[0].video_id, pls);
+
+        let hls = reopened.stream(&format!("url:{base}/live.m3u8?quality=high")).await.unwrap();
+        assert_eq!(hls.url, format!("{base}/live.m3u8?quality=high"));
+        assert!(hls.hls);
+        assert_eq!(reopened.stream(&format!("url:{base}/direct")).await.unwrap().url, format!("{base}/direct"));
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn station_list_uses_only_permitted_http_streams() {
+        let base = Url::parse("https://radio.example/music/live.m3u").unwrap();
+        let body = "#EXTM3U\nfile:///local.wav\nhttp://127.0.0.1:8000/live\n../live.mp3";
+        assert_eq!(playlist_stream(&base, body, "m3u", is_public_url).unwrap().0.as_str(),
+            "https://radio.example/live.mp3");
+        let body = "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:1.0,\nstart.ts";
+        assert_eq!(playlist_stream(&base, body, "m3u", is_public_url), Some((base, true)));
+    }
+
+    #[tokio::test]
+    async fn a_station_list_address_can_redirect_to_live_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let radio = RadioClient::new(
+            dir.path().to_path_buf(), reqwest::Client::new(), "test", Arc::new(|| {}), None,
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (path, response) in [
+                ("/station.pls", "HTTP/1.1 302 Found\r\nLocation: /live\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                ("/live", "HTTP/1.1 200 OK\r\nContent-Type: Audio/MPEG; charset=binary\r\nConnection: close\r\n\r\n"),
+                ("/station-list.pls", "HTTP/1.1 302 Found\r\nLocation: /list\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                ("/list", "HTTP/1.1 200 OK\r\nContent-Type: audio/x-scpls\r\nConnection: close\r\n\r\n[playlist]\nFile1=live\n"),
+                ("/to-m3u.pls", "HTTP/1.1 302 Found\r\nLocation: /m3u\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                ("/m3u", "HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\nConnection: close\r\n\r\n#EXTM3U\n/live\n"),
+                ("/to-pls.m3u", "HTTP/1.1 302 Found\r\nLocation: /pls\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                ("/pls", "HTTP/1.1 200 OK\r\nContent-Type: Audio/X-SCPLS; charset=utf-8\r\nConnection: close\r\n\r\n[playlist]\nFile1=live\n"),
+            ] {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut request = vec![];
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(conn.read_u8().await.unwrap());
+                }
+                assert!(request.starts_with(format!("GET {path} ").as_bytes()));
+                conn.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        for path in ["station.pls", "station-list.pls", "to-m3u.pls", "to-pls.m3u"] {
+            let id = format!("url:{base}/{path}");
+            let stream = radio.stream(&id).await.unwrap_or_else(|error| panic!("{path}: {error}"));
+            assert_eq!(stream.url, format!("{base}/live"));
+            assert_eq!(stream.track.video_id, id);
+            assert!(!stream.hls);
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn icy_title_fetch_checked_reads_metadata_and_refuses_local_redirects() {
+        let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trap_addr = trap.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        let trap_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = trap.accept().await {
+                hits_c.fetch_add(1, Ordering::SeqCst);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+            }
+        });
+
+        let hop = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hop_base = url::Url::parse(&format!("http://{}/", hop.local_addr().unwrap())).unwrap();
+        let hop_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = hop.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                if first.contains(" /to-trap ") {
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/icy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                } else if first.contains(" /to-ok ") {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 302 Found\r\nLocation: /icy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                } else {
+                    let meta = b"StreamTitle='Daft Punk - One More Time';";
+                    let blocks = meta.len().div_ceil(16);
+                    let mut body = vec![0u8; 16];
+                    body.push(blocks as u8);
+                    body.extend_from_slice(meta);
+                    body.resize(16 + 1 + blocks * 16, 0);
+                    body.extend(vec![0x41u8; 65_536]);
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nicy-metaint: 16\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = s.write_all(&body).await;
+                }
+            }
+        });
+
+        let hop_origin = hop_base.origin();
+        let allow = |u: &url::Url| u.origin() == hop_origin || is_public_url(u);
+        assert_eq!(
+            icy_title_fetch_checked(hop_base.join("to-trap").unwrap().as_str(), "Soranix/test", &allow)
+                .await,
+            None
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            icy_title_fetch_checked(hop_base.join("to-ok").unwrap().as_str(), "Soranix/test", &allow)
+                .await
+                .as_deref(),
+            Some("Daft Punk - One More Time")
+        );
+        trap_task.abort();
+        hop_task.abort();
+    }
+
+    #[test]
+    fn community_stations_reject_local_network_stream_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let rb = RadioClient::new(
+            dir.path().to_path_buf(),
+            reqwest::Client::new(),
+            "1.0",
+            Arc::new(|| {}),
+            None,
+        );
+        let favs = std::collections::HashSet::new();
+        let local = json!({
+            "stationuuid": "960e57c5-0601-11e8-ae97-52543be04c81",
+            "name": "Local Trap",
+            "url_resolved": "http://127.0.0.1:8889/status",
+        });
+        assert!(rb.map_station(&local, &favs).is_none());
+        let public = json!({
+            "stationuuid": "960e57c5-0601-11e8-ae97-52543be04c82",
+            "name": "Public Jazz",
+            "url_resolved": "https://ice.example.org/jazz.mp3",
+        });
+        assert!(rb.map_station(&public, &favs).is_some());
+    }
 }
 
 fn normalize_country(s: &str) -> String {

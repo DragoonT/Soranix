@@ -1136,7 +1136,7 @@ impl Writer {
         if self.is("-") {
             let v = self.unary()?;
             let (base, shape) = v.is.parts()?;
-            let whole = v.whole.map(|n| -n);
+            let whole = v.whole.and_then(i64::checked_neg);
             let v = v.to(Is(if base == Bool { Int } else { base }, shape))?;
             return Ok(Done { whole, ..Done::new(format!("(-{})", v.text), v.is) });
         }

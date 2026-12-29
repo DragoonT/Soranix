@@ -8,6 +8,22 @@ pub struct Panel {
     pub grip: gtk::EventBox,
 }
 
+fn library_footer_shift(frame: Option<i32>) -> i32 {
+    // The original layout ends six pixels above the window edge.
+    frame.map_or(0, |bottom| (bottom + 2 - 6).max(0))
+}
+
+#[test]
+fn skin_frame_library_footer_reserves_the_bottom_trim() {
+    assert_eq!(library_footer_shift(None), 0);
+    assert_eq!(library_footer_shift(Some(4)), 0);
+    for frame in [14, 24, 38] {
+        let shift = library_footer_shift(Some(frame));
+        assert_eq!(441 + 23 - shift + 2, 470 - frame);
+        assert_eq!(110 + 354 - shift + 2, 470 - frame);
+    }
+}
+
 pub fn draw_grip(p: &Player, c: &gtk::cairo::Context, width: i32, height: i32) {
     if p.classic {
         // Two slanted lines, as in Electron Soranix.
@@ -153,14 +169,15 @@ impl App {
         );
     }
     pub fn resize_panel(&self, i: usize, width: i32, height: i32) {
+        self.resize_panel_on(i, width, height, self.area_of(i));
+    }
+    pub(super) fn resize_panel_on(&self, i: usize, width: i32, height: i32, screen: gdk::Rectangle) {
         if i == 0 && self.is_modern() {
-            let screen = self.area_of(0);
             self.modern.base.set(width.clamp(275, (screen.width() - 20).max(275)));
             return self.fit_modern();
         }
         let panels = self.panels.borrow();
         let Some(panel) = panels.get(&i) else { return };
-        let screen = self.area_of(i);
         let (bw, bh) = panel.initial;
         let (mw, mh) = match i {
             0 => (275, 116),
@@ -172,10 +189,14 @@ impl App {
         let mut w = width.clamp(mw, screen.width().max(mw));
         let mut h = height.clamp(mh, screen.height().max(mh));
         if i == 0 {
-            w = w.min(1375);
+            w = w.min(1375).min((screen.height() * 275 / 116).max(mw));
             h = (w * 116 + 137) / 275;
         }
         let (dx, dy) = (w - bw, h - bh);
+        let (classic, footer) = {
+            let p = self.p.borrow();
+            (p.classic, (!p.classic).then(|| p.art.look.bottom.unwrap_or(14)))
+        };
         for (child, x, y, cw, ch) in &panel.children {
             let at = *x;
             let (mut x, mut y, mut cw, mut ch) = (*x, *y, *cw, *ch);
@@ -183,13 +204,14 @@ impl App {
                 2 => {
                     cw += dx;
                     ch += dy;
-                    if !self.p.borrow().classic {
+                    if !classic {
                         // A skin's bar is 20 pixels high, twice as big.
                         y += 10;
                         ch -= 10
                     }
                 }
                 3 => {
+                    let dy = dy - library_footer_shift(footer);
                     if child.widget_name() == "sp-login-scroll" {
                         cw += dx;
                         ch += dy;
@@ -203,9 +225,10 @@ impl App {
                                 (y, ch) = (y - ROW, ch + ROW)
                             }
                         }
-                        if x > bw - 115 || (y == 66 && x >= bw - 220) {
+                        let header_button = y == 66 && x >= bw - library::HEADER_RIGHT;
+                        if x > bw - 115 || header_button {
                             x += dx;
-                        } else if x + cw >= bw - 230 && x > 190 {
+                        } else if (x + cw >= bw - 230 || matches!(y, 64 | 81)) && x > 190 {
                             cw += dx;
                         }
                         // The button to the Now Playing window is wide: what is on its left
@@ -213,7 +236,7 @@ impl App {
                         if child.widget_name() == "now" {
                             x -= now_button::MORE;
                             cw += now_button::MORE
-                        } else if y == 66 && at >= bw - 220 {
+                        } else if header_button {
                             x -= now_button::MORE
                         } else if matches!(y, 64 | 81) && at > 190 {
                             cw -= now_button::MORE
@@ -225,7 +248,7 @@ impl App {
                         }
                     }
                 }
-                5 => y += dy,
+                5 => y = visual::visual_footer(h, footer).2,
                 6 => {
                     // GEN draws 11 pixels on the left and 8 on the right.
                     // Keep both toolbars and the content inside the wider rail.

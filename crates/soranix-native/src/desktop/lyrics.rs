@@ -79,8 +79,19 @@ fn timestamp(tag: &str) -> Option<i64> {
 }
 fn parse(raw: &str) -> Vec<(i64, String)> {
     let mut lines = vec![];
-    for line in raw.lines() {
+    let mut offset = 0;
+    for line in raw.trim_start_matches('\u{feff}').lines() {
         let mut text = line.trim();
+        let tag = text
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.split_once(':'));
+        if let Some((_, value)) = tag.filter(|(name, _)| name.eq_ignore_ascii_case("offset")) {
+            if let Ok(ms) = value.trim().parse::<i32>() {
+                offset = i64::from(ms);
+            }
+            continue;
+        }
         let mut times = vec![];
         while let Some((tag, rest)) = text.strip_prefix('[').and_then(|s| s.split_once(']')) {
             let Some(ms) = timestamp(tag) else { break };
@@ -93,6 +104,10 @@ fn parse(raw: &str) -> Vec<(i64, String)> {
         for ms in times {
             lines.push((ms, text.to_owned()))
         }
+    }
+    // A positive LRC offset moves every line earlier, even if the tag comes last.
+    for (ms, _) in &mut lines {
+        *ms = ms.saturating_sub(offset).max(0);
     }
     lines.sort_by_key(|l| l.0);
     lines
@@ -146,7 +161,7 @@ fn kept_now(old: &Kept, found: &Found, picked: Option<i64>, own_file: bool) -> K
 /// Lines with their times as an .lrc file has them: "[01:23.45] text".
 fn lrc(lines: &[(i64, String)]) -> String {
     let line = |(ms, text): &(i64, String)| {
-        let cs = (ms.max(&0) + 5) / 10;
+        let cs = (*ms.max(&0)).saturating_add(5) / 10;
         let line = format!(
             "[{:02}:{:02}.{:02}] {text}",
             cs / 6000,
@@ -251,7 +266,10 @@ impl App {
         let name = self.lyrics_theme();
         window::letters_as_drawn(&self.lyrics_text, name == "Player");
         self.lyrics_text.set_widget_name(themes::id(name));
-        self.timing.view.set_theme(name);
+        let p = self.p.borrow();
+        let colors = &p.art.look.colors;
+        let skin = (!p.classic).then(|| (colors["lcdBg"], colors["lcdText"]));
+        self.timing.view.set_theme(name, skin);
     }
 
     /// The lyrics in their scrolling place.
@@ -540,7 +558,10 @@ impl App {
             taps.retain(|(i, _)| *i != line);
             taps.push((line, now));
             let raw = t.raw.borrow();
-            let places: Vec<_> = taps.iter().map(|(i, at)| (raw[*i].0, *at)).collect();
+            let places: Vec<_> = taps
+                .iter()
+                .filter_map(|(i, at)| raw.get(*i).map(|r| (r.0, *at)))
+                .collect();
             let (offset, speed) = line_up(&places, t.speed.get());
             (offset, speed, taps.len() > 1 && speed != 1.)
         };
@@ -569,11 +590,11 @@ impl App {
         if lines.is_empty() {
             return;
         }
-        let ms = self.lyrics_time() + i64::from(t.offset.get());
+        let ms = self.lyrics_time().saturating_add(i64::from(t.offset.get()));
         let idx = lines.partition_point(|l| l.0 <= ms);
         let start = idx.checked_sub(1).map_or(0, |i| lines[i].0);
-        let gap = lines.get(idx).map(|l| l.0 - start);
-        let fill = fill_index(&t.view.text(idx), (ms - start).max(0), gap);
+        let gap = lines.get(idx).map(|l| l.0.saturating_sub(start));
+        let fill = fill_index(&t.view.text(idx), ms.saturating_sub(start).max(0), gap);
         t.current.set(Some(idx));
         t.view.step(idx, fill, gap)
     }
@@ -602,32 +623,43 @@ impl App {
             let Some(a) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if !a.lyrics_visible() || !moving(&a) {
-                a.timing.timer.take();
-                return glib::ControlFlow::Break;
+            if a.lyrics_visible() {
+                // Give a paused seek a last update at its actual position before stopping.
+                a.tick_lyrics();
+                if moving(&a) {
+                    return glib::ControlFlow::Continue;
+                }
             }
-            a.tick_lyrics();
-            glib::ControlFlow::Continue
+            a.timing.timer.take();
+            glib::ControlFlow::Break
         })));
     }
 }
 
 /// Is the player still on its way to the line that was clicked?
 fn on_the_way(now: i64, to: i64, since: Duration) -> bool {
-    // (players land a little before the place they are sent to)
-    let near = (to - 250..to).contains(&now);
-    let there = (to..to + 2500).contains(&now);
-    near || !there && since < Duration::from_secs(3)
+    let offset = now.saturating_sub(to);
+    let there = (0..2500).contains(&offset);
+    !there && since < Duration::from_secs(3)
 }
 #[test]
 fn a_clicked_line_is_shown_until_the_song_is_there() {
     let secs = Duration::from_secs;
     // Still at the old place, then a little before the line, then in it.
     assert!(on_the_way(90_000, 12_300, secs(0)));
-    assert!(on_the_way(12_280, 12_300, secs(60)));
+    assert!(on_the_way(12_280, 12_300, secs(1)));
     assert!(!on_the_way(12_300, 12_300, secs(0)));
     // It never got there.
     assert!(!on_the_way(90_000, 12_300, secs(4)));
+    // Extreme timestamps never overflow.
+    assert!(!on_the_way(i64::MAX, i64::MAX, secs(0)));
+    assert!(!on_the_way(i64::MIN, i64::MIN, secs(4)));
+    assert!(!lrc(&[(i64::MAX, "end".into())]).is_empty());
+}
+
+#[test]
+fn a_seek_that_stops_just_before_a_lyric_line_eventually_shows_the_actual_line() {
+    assert!(!on_the_way(12_280, 12_300, Duration::from_secs(3)));
 }
 
 impl Timing {
@@ -940,6 +972,31 @@ fn sync_tags_are_sorted_and_fractional_seconds_preserved() {
     assert_eq!(
         parse("[ar:Test]\n[01:02.015][00:01.2] A\n[00:03.45] B\n[99:90] C"),
         vec![(1200, "A".into()), (3450, "B".into()), (62015, "A".into())]
+    );
+}
+
+#[test]
+fn playback_applies_an_lrc_offset_to_every_line() {
+    let source = concat!(
+        "\u{feff}[00:00.200] First\n[00:01.2][00:02.015] Later\n",
+        "[OFFSET:+500]\n[00:03.45] Last",
+    );
+    assert_eq!(
+        parse(source),
+        [
+            (0, "First".into()),
+            (700, "Later".into()),
+            (1515, "Later".into()),
+            (2950, "Last".into()),
+        ]
+    );
+    assert_eq!(
+        parse("[offset:-500]\n[00:01.0] First"),
+        [(1500, "First".into())]
+    );
+    assert_eq!(
+        parse("[offset:unknown]\n[00:01.0] First"),
+        [(1000, "First".into())]
     );
 }
 

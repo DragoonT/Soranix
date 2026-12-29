@@ -427,7 +427,10 @@ impl JellyfinClient {
                     .collect()
             }
         };
-        let next = (found.len() >= PAGE).then(|| (off + PAGE).to_string());
+        let next = (found.len() >= PAGE)
+            .then(|| off.checked_add(PAGE))
+            .flatten()
+            .map(|n| n.to_string());
         Ok(PageResult { items: found, next })
     }
     async fn section(
@@ -498,7 +501,10 @@ impl JellyfinClient {
         let next = if random {
             Some(format!("{kind}:0"))
         } else {
-            (items.len() >= HOME_PAGE).then(|| format!("{kind}:{}", off + HOME_PAGE))
+            (items.len() >= HOME_PAGE)
+                .then(|| off.checked_add(HOME_PAGE))
+                .flatten()
+                .map(|n| format!("{kind}:{n}"))
         };
         Ok(PageResult { items, next })
     }
@@ -533,7 +539,7 @@ impl JellyfinClient {
         let n = |v: &Value| v.as_i64().unwrap_or(0);
         list.sort_by_cached_key(|s| {
             (
-                -n(&s["ProductionYear"]),
+                n(&s["ProductionYear"]).saturating_neg(),
                 text(&s["Album"]).to_lowercase(),
                 n(&s["ParentIndexNumber"]),
                 n(&s["IndexNumber"]),
@@ -578,7 +584,10 @@ impl JellyfinClient {
             )
             .await?;
         Ok(PageResult {
-            next: (list.len() >= MANY).then(|| (off + MANY).to_string()),
+            next: (list.len() >= MANY)
+                .then(|| off.checked_add(MANY))
+                .flatten()
+                .map(|n| n.to_string()),
             items: songs(&l, &list).iter().map(|s| json!(s)).collect(),
         })
     }
@@ -1000,7 +1009,7 @@ fn song(l: &JellyfinLogin, s: &Value) -> Option<Track> {
             .extend(Some(text(&s["AlbumArtist"])).filter(|a| !a.is_empty()));
     }
     t.album = text(&s["Album"]);
-    t.dur = (s["RunTimeTicks"].as_u64().unwrap_or(0) + TICKS / 2) / TICKS;
+    t.dur = s["RunTimeTicks"].as_u64().unwrap_or(0).saturating_add(TICKS / 2) / TICKS;
     t.img = image(l, &at, &tag, 64);
     t.img_large = image(l, &at, &tag, 600);
     t.album_id = Some(text(&s["AlbumId"]));

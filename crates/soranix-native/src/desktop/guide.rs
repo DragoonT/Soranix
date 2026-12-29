@@ -24,6 +24,7 @@ struct Entry {
     text: String,
     go: &'static str,
     tip: bool,
+    translate: bool,
     /// Its name, and all its words, as the search reads them.
     find: [String; 2],
 }
@@ -47,7 +48,9 @@ fn guide() -> &'static Guide {
                 continue;
             } else if let Some(name) = line.strip_prefix("### ") {
                 let topic = g.topics.len() - 1;
-                g.entries.push(Entry { topic, name, text: String::new(), go: "", tip: false, find: Default::default() })
+                g.entries.push(Entry {
+                    topic, name, text: String::new(), go: "", tip: false, translate: false, find: Default::default(),
+                })
             } else if let Some(e) = g.entries.last_mut() {
                 match line.strip_prefix("<!-- ").and_then(|l| l.strip_suffix(" -->")) {
                     Some(about) => {
@@ -55,7 +58,9 @@ fn guide() -> &'static Guide {
                             match part.split_once(": ") {
                                 Some(("go", to)) => e.go = to,
                                 Some(("words", more)) => e.find[1].push_str(more),
-                                _ => e.tip |= part == "tip",
+                                None if part == "tip" => e.tip = true,
+                                None if part == "translate" => e.translate = true,
+                                _ => {}
                             }
                         }
                     }
@@ -83,7 +88,7 @@ fn plain(text: &str) -> String {
 const SMALL: &str = " oh didn didnt t know app soranix please want a an and are can do does for how i in is it my of on \
                      or the there this to what where which with ";
 /// The entries with most of the words that were typed. Those with them in their name come first.
-fn find(typed: &str) -> Vec<&'static Entry> {
+fn find(typed: &str, language: usize) -> Vec<&'static Entry> {
     let typed = plain(typed);
     let split = typed.split(|c: char| !c.is_alphanumeric() && !matches!(c, '+' | '.'));
     let all: Vec<&str> = split.filter(|w| !w.is_empty()).collect();
@@ -102,10 +107,22 @@ fn find(typed: &str) -> Vec<&'static Entry> {
     let whole = typed.trim();
     let mut found: Vec<(usize, (usize, bool), &Entry)> = vec![];
     for e in &guide().entries {
-        let hits = words.iter().filter(|w| e.find.iter().any(|t| has(t, w))).count();
+        let mut name = String::new();
+        let mut text = String::new();
+        if language != 0 {
+            name = plain(&popup::tr(language, e.name));
+            if e.translate {
+                for line in e.text.lines().filter(|l| !l.is_empty()) {
+                    text.push_str(&plain(&popup::tr(language, line)));
+                    text.push(' ');
+                }
+            }
+        }
+        let in_name = |w: &str| has(&e.find[0], w) || has(&name, w);
+        let hits = words.iter().filter(|w| in_name(w) || has(&e.find[1], w) || has(&text, w)).count();
         if hits > 0 && hits * 2 >= words.len() {
-            let named = words.iter().filter(|w| has(&e.find[0], w)).count();
-            found.push((hits, (named, e.find[0].contains(whole)), e))
+            let named = words.iter().filter(|w| in_name(w)).count();
+            found.push((hits, (named, e.find[0].contains(whole) || name.contains(whole)), e))
         }
     }
     let most = found.iter().map(|f| f.0).max().unwrap_or(0);
@@ -222,6 +239,7 @@ impl Page {
                     row.pack_start(&words(rest), true, true, 0);
                     all.pack_start(&row, false, false, 0)
                 }
+                None if e.translate => all.pack_start(&words(&popup::tr(a.language(), line)), false, false, 0),
                 None => all.pack_start(&words(line), false, false, 0),
             }
         }
@@ -244,7 +262,7 @@ impl Page {
         }
         let tr = |text: &str| popup::tr(a.language(), text);
         if look {
-            let found = find(&typed);
+            let found = find(&typed, a.language());
             if found.is_empty() {
                 self.head(&tr(NOTHING))
             }
@@ -415,6 +433,16 @@ fn the_guide_is_whole_and_leads_somewhere() {
         // (links are the label's own, Pango doesn't know them)
         let text = regex::Regex::new("</?a[^>]*>").unwrap().replace_all(&markup(&e.text), "").into_owned();
         gtk::pango::parse_markup(&text, '\0').unwrap_or_else(|x| panic!("{}: {x}", e.name));
+        if e.translate {
+            for line in e.text.lines().filter(|l| !l.is_empty()) {
+                for language in 1..5 {
+                    let translated = popup::tr(language, line);
+                    assert_ne!(translated, line, "{}: {language}", e.name);
+                    gtk::pango::parse_markup(&markup(&translated), '\0')
+                        .unwrap_or_else(|x| panic!("{}: {language}: {x}", e.name));
+                }
+            }
+        }
         match e.go.strip_prefix("set:") {
             Some(group) => assert!(group.is_empty() || SETTINGS.contains(&group), "{}: {}", e.name, e.go),
             None => assert!(e.go.is_empty() || PLACES.contains(&e.go), "{}: {}", e.name, e.go),
@@ -431,11 +459,24 @@ fn the_guide_is_whole_and_leads_somewhere() {
 }
 #[test]
 fn the_guide_finds_what_people_type() {
-    let first = |q: &str| find(q).first().map_or("", |e| e.name);
+    let first = |q: &str| find(q, 0).first().map_or("", |e| e.name);
     for (typed, wanted) in [
         ("sleep timer", "Stop by itself: sleep timer"),
         ("how do i use the equalizer", "Use the equalizer"),
         ("MilkDrop presets", "Get more MilkDrop presets"),
+        ("choose two displays", "Choose two displays"),
+        ("add to queue with q", "Add to queue with Q"),
+        ("add to front of queue", "Add to front of queue"),
+        ("alt+home", "Move a song in the queue"),
+        ("selection length", "Selection length"),
+        ("open share with s", "Open Share with S"),
+        ("copy file path", "Copy file path"),
+        ("open the playlist picker with p", "Open the playlist picker with P"),
+        ("add to soranix playlist with e", "Add to the Soranix playlist with E"),
+        ("mixed playlist with m", "Add to a mixed playlist with M"),
+        ("up next in the playlist", "Show Up Next in the Playlist window"),
+        ("show current song", "Show current song"),
+        ("previous match", "Search inside a playlist"),
         ("mini mode", "Mini mode"),
         ("no sound", "No sound"),
         ("PÓRTABLE", "Take it on a USB stick (portable)"),
@@ -446,13 +487,45 @@ fn the_guide_finds_what_people_type() {
         assert_eq!(first(typed), wanted, "{typed}")
     }
     for typed in ["skin", "skins", "lyrics", "download"] {
-        let found = find(typed);
+        let found = find(typed, 0);
         assert!(found.len() > 3, "{typed}");
         assert!(found[0].find[0].contains(typed.trim_end_matches('s')), "{typed}")
     }
-    assert!(find("xyzzy").is_empty() && find("  ").is_empty());
+    assert!(find("xyzzy", 0).is_empty() && find("  ", 0).is_empty());
     assert_eq!(listed("12. Go"), Some(("12.", "Go")));
     assert_eq!(listed("In Soranix. Go"), None);
+}
+#[test]
+fn the_guide_finds_translated_menu_names() {
+    let title = "Stop by itself: sleep timer";
+    for language in 1..5 {
+        let label = popup::tr(language, "Sleep timer");
+        assert_eq!(find(&label, language).first().map(|e| e.name), Some(title), "{label}");
+        let heading = popup::tr(language, title);
+        assert_eq!(find(&heading, language).first().map(|e| e.name), Some(title), "{heading}");
+        assert_eq!(find("sleep timer", language).first().map(|e| e.name), Some(title));
+
+        let title = "Search inside a playlist";
+        let heading = popup::tr(language, title);
+        assert_ne!(heading, title);
+        assert_eq!(find(&heading, language).first().map(|e| e.name), Some(title), "{heading}");
+
+        let title = "Add to front of queue";
+        let label = popup::tr(language, title);
+        assert_ne!(label, title);
+        assert_eq!(find(&label, language).first().map(|e| e.name), Some(title), "{label}");
+
+        let title = "Copy file path";
+        let label = popup::tr(language, title);
+        assert_ne!(label, title);
+        assert_eq!(find(&label, language).first().map(|e| e.name), Some(title), "{label}");
+        assert_ne!(popup::tr(language, "File path copied"), "File path copied");
+
+        let title = "Selection length";
+        let label = popup::tr(language, title);
+        assert_ne!(label, title);
+        assert_eq!(find(&label, language).first().map(|e| e.name), Some(title), "{label}");
+    }
 }
 /// The settings, menu items and buttons that the guide names are really called that.
 #[test]

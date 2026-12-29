@@ -61,8 +61,12 @@ fn page_address() -> String {
 fn ours(url: &str) -> Option<(&str, &str)> {
     let rest = url.strip_prefix("https://github.com/")?.strip_prefix(REPO)?;
     let (release, file) = rest.strip_prefix("/releases/download/")?.split_once('/')?;
-    let plain = |t: &str| t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    let plain = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
     (plain(release) && plain(file) && !rest.contains("..")).then_some((release, file))
+}
+/// Whether a postponed update notice is still within its 24-hour quiet window.
+fn is_quiet(later: Option<&(String, u64)>, name: &str, now: u64) -> bool {
+    later.is_some_and(|(v, at)| v == name && now >= *at && now < at.saturating_add(86_400))
 }
 
 type Version = [u64; 3];
@@ -528,7 +532,7 @@ impl App {
         let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
         // ("No" quiets the check during the day; at every start it's asked again)
         let later = self.cfg.borrow().update_later.clone();
-        let quiet = later.is_some_and(|(v, at)| v == name && now < at + 86_400);
+        let quiet = is_quiet(later.as_ref(), &name, now);
         let seen = self.windows[0].is_visible();
         if asked != Asked::ByHand && (!seen || asked == Asked::ByClock && quiet) {
             return;
@@ -657,8 +661,12 @@ mod tests {
         let file = &found.file;
         assert_eq!(but(&format!("https://github.com/someone/else/releases/download/x/{file}")), None);
         assert_eq!(but(&format!("https://github.com/{REPO}/releases/download/../../../x/{file}")), None);
+        assert_eq!(but(&format!("https://github.com/{REPO}/releases/download//{file}")), None);
         assert_eq!(but(&found.url.replace("https", "http")), None);
         assert_eq!(but(&found.url.replace("9.0.400", "9.0.399")), None);
+        assert!(is_quiet(Some(&("9.0.400".into(), 1_000)), "9.0.400", 1_000));
+        assert!(!is_quiet(Some(&("9.0.400".into(), 1_000)), "9.0.400", 87_400));
+        assert!(!is_quiet(Some(&("9.0.400".into(), u64::MAX)), "9.0.400", 1_000));
         assert_eq!(offered(&json!({"message": "rate limit"}), KIND), None);
         assert_eq!(version("x86"), None);
         // The key is one.

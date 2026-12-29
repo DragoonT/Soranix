@@ -403,11 +403,20 @@ impl Wmz {
             self.acts.push(if screen(&tag) { Act::LookMenu } else { Act::MainMenu })
         }
     }
-    /// The wheel over a playlist. False: it is for something else.
+    /// Handle a wheel over a playlist or a seek slider.
     pub fn wheel(&mut self, place: Place, x: f64, y: f64, up: bool) -> bool {
         let Some(v) = self.view_in(place) else { return false };
         self.mouse_at(v, x, y);
-        let Some(o) = self.below(v).filter(|o| self.things[*o].tag == "playlist") else { return false };
+        let Some(o) = self.below(v) else { return false };
+        let thing = &self.things[o];
+        let position = || thing.a.get("value").is_some_and(|s| s.to_ascii_lowercase().contains("currentposition"));
+        if slides(&thing.tag) && (thing.does == "seek" || position()) {
+            self.acts.push(Act::SeekBy(if up { 1. } else { -1. }));
+            return true;
+        }
+        if thing.tag != "playlist" {
+            return false;
+        }
         let me = &mut self.things[o];
         me.first = if up { me.first.saturating_sub(3) } else { me.first + 3 };
         self.view(v).dirty = true;

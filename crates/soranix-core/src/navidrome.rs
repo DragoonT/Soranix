@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use md5::{Digest, Md5};
@@ -37,6 +38,10 @@ pub struct NavidromeLogin {
     certificate: String,
     #[serde(skip)]
     trusted_client: Option<Arc<reqwest::Client>>,
+    #[serde(skip)]
+    no_song_details: Arc<AtomicBool>,
+    #[serde(skip)]
+    no_lyrics: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +180,8 @@ impl NavidromeClient {
             server_version: String::new(),
             certificate,
             trusted_client: None,
+            no_song_details: Default::default(),
+            no_lyrics: Default::default(),
         };
         login.prepare_client()?;
         let res = self.call_with(&login, "ping", &[]).await?;
@@ -258,10 +265,24 @@ impl NavidromeClient {
             })?;
 
         let status = resp.status();
-        if status.as_u16() == 404 {
+        let code = status.as_u16();
+        if code == 401 {
+            return Err(CoreError::auth("Wrong user name or password."));
+        }
+        if code == 403 {
+            return Err(CoreError::Permission("Your account cannot use this feature.".into()));
+        }
+        if code == 404 && method == "ping" {
             return Err(CoreError::not_found(
                 "That address has no Subsonic API (is it the Navidrome address?)",
             ));
+        }
+        let unsupported = || CoreError::Unsupported("This server does not offer this feature.".into());
+        if matches!(code, 405 | 501) {
+            return Err(unsupported());
+        }
+        if status.is_server_error() {
+            return Err(CoreError::upstream("The server could not answer. Try again later."));
         }
         let body = resp.text().await.map_err(|_| {
             CoreError::upstream(format!(
@@ -269,14 +290,13 @@ impl NavidromeClient {
                 status.as_u16()
             ))
         })?;
-        let parsed: Value = serde_json::from_str(&body).map_err(|_| {
-            CoreError::upstream(format!(
-                "The server answered {}, not a Subsonic answer.",
-                status.as_u16()
-            ))
-        })?;
-        let Some(sub) = parsed.get("subsonic-response") else {
-            return Err(CoreError::upstream("The server gave no Subsonic answer."));
+        let parsed = serde_json::from_str::<Value>(&body).ok();
+        let Some(sub) = parsed.as_ref().and_then(|v| v.get("subsonic-response")) else {
+            return Err(if code == 404 {
+                unsupported()
+            } else {
+                CoreError::upstream("The server sent an answer Soranix could not read.")
+            });
         };
         if sub.get("status").and_then(Value::as_str) != Some("ok") {
             let err = sub.get("error");
@@ -290,8 +310,18 @@ impl NavidromeClient {
                 .unwrap_or("The server refused this request.");
             return Err(match code {
                 40 | 41 => CoreError::auth("Wrong user name or password."),
+                50 => CoreError::Permission("Your account cannot use this feature.".into()),
                 70 => CoreError::not_found("The server could not find this."),
+                0 if ["not implemented", "not supported", "unknown method", "unknown endpoint"]
+                    .iter().any(|s| msg.to_ascii_lowercase().contains(s)) => unsupported(),
                 _ => CoreError::upstream(msg),
+            });
+        }
+        if !status.is_success() {
+            return Err(if code == 404 {
+                unsupported()
+            } else {
+                CoreError::upstream("The server could not answer. Try again later.")
             });
         }
         Ok(sub.clone())
@@ -596,7 +626,7 @@ impl NavidromeClient {
                 .collect(),
         };
         let next_tok = if items.len() >= PAGE_SIZE {
-            Some((off + PAGE_SIZE).to_string())
+            off.checked_add(PAGE_SIZE).map(|n| n.to_string())
         } else {
             None
         };
@@ -633,7 +663,7 @@ impl NavidromeClient {
             .map(|t| json!(t))
             .collect();
         let next_tok = if items.len() >= ALL_PAGE {
-            Some((off + ALL_PAGE).to_string())
+            off.checked_add(ALL_PAGE).map(|n| n.to_string())
         } else {
             None
         };
@@ -644,6 +674,11 @@ impl NavidromeClient {
     }
 
     pub async fn home(&self) -> CoreResult<Vec<Shelf>> {
+        self.home_with_availability().await.map(|(shelves, _)| shelves)
+    }
+
+    /// The home shelves and whether the server explicitly lacks an album list.
+    pub async fn home_with_availability(&self) -> CoreResult<(Vec<Shelf>, bool)> {
         let l = self
             .load()
             .ok_or_else(|| CoreError::auth("Connect to your Navidrome server first (library)."))?;
@@ -683,12 +718,15 @@ impl NavidromeClient {
         // One list the server cannot make (some answer an error for an empty one) must not
         // empty the whole page: the others are shown, and only a complete failure is an error.
         let album_res = [r0, r1, r2, r3, r4];
-        if album_res.iter().all(Result::is_err) {
-            for res in album_res {
-                res?;
-            }
-            return Ok(vec![]);
+        if album_res.iter().all(Result::is_err) && r_rand.is_err() {
+            let errors = album_res.into_iter().chain([r_rand]).filter_map(Result::err);
+            return Err(errors.min_by_key(|e| match e {
+                CoreError::Auth(_) | CoreError::Permission(_) => 0,
+                CoreError::Unsupported(_) => 2,
+                _ => 1,
+            }).unwrap_or_else(|| CoreError::upstream("The server could not answer. Try again later.")));
         }
+        let missing_albums = album_res.iter().any(|res| matches!(res, Err(CoreError::Unsupported(_))));
         let album_res = album_res.map(Result::unwrap_or_default);
         let mut shelves = Vec::new();
         for (idx, (ty, title)) in types.iter().enumerate() {
@@ -728,7 +766,7 @@ impl NavidromeClient {
                 }
             }
         }
-        Ok(shelves)
+        Ok((shelves, missing_albums))
     }
 
     pub async fn shelf_more(&self, id: &str, next: Option<&str>) -> CoreResult<PageResult> {
@@ -782,7 +820,8 @@ impl NavidromeClient {
             .map(|arr| arr.iter().map(|a| json!(self.map_album(&l, a))).collect())
             .unwrap_or_default();
         let next_tok = if items.len() >= HOME_PAGE_SIZE {
-            Some(format!("{kind}:{}", off + HOME_PAGE_SIZE))
+            off.checked_add(HOME_PAGE_SIZE)
+                .map(|n| format!("{kind}:{n}"))
         } else {
             None
         };
@@ -1153,15 +1192,19 @@ impl NavidromeClient {
         let l = self
             .load()
             .ok_or_else(|| CoreError::auth("Connect to your Navidrome server first (library)."))?;
-        let r = self
-            .call_with(&l, "getSong", &[("id", id.to_string())])
-            .await?;
-        let song_val = r
-            .get("song")
-            .ok_or_else(|| CoreError::not_found("the server could not find this song"))?;
-        let track = self
-            .map_song(&l, song_val)
-            .ok_or_else(|| CoreError::not_found("the server could not find this song"))?;
+        let track = if l.no_song_details.load(Ordering::Relaxed) {
+            Track::new(id, "")
+        } else {
+            match self.call_with(&l, "getSong", &[("id", id.to_string())]).await {
+                Ok(r) => r.get("song").and_then(|song| self.map_song(&l, song))
+                    .ok_or_else(|| CoreError::not_found("The server could not find this."))?,
+                Err(CoreError::Unsupported(_)) => {
+                    l.no_song_details.store(true, Ordering::Relaxed);
+                    Track::new(id, "")
+                }
+                Err(e) => return Err(e),
+            }
+        };
         Ok(StreamInfo {
             url: self.link(&l, "stream", &[("id", id.to_string())]),
             hls: false,
@@ -1172,11 +1215,29 @@ impl NavidromeClient {
     }
 
     pub async fn lyrics(&self, id: &str) -> Option<LyricsResult> {
-        let l = self.load()?;
-        let r = self
-            .call_with(&l, "getLyricsBySongId", &[("id", id.to_string())])
-            .await
-            .ok()?;
+        self.lyrics_result(id).await.ok().flatten()
+    }
+
+    pub async fn lyrics_result(&self, id: &str) -> CoreResult<Option<LyricsResult>> {
+        let Some(l) = self.load() else {
+            return Err(CoreError::auth("Connect to your Navidrome server first (library)."));
+        };
+        let unsupported = || CoreError::Unsupported("This server does not provide lyrics.".into());
+        if l.no_lyrics.load(Ordering::Relaxed) {
+            return Err(unsupported());
+        }
+        match self.call_with(&l, "getLyricsBySongId", &[("id", id.to_string())]).await {
+            Ok(r) => Ok(Self::read_lyrics(&r)),
+            Err(CoreError::NotFound(_)) => Ok(None),
+            Err(CoreError::Unsupported(_)) => {
+                l.no_lyrics.store(true, Ordering::Relaxed);
+                Err(unsupported())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn read_lyrics(r: &Value) -> Option<LyricsResult> {
         let list = r
             .get("lyricsList")
             .and_then(|x| x.get("structuredLyrics"))
@@ -1211,7 +1272,7 @@ impl NavidromeClient {
             plain_parts.push(txt.clone());
             if synced {
                 if let Some(start) = ln.get("start").and_then(Value::as_i64) {
-                    let ms = (start - offset).max(0) as u64;
+                    let ms = start.saturating_sub(offset).max(0) as u64;
                     let mins = ms / 60_000;
                     let secs = (ms % 60_000) / 1000;
                     let cs = (ms % 1000) / 10;
@@ -1328,7 +1389,7 @@ impl NavidromeClient {
                 )?)
             }
             "stream" => Ok(serde_json::to_value(self.stream(&str_arg(0)).await?)?),
-            "lyrics" => Ok(serde_json::to_value(self.lyrics(&str_arg(0)).await)?),
+            "lyrics" => Ok(serde_json::to_value(self.lyrics_result(&str_arg(0)).await?)?),
             "scrobble" => {
                 let sub = args.get(1).and_then(Value::as_bool).unwrap_or(false);
                 Ok(json!(self.scrobble(&str_arg(0), sub).await?))

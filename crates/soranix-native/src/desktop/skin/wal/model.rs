@@ -658,12 +658,12 @@ impl Wal {
         }
         let bg = self.objs[o].get("background").map(String::from).and_then(|b| self.pic(&b));
         let size = |k: &str, own: Option<i32>, or: f64| {
-            let n = |k: &str| Some(self.objs[o].num(k)).filter(|n| *n != 0.);
-            let own = own.map(f64::from);
+            let n = |k: &str| Some(self.objs[o].num(k)).filter(|n| *n > 0.);
+            let own = own.filter(|n| *n > 0).map(f64::from);
             n(k).or(own).or_else(|| n(&format!("default_{k}"))).or_else(|| n(&format!("minimum_{k}"))).unwrap_or(or)
         };
-        let w = size("w", bg.as_ref().map(|b| b.w), 275.).min(1600.);
-        let h = size("h", bg.as_ref().map(|b| b.h), 116.).min(1200.);
+        let w = size("w", bg.as_ref().map(|b| b.w), 275.).clamp(1., 1600.);
+        let h = size("h", bg.as_ref().map(|b| b.h), 116.).clamp(1., 1200.);
         self.objs[o].size = (w, h);
         Some(Layout { cont: cont.into(), o, w, h, scripts, layouts: all.iter().map(|l| l.low("id")).collect() })
     }

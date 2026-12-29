@@ -1,7 +1,7 @@
 //! Buttons, scrollbars and title letters for Soranix's other windows (Electron: skin-windows.js):
 //! from genex.bmp and gen.bmp, or made from the skin's own player buttons, or drawn in its colours.
 use super::{
-    colors::{readable, Colors, Faces, BLACK, WHITE},
+    colors::{readable, toned, Colors, Faces, BLACK, WHITE},
     picture::{apart, contrast, lum, middle, mix, round, Pic, Rgb},
 };
 use std::collections::BTreeMap;
@@ -23,6 +23,9 @@ pub const GENEX: [(&str, [i32; 4]); 14] = [
     ("thH", [84, 31, 28, 14]),
     ("thHd", [84, 45, 28, 14]),
 ];
+
+/// The row or column that fills the length of a stretched scrollbar thumb.
+pub const THUMB_REPEAT: i32 = 5;
 
 /// A box as Winamp draws one: a dark outline, light and dark edges inside it, turned round when
 /// pressed; `marks` on it.
@@ -291,6 +294,11 @@ pub fn pieces(pic: &dyn Fn(&str) -> Option<Pic>, col: &Colors) -> Pieces {
         }
         pics.extend(own.into_iter().map(|(k, p)| (k.to_owned(), p)));
     }
+    for (name, upright) in [("thV", true), ("thVd", true), ("thH", false), ("thHd", false)] {
+        if let Some(thumb) = pics.get_mut(name) {
+            edge_thumb(thumb, upright, col["scrollBg"]);
+        }
+    }
     let up = pics["btn"].face();
     let line = [[2, 5, 7, 1]];
     pics.insert("knob".into(), boxed(11, 11, up, false, &line));
@@ -320,6 +328,29 @@ pub fn pieces(pic: &dyn Fn(&str) -> Option<Pic>, col: &Colors) -> Pieces {
     };
     pics.insert("btnOn".into(), on);
     Pieces { pics, face }
+}
+
+fn edge_thumb(thumb: &mut Pic, upright: bool, track: Rgb) {
+    let width = if upright { thumb.w } else { thumb.h };
+    let visible = (0..width)
+        .filter(|&i| {
+            let (x, y) = if upright { (i, THUMB_REPEAT) } else { (THUMB_REPEAT, i) };
+            let paint = mix(track, thumb.at(x, y), f64::from(thumb.solid(x, y)) / 255.);
+            contrast(paint, track) >= 3.
+        })
+        .take(2)
+        .count();
+    if visible >= 2 {
+        return;
+    }
+    let edge = toned(thumb.face(), track, 3.);
+    for i in [0, width - 1] {
+        if upright {
+            thumb.fill(i, 0, 1, thumb.h, edge);
+        } else {
+            thumb.fill(0, i, thumb.w, 1, edge);
+        }
+    }
 }
 
 /// gen.bmp's letters, A to Z: where each one starts and how wide it is, in its two rows.

@@ -6,6 +6,8 @@ use url::Url;
 pub struct Track {
     pub service: usize,
     pub id: String,
+    /// A single-video link asks for this recording even when there is a matching song.
+    pub exact_video: bool,
     pub kind: String,
     pub artist: String,
     /// Each one with its Spotify id, when there are several.
@@ -36,6 +38,7 @@ impl Track {
         Self {
             service: 0,
             id: String::new(),
+            exact_video: false,
             kind: "track".into(),
             artist: String::new(),
             artists: vec![],
@@ -132,7 +135,7 @@ pub struct Queue {
     /// The song that plays was taken out of the list: it plays on, and `cursor` is
     /// already at the song that comes after it.
     detached: Option<Track>,
-    /// Songs added with "Add to queue" that wait right after the cursor.
+    /// Songs added to the queue that wait right after the cursor.
     queued: usize,
     /// Changes with the list, so it is only written to disk when it differs.
     pub version: u64,
@@ -173,6 +176,12 @@ impl Queue {
             .as_ref()
             .or_else(|| self.tracks.get(*self.order.get(self.cursor)?))
     }
+    pub fn duration(&self) -> u64 {
+        self.tracks.iter().map(|t| t.dur).fold(0, u64::saturating_add)
+    }
+    pub fn touch(&mut self) {
+        self.version = fresh();
+    }
     pub fn current_mut(&mut self) -> Option<&mut Track> {
         self.version = fresh();
         match self.detached {
@@ -182,7 +191,9 @@ impl Queue {
     }
     /// Let go of a removed song that is not playing.
     pub fn settle(&mut self) {
-        self.detached = None;
+        if self.detached.take().is_some() {
+            self.queued = self.queued.saturating_sub(1);
+        }
         if self.cursor >= self.order.len() {
             self.cursor = 0
         }
@@ -221,8 +232,19 @@ impl Queue {
     }
     /// "Add to queue": after the current song and whatever was queued before.
     pub fn play_next(&mut self, tracks: Vec<Track>) {
+        self.insert_queued(tracks, self.queued);
+    }
+    /// Put songs immediately after the current song, ahead of anything already queued.
+    pub fn queue_first(&mut self, tracks: Vec<Track>) -> bool {
+        if tracks.is_empty() || self.current().is_none() {
+            return false;
+        }
+        self.insert_queued(tracks, 0);
+        true
+    }
+    fn insert_queued(&mut self, tracks: Vec<Track>, after: usize) {
         let n = tracks.len();
-        if self.order.is_empty() {
+        if self.order.is_empty() && self.detached.is_none() {
             self.append(tracks);
             return;
         }
@@ -234,9 +256,9 @@ impl Queue {
             .copied()
             .unwrap_or(self.tracks.len())
             + lead
-            + self.queued)
+            + after)
             .min(self.tracks.len());
-        let at = (self.cursor + lead + self.queued).min(self.order.len());
+        let at = (self.cursor + lead + after).min(self.order.len());
         self.tracks.splice(row..row, tracks);
         for i in &mut self.order {
             if *i >= row {
@@ -252,7 +274,11 @@ impl Queue {
         let Some(at) = self.index() else {
             return false;
         };
-        rows.retain(|r| !self.tracks.iter().any(|t| t.id == r.id));
+        {
+            let have: std::collections::HashSet<&str> =
+                self.tracks.iter().map(|t| t.id.as_str()).collect();
+            rows.retain(|r| !have.contains(r.id.as_str()));
+        }
         if rows.is_empty() {
             return false;
         }
@@ -275,7 +301,7 @@ impl Queue {
         self.order = order;
         true
     }
-    /// How many of the songs that come next were added with "Add to queue".
+    /// How many of the songs that come next were added to the queue.
     pub fn queued(&self) -> usize {
         self.queued.min(self.upcoming().len())
     }
@@ -287,19 +313,29 @@ impl Queue {
     }
     /// Move a song that comes next: `from` and `to` count from the one after the current song.
     pub fn move_next(&mut self, from: usize, to: usize) {
-        let first = self.cursor + usize::from(self.detached.is_none());
+        let cursor = self.cursor;
+        let first = cursor + usize::from(self.detached.is_none());
         let n = self.order.len().saturating_sub(first);
         if from >= n || to >= n || from == to {
             return;
         }
+        let queued = self.queued();
         if self.shuffle {
             self.version = fresh();
             let row = self.order.remove(first + from);
             self.order.insert(first + to, row);
         } else {
             let (row, spot) = (self.order[first + from], self.order[first + to]);
-            self.move_rows(&[row], if to > from { spot + 1 } else { spot })
+            self.move_rows(&[row], if to > from { spot + 1 } else { spot });
+            // While a removed song plays, the first upcoming slot can now hold a different song.
+            self.cursor = cursor;
         }
+        // Keep the leading run of added songs, just as a Playlist reorder does.
+        self.queued = match (from < queued, to < queued) {
+            (true, false) => queued - 1,
+            (false, true) => to,
+            _ => queued,
+        };
     }
     pub fn upcoming(&self) -> &[usize] {
         let from = self.cursor + usize::from(self.detached.is_none());
@@ -319,7 +355,13 @@ impl Queue {
     }
     /// Whether another song follows this one, also when that one plays over and over.
     pub fn goes_on(&self) -> bool {
-        !self.upcoming().is_empty() || self.repeat && self.order.len() > 1
+        // A detached song is outside the list, so even a sole row is a different song.
+        let current_in_list = usize::from(self.detached.is_none());
+        !self.upcoming().is_empty() || self.repeat && self.order.len() > current_in_list
+    }
+    /// Move past a song that failed to play, unless no other song remains.
+    pub fn skip_broken(&mut self) -> bool {
+        self.goes_on() && self.advance(false, false)
     }
     /// The user picks a song. With shuffle on, a new pass over the whole list starts there:
     /// jumping inside the old order would leave out every song before it.
@@ -335,30 +377,39 @@ impl Queue {
             self.order.insert(0, row);
             self.cursor = 0;
         } else {
-            self.jump(row)
+            self.jump(row);
+            self.queued = 0;
         }
     }
     /// Move to a song without changing what follows it.
     pub fn jump(&mut self, row: usize) {
         if let Some(pos) = self.order.iter().position(|&i| i == row) {
+            // Only the queued songs at or before the destination are consumed.
+            let first = self.cursor + usize::from(self.detached.is_none());
+            self.queued = if pos >= self.cursor {
+                (first + self.queued()).saturating_sub(pos + 1)
+            } else {
+                0
+            };
             self.detached = None;
-            self.queued = 0;
             self.cursor = pos
         }
     }
     pub fn toggle_shuffle(&mut self) {
         self.shuffle = !self.shuffle;
         self.queued = 0;
-        let Some(&index) = self.order.get(self.cursor) else {
-            return;
-        };
+        let index = self.order.get(self.cursor).copied();
         if self.shuffle {
-            self.order.swap(0, self.cursor);
-            self.order[1..].shuffle(&mut rand::thread_rng());
-            self.cursor = 0;
+            if index.is_some() {
+                self.order.swap(0, self.cursor);
+                self.order[1..].shuffle(&mut rand::thread_rng());
+                self.cursor = 0;
+            } else {
+                self.order.shuffle(&mut rand::thread_rng());
+            }
         } else {
             self.order.sort_unstable();
-            self.cursor = index;
+            self.cursor = index.unwrap_or(self.order.len());
         }
     }
     /// Rebuild the list from `rows` (old positions, each at most once): sorting, moving and
@@ -367,9 +418,14 @@ impl Queue {
         self.version = fresh();
         let queued = self.upcoming()[..self.queued()].to_vec();
         let current = self.order.get(self.cursor).copied();
-        let mut to = vec![None; self.tracks.len()];
-        for (new, &old) in rows.iter().enumerate() {
-            to[old] = Some(new)
+        let n = self.tracks.len();
+        let mut to = vec![None; n];
+        let mut clean = Vec::with_capacity(rows.len().min(n));
+        for &old in rows {
+            if old < n && to[old].is_none() {
+                to[old] = Some(clean.len());
+                clean.push(old);
+            }
         }
         if let Some(cur) = current.filter(|&c| to[c].is_none()) {
             if self.detached.is_none() {
@@ -387,7 +443,7 @@ impl Queue {
             .into_iter()
             .map(Some)
             .collect();
-        self.tracks = rows.iter().filter_map(|&i| old[i].take()).collect();
+        self.tracks = clean.iter().filter_map(|&i| old[i].take()).collect();
         self.order = if self.shuffle {
             self.order.iter().filter_map(|&i| to[i]).collect()
         } else {
@@ -397,29 +453,48 @@ impl Queue {
             .and_then(|s| self.order.iter().position(|&i| i == s))
             .unwrap_or(self.order.len());
         // The added songs that still come right after it.
-        let queued: Vec<usize> = queued.iter().filter_map(|&i| to[i]).collect();
-        let next = self.upcoming().iter();
-        self.queued = next.take_while(|i| queued.contains(i)).count();
+        let mut is_queued = vec![false; self.tracks.len()];
+        for &i in &queued {
+            if let Some(new) = to[i] {
+                is_queued[new] = true;
+            }
+        }
+        self.queued = self.upcoming().iter().take_while(|&&i| is_queued[i]).count();
     }
     pub fn remove(&mut self, rows: &[usize]) {
-        let keep: Vec<_> = (0..self.tracks.len())
-            .filter(|i| !rows.contains(i))
-            .collect();
+        let n = self.tracks.len();
+        let mut gone = vec![false; n];
+        for &i in rows {
+            if i < n {
+                gone[i] = true;
+            }
+        }
+        let keep: Vec<_> = (0..n).filter(|&i| !gone[i]).collect();
         self.arrange(&keep)
     }
     /// Drag songs in the list: `rows` go in front of `before` (the end when it is the length).
     pub fn move_rows(&mut self, rows: &[usize], before: usize) {
         let n = self.tracks.len();
-        let picked: Vec<_> = (0..n).filter(|i| rows.contains(i)).collect();
-        let mut list: Vec<_> = (0..before.min(n)).filter(|i| !rows.contains(i)).collect();
-        list.extend(&picked);
-        list.extend((before.min(n)..n).filter(|i| !rows.contains(i)));
+        let before = before.min(n);
+        let mut take = vec![false; n];
+        for &i in rows {
+            if i < n {
+                take[i] = true;
+            }
+        }
+        let mut list = Vec::with_capacity(n);
+        list.extend((0..before).filter(|&i| !take[i]));
+        list.extend((0..n).filter(|&i| take[i]));
+        list.extend((before..n).filter(|&i| !take[i]));
         self.arrange(&list)
     }
     pub fn dedupe(&mut self) -> usize {
         let mut seen = std::collections::HashSet::new();
         let keep: Vec<_> = (0..self.tracks.len())
-            .filter(|&i| self.tracks[i].key().is_none_or(|k| seen.insert(k)))
+            .filter(|&i| {
+                let t = &self.tracks[i];
+                t.key().is_none_or(|k| seen.insert((k, t.service == super::YT && t.exact_video)))
+            })
             .collect();
         let gone = self.tracks.len() - keep.len();
         if gone > 0 {
@@ -450,7 +525,11 @@ impl Queue {
         if self.detached.is_some() && n > 0 {
             if backwards || self.cursor < n || !automatic || self.repeat {
                 self.detached = None;
-                self.queued = self.queued.saturating_sub(1);
+                self.queued = if backwards {
+                    0
+                } else {
+                    self.queued.saturating_sub(1)
+                };
                 self.cursor = if backwards {
                     self.cursor + n - 1
                 } else {
@@ -476,6 +555,24 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_current_row_follows_the_playing_occurrence() {
+        let song = Track { title: "Same song".into(), ..Track::empty() };
+        let other = Track { title: "Other song".into(), ..Track::empty() };
+        let mut q = Queue::default();
+        assert_eq!(q.index(), None);
+        q.replace(vec![song.clone(), other, song]);
+        q.select(2);
+        q.toggle_shuffle();
+        assert_eq!(q.index(), Some(2));
+        q.arrange(&[1, 2, 0]);
+        assert_eq!(q.index(), Some(1));
+        q.arrange(&[0, 2]);
+        assert_eq!(q.current().unwrap().title, "Same song");
+        assert_eq!(q.tracks[1].title, "Same song");
+        assert_eq!(q.index(), None);
+    }
     fn tracks() -> Vec<Track> {
         (0..4)
             .map(|n| {
@@ -541,6 +638,58 @@ mod tests {
             assert_eq!((rest(&q), playing(&q)), (was, now.as_str()));
         }
     }
+    #[test]
+    fn moving_an_ordinary_song_earlier_does_not_make_clear_queue_remove_it() {
+        for shuffle in [false, true] {
+            let song = |title: &str| Track {
+                title: title.into(),
+                ..Track::empty()
+            };
+            let mut q = Queue::default();
+            q.replace(vec![song("Playing"), song("Ordinary")]);
+            if shuffle {
+                q.toggle_shuffle();
+            }
+            q.play_next(vec![song("Added first"), song("Added second")]);
+            q.move_next(2, 1);
+            assert_eq!(
+                q.upcoming().iter().map(|&i| q.tracks[i].title.as_str()).collect::<Vec<_>>(),
+                ["Added first", "Ordinary", "Added second"]
+            );
+            assert_eq!(q.clear_queued(), 1, "shuffle: {shuffle}");
+            assert_eq!(
+                q.upcoming().iter().map(|&i| q.tracks[i].title.as_str()).collect::<Vec<_>>(),
+                ["Ordinary", "Added second"]
+            );
+
+            q.play_next(vec![song("Queued first"), song("Queued second")]);
+            q.move_next(0, 2);
+            assert_eq!(q.clear_queued(), 1, "shuffle: {shuffle}");
+            assert_eq!(
+                q.upcoming().iter().map(|&i| q.tracks[i].title.as_str()).collect::<Vec<_>>(),
+                ["Ordinary", "Queued first", "Added second"]
+            );
+        }
+    }
+    #[test]
+    fn turning_shuffle_off_at_the_end_restores_the_order_for_repeat() {
+        let mut q = Queue::default();
+        q.replace(tracks());
+        q.shuffle = true;
+        // A deterministic shuffled pass ending on the fourth row.
+        q.order = vec![2, 1, 0, 3];
+        q.cursor = 3;
+        q.remove(&[3]);
+        q.repeat = true;
+
+        q.toggle_shuffle();
+        assert_eq!(playing(&q), "3");
+        assert_eq!(q.follows().map(|t| t.title.as_str()), Some("track 0.wav"));
+        assert!(q.advance(false, true));
+        assert_eq!(playing(&q), "0");
+        assert_eq!(rest(&q), "12");
+    }
+
     #[test]
     fn a_list_beside_the_playlist() {
         let mut own = Queue::default();
@@ -615,6 +764,71 @@ mod tests {
         assert_eq!((names(&q).as_str(), playing(&q)), ("0123", "0"));
     }
     #[test]
+    fn adding_to_the_front_preserves_the_selection_order_and_the_old_queue() {
+        let songs = tracks();
+        for (shuffle, detached) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut q = Queue::default();
+            q.replace(songs.clone());
+            if shuffle {
+                q.toggle_shuffle();
+            }
+            if detached {
+                q.remove(&[0]);
+            }
+            let ordinary = rest(&q);
+            q.play_next(vec![songs[3].clone()]);
+            assert!(q.queue_first(vec![songs[2].clone(), songs[1].clone()]));
+            q.play_next(vec![songs[2].clone()]);
+            assert_eq!(playing(&q), "0");
+            assert_eq!(rest(&q), format!("2132{ordinary}"));
+            assert_eq!(q.queued(), 4);
+            assert!(q.advance(false, true));
+            assert_eq!(playing(&q), "2");
+            assert_eq!(q.clear_queued(), 3);
+            assert_eq!(rest(&q), ordinary);
+        }
+        let mut q = Queue::default();
+        assert!(!q.queue_first(songs));
+        assert!(q.tracks.is_empty());
+    }
+    #[test]
+    fn jumping_to_an_upcoming_song_keeps_the_rest_of_the_queued_songs() {
+        for (shuffle, detached) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut q = Queue::default();
+            q.replace(tracks()[..1].to_vec());
+            q.shuffle = shuffle;
+            if detached {
+                q.remove(&[0]);
+            }
+            q.play_next(tracks()[1..].to_vec());
+
+            q.jump(q.upcoming()[1]);
+            assert_eq!(playing(&q), "2");
+            assert_eq!(q.queued(), 1, "track 3 should still be queued");
+            q.play_next(tracks()[..1].to_vec());
+            assert_eq!(rest(&q), "30");
+            assert_eq!(q.clear_queued(), 2);
+        }
+    }
+    #[test]
+    fn adding_to_the_queue_after_removing_every_row_keeps_the_requested_order() {
+        for shuffle in [false, true] {
+            let mut q = Queue::default();
+            q.replace(tracks()[..1].to_vec());
+            q.shuffle = shuffle;
+            q.remove(&[0]);
+            q.play_next(tracks()[1..3].to_vec());
+            q.play_next(tracks()[3..].to_vec());
+
+            assert_eq!(playing(&q), "0");
+            assert_eq!(q.queued(), 3);
+            assert_eq!(rest(&q), "123");
+            assert!(q.advance(false, true));
+            assert_eq!(playing(&q), "1");
+            assert_eq!(q.queued(), 2);
+        }
+    }
+    #[test]
     fn removing_the_playing_song_lets_it_finish() {
         let mut q = Queue::default();
         q.replace(tracks());
@@ -635,6 +849,50 @@ mod tests {
         assert_eq!(playing(&q), "0");
         assert!(!q.advance(false, false));
         assert!(!q.advance(true, false));
+    }
+    #[test]
+    fn moving_the_next_song_while_a_removed_song_plays_keeps_every_upcoming_song() {
+        let mut q = Queue::default();
+        q.replace(tracks());
+        q.select(1);
+        q.remove(&[1]);
+        assert_eq!(rest(&q), "23");
+        q.move_next(0, 1);
+        assert_eq!(playing(&q), "1");
+        assert_eq!(rest(&q), "32");
+        assert!(q.advance(false, true));
+        assert_eq!(playing(&q), "3");
+        assert!(q.advance(false, true));
+        assert_eq!(playing(&q), "2");
+
+        let mut q = Queue::default();
+        let songs = tracks();
+        q.replace(songs[..2].to_vec());
+        q.play_next(songs[2..].to_vec());
+        q.remove(&[0]);
+        q.move_next(0, 2);
+        assert_eq!(rest(&q), "312");
+        assert_eq!(q.queued(), 1);
+        assert_eq!(q.clear_queued(), 1);
+        assert_eq!(rest(&q), "12");
+        q.move_next(1, 0);
+        assert_eq!(rest(&q), "21");
+    }
+    #[test]
+    fn setting_aside_a_playlist_consumes_only_its_new_current_queued_song() {
+        let mut q = Queue::default();
+        let songs = tracks();
+        q.replace(songs[..2].to_vec());
+        q.play_next(songs[2..].to_vec());
+        q.remove(&[0]);
+        assert_eq!(rest(&q), "231");
+
+        q.settle();
+        q.settle();
+        assert_eq!(playing(&q), "2");
+        assert_eq!(q.queued(), 1);
+        assert_eq!(q.clear_queued(), 1);
+        assert_eq!(names(&q), "21");
     }
     #[test]
     fn sorting_moving_and_removing_keep_the_current_song() {
@@ -666,6 +924,15 @@ mod tests {
         assert_eq!(playing(&q), "2");
     }
     #[test]
+    fn duplicate_removal_keeps_exact_video_and_catalog_playback() {
+        let catalog = Track { service: super::super::YT, id: "video".into(), ..Track::empty() };
+        let exact = Track { exact_video: true, ..catalog.clone() };
+        let mut q = Queue::default();
+        q.replace(vec![catalog.clone(), exact.clone(), catalog, exact]);
+        assert_eq!(q.dedupe(), 2);
+        assert_eq!(q.tracks.iter().map(|t| t.exact_video).collect::<Vec<_>>(), [false, true]);
+    }
+    #[test]
     fn repeat_one_stays_until_the_user_skips() {
         let mut q = Queue::default();
         q.replace(tracks());
@@ -689,6 +956,36 @@ mod tests {
         // One song alone has nothing to go on with.
         q.replace(tracks()[..1].to_vec());
         assert!(!q.goes_on());
+    }
+    #[test]
+    fn skip_broken_stops_when_no_other_song_remains() {
+        let mut q = Queue::default();
+        q.replace(tracks()[..2].to_vec());
+        q.one = true;
+        assert!(q.skip_broken());
+        assert_eq!(playing(&q), "1");
+        // At the end without repeat, do not wrap back to an earlier song.
+        assert!(!q.skip_broken());
+        assert_eq!(playing(&q), "1");
+        // If the remaining songs are removed during the failure delay, do not replay the sole row.
+        q.repeat = true;
+        q.remove(&[0]);
+        assert!(!q.skip_broken());
+        assert_eq!(playing(&q), "1");
+        q.replace(vec![]);
+        assert!(!q.skip_broken());
+    }
+    #[test]
+    fn a_failed_removed_song_can_wrap_to_the_only_remaining_row() {
+        let mut q = Queue::default();
+        q.replace(tracks()[..2].to_vec());
+        q.select(1);
+        q.remove(&[1]);
+        assert!(!q.skip_broken());
+        q.repeat = true;
+        assert!(q.skip_broken());
+        assert_eq!(playing(&q), "0");
+        assert!(!q.skip_broken());
     }
     #[test]
     fn five_thousand_songs_keep_their_places() {
@@ -731,6 +1028,51 @@ mod tests {
         let last = q.index();
         q.toggle_shuffle();
         assert_eq!(q.index(), last);
+    }
+    #[test]
+    fn previous_from_a_detached_song_clears_queued_count() {
+        let mut q = Queue::default();
+        q.replace(tracks());
+        q.remove(&[0]);
+        q.play_next(tracks()[..2].to_vec());
+        assert_eq!(q.queued(), 2);
+        let before = q.version;
+        q.touch();
+        assert_ne!(q.version, before);
+        assert!(q.advance(true, false));
+        assert_eq!(q.queued(), 0);
+    }
+    #[test]
+    fn bulk_remove_move_and_malformed_arrange_stay_fast_and_safe() {
+        let make = |n: usize| Track {
+            id: n.to_string(),
+            title: format!("song {n}"),
+            ..Track::empty()
+        };
+        let mut q = Queue::default();
+        q.replace((0..5000).map(make).collect());
+        q.select(2500);
+        q.play_next((5000..6000).map(make).collect());
+        assert_eq!(q.queued(), 1000);
+        let drop_even: Vec<usize> = (0..6000).step_by(2).filter(|&i| i != 2500).collect();
+        q.remove(&drop_even);
+        assert_eq!(q.current().unwrap().id, "2500");
+        assert_eq!(q.queued(), 500);
+        let move_half: Vec<usize> = (0..q.tracks.len()).step_by(2).collect();
+        q.move_rows(&move_half, 10);
+        assert_eq!(q.current().unwrap().id, "2500");
+        // Out-of-bounds and duplicate indices never panic or desynchronize `order`.
+        let mut small = Queue::default();
+        small.replace(tracks());
+        small.select(1);
+        small.arrange(&[2, 2, 99, 0]);
+        assert_eq!(names(&small), "20");
+        assert_eq!(playing(&small), "1");
+        assert_eq!(rest(&small), "20");
+        small.remove(&[99, 0]);
+        assert_eq!(names(&small), "0");
+        small.move_rows(&[99, 0], 99);
+        assert_eq!(names(&small), "0");
     }
     #[test]
     fn stream_uses_only_http_and_redacts_query() {

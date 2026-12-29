@@ -27,6 +27,7 @@ pub struct Look {
     pub bottom: Option<i32>,
     /// The frame is made from the playlist's.
     pub from_list: bool,
+    pub generated_frame: bool,
     pub letters: Option<Letters>,
     /// The titles of the other windows: in the window you use, and in the others.
     pub titles: [Tone; 2],
@@ -61,7 +62,10 @@ impl Look {
         });
         col.set("eqLine", line);
         let mut pieces = made.pics;
-        let own = s.pic("gen").and_then(frame::from_gen);
+        let gen = s.pic("gen");
+        let own = gen.and_then(frame::from_gen);
+        // Match the title and its ink to the frame that will actually be painted.
+        let gen = gen.filter(|_| own.is_some());
         let from_list = own.is_none();
         let list = s.pic("pledit").filter(|_| framed);
         let frame = own.or_else(|| list.and_then(frame::from_playlist));
@@ -69,14 +73,26 @@ impl Look {
         for (k, p) in frame.into_iter().flat_map(|f| f.0) {
             pieces.insert(k.to_owned(), p);
         }
+        for (corner, idle, down) in [
+            ("gTR", "gCloseIdle", "gCloseDown"),
+            ("gTRi", "gCloseIdlei", "gCloseDowni"),
+        ] {
+            let fallback = pieces
+                .get(corner)
+                .and_then(|p| frame::close_fallback(p, (14, 3), col["winBg"]));
+            if let Some((up, pressed)) = fallback {
+                pieces.insert(idle.into(), up);
+                pieces.insert(down.into(), pressed);
+            }
+        }
         let polys = parts::regions(&s.text("region.txt"));
         let shape = |k: &str, h| parts::rects(polys.get(k)?, 275, h);
         Self {
             vis: colors::vis(&s.text("viscolor.txt")),
-            titles: parts::titles(s.pic("pledit"), eq, s.pic("gen"), &col),
+            titles: parts::titles(s.pic("pledit"), eq, gen, &col),
             has: Has::of(&pic, &col),
             strips: parts::strips(s.pic("pledit")),
-            letters: windows::letters(s.pic("gen")),
+            letters: windows::letters(gen),
             font: colors::list_font(&ini),
             shapes: Shapes {
                 normal: shape("normal", 116),
@@ -87,6 +103,7 @@ impl Look {
             colors: col,
             pieces,
             from_list: from_list && bottom.is_some(),
+            generated_frame: false,
             bottom,
         }
     }

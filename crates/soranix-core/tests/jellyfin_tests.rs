@@ -421,3 +421,16 @@ fn addresses_keep_a_proxy_path_and_lose_the_web_page() {
                 .starts_with("http://")
     );
 }
+#[tokio::test]
+async fn pagination_stops_cleanly_near_usize_max() {
+    let s = Server::new().await;
+    s.login().await;
+    let huge = usize::MAX.to_string();
+    let page = s.call("findPage", json!(["song", "", huge])).await.unwrap();
+    assert!(page["next"].is_null());
+    let shelf = s
+        .call("shelfMore", json!(["recent", null, format!("recent:{huge}")]))
+        .await
+        .unwrap();
+    assert!(shelf["next"].is_null());
+}

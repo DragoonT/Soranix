@@ -25,6 +25,7 @@ struct Pretend {
     renewals: usize,
     good_user: String,
     cut_playlist: bool,
+    repeat_playlists: bool,
     refuse: Option<(&'static str, u16, &'static str, String)>,
     refuse_renewal: u16,
     cdn: String,
@@ -107,7 +108,13 @@ async fn answer(State(s): State<Shared>, r: Request<axum::body::Body>) -> axum::
     match (m.as_str(), path.as_str()) {
         ("GET", "/me") => json(json!({"kind": "user", "urn": "soundcloud:users:7", "username": "Jo", "permalink": "jo"})),
         ("GET", "/me/likes/tracks") => json(json!({"collection": [track(5, json!({"access": "preview"})), track(6, json!({"access": "blocked"}))], "next_href": null})),
-        ("GET", "/me/playlists") if query.contains("page=2") => json(json!({"collection": [list(12, 7, "")]})),
+        ("GET", "/me/playlists") if query.contains("page=2") => {
+            let next = s.repeat_playlists.then(|| {
+                let host = parts.headers["host"].to_str().unwrap();
+                format!("http://{host}/me/playlists?page=2")
+            });
+            json(json!({"collection": [list(12, 7, "")], "next_href": next}))
+        }
         ("GET", "/me/playlists") => {
             let host = parts.headers["host"].to_str().unwrap();
             json(json!({"collection": [list(11, 7, "")], "next_href": format!("http://{host}/me/playlists?page=2")}))
@@ -390,4 +397,23 @@ async fn a_wait_sends_nothing_and_is_only_for_its_kind() {
     b.s.lock().unwrap().refuse = Some(("/streams", 429, "x-ratelimit-reset", (now() + 45).to_string()));
     let e = b.call("stream", json!(["1"])).await.unwrap_err().to_string();
     assert!(e.contains("seconds"), "{e}");
+}
+#[tokio::test]
+async fn search_offset_overflow_repeated_pages_and_stale_cache_are_handled() {
+    let b = Bench::signed_in().await;
+    let huge = (u64::MAX - 10).to_string();
+    let page = b.call("findPage", json!(["x", "songs", huge])).await.unwrap();
+    assert!(page["next"].is_null());
+
+    b.s.lock().unwrap().repeat_playlists = true;
+    b.asked();
+    let lists = b.call("playlists", json!([])).await.unwrap();
+    assert_eq!(lists.as_array().unwrap().len(), 3);
+    let playlist_calls = b.asked().into_iter().filter(|a| a.starts_with("GET /me/playlists")).count();
+    assert_eq!(playlist_calls, 2);
+
+    let old_era = b.sc.era.load(Ordering::SeqCst);
+    b.sc.log_out().await;
+    b.sc.remember_answer(old_era, format!("{old_era} me"), &json!({"id": 7}));
+    assert!(b.sc.answers.lock().unwrap().is_empty());
 }

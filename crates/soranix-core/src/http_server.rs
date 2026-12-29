@@ -45,10 +45,14 @@ impl StreamProxyRegistry {
         let token = Uuid::new_v4().simple().to_string();
         let mut map = self.by_token.lock().unwrap();
         let mut order = self.order.lock().unwrap();
-        let has_client = client.is_some();
+        let same_client = |c: &Option<std::sync::Weak<reqwest::Client>>| match (c, &client) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old.ptr_eq(new) && old.strong_count() > 0,
+            _ => false,
+        };
         if let Some((existing_token, _)) = map
             .iter()
-            .find(|(_, (url, c))| url == upstream_url && c.is_some() == has_client)
+            .find(|(_, (url, c))| url == upstream_url && same_client(c))
         {
             return Some(existing_token.clone());
         }
@@ -153,9 +157,12 @@ async fn proxy_stream(
         },
         None => Arc::new(default_client.clone()),
     };
-    let mut builder = client
-        .get(&upstream)
-        .header(header::USER_AGENT, "Soranix/1.0");
+    let req = if method == Method::HEAD {
+        client.head(&upstream)
+    } else {
+        client.get(&upstream)
+    };
+    let mut builder = req.header(header::USER_AGENT, "Soranix/1.0");
     if let Some(accept) = req_headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) {
         builder = builder.header(header::ACCEPT, accept);
     }
@@ -182,4 +189,73 @@ async fn proxy_stream(
 
     let stream = resp.bytes_stream().map_err(std::io::Error::other);
     (status, headers, Body::from_stream(stream)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::any;
+
+    #[tokio::test]
+    async fn proxy_replaces_ended_client_and_forwards_head() {
+        let methods = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = methods.clone();
+        let upstream_app = Router::new().route(
+            "/track",
+            any(move |method: Method| {
+                seen.lock().unwrap().push(method.as_str().to_string());
+                async move { (StatusCode::OK, "audio-bytes") }
+            }),
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let upstream_url = format!("http://{}/track", listener.local_addr().unwrap());
+        let upstream = tokio::spawn(async move { axum::serve(listener, upstream_app).await.unwrap() });
+
+        let reg = StreamProxyRegistry::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut srv = start_media_server(reg.clone(), http.clone()).await.unwrap();
+
+        let c1 = Arc::new(reqwest::Client::builder().no_proxy().build().unwrap());
+        let t1 = reg
+            .register_with_client(&upstream_url, Some(Arc::downgrade(&c1)))
+            .unwrap();
+        assert_eq!(
+            reg.register_with_client(&upstream_url, Some(Arc::downgrade(&c1)))
+                .as_deref(),
+            Some(t1.as_str())
+        );
+        drop(c1);
+
+        let c2 = Arc::new(reqwest::Client::builder().no_proxy().build().unwrap());
+        let t2 = reg
+            .register_with_client(&upstream_url, Some(Arc::downgrade(&c2)))
+            .unwrap();
+        assert_ne!(t1, t2);
+
+        let old_resp = http
+            .get(format!("http://{}/proxy/stream/{t1}", srv.addr))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(old_resp.status(), reqwest::StatusCode::GONE);
+
+        let head_resp = http
+            .head(format!("http://{}/proxy/stream/{t2}", srv.addr))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head_resp.status(), reqwest::StatusCode::OK);
+
+        let get_resp = http
+            .get(format!("http://{}/proxy/stream/{t2}", srv.addr))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(get_resp.bytes().await.unwrap().as_ref(), b"audio-bytes");
+        assert_eq!(*methods.lock().unwrap(), vec!["HEAD", "GET"]);
+
+        srv.shutdown();
+        upstream.abort();
+    }
 }

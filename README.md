@@ -176,11 +176,15 @@ YouTube sometimes asks for a robot check and refuses a song. Soranix says so; it
 
 **Spotify Free (any account, no setup):** pick **Spotify Free** on Spotify's page in the library and sign in on Spotify's own page. Your playlists and Liked Songs come from Spotify, and the sound comes from YouTube Music. Switch later in **Settings > Music services > Spotify mode**.
 
-**Spotify Premium (Spotify's own sound):** Soranix talks to Spotify through **your own** free Spotify developer app. You do this once, in three steps on Spotify's page in the library:
+**Spotify Premium (Spotify's own sound):** On Windows, open the **Spotify Premium** tab in the library and follow the five steps.
 
-1. **Link your Spotify app.** On <https://developer.spotify.com/dashboard> press **Create app**, tick **Web API**, and add `http://127.0.0.1:8888/` as Redirect URI (exactly like this, with the `/` at the end). Under **User Management** add the email of every Spotify account you'll sign in with, your own included.
-2. **Your Client ID.** Copy the **Client ID**, not the secret, into Soranix.
-3. **Connect.** Sign in with the same Premium account. After that, Soranix connects by itself.
+1. **Your Client ID.** Use **Open Spotify for Developers** and follow the instructions on the page. Paste your Client ID and click **Save**.
+2. **Open Spotify.** Play a song in the Spotify app and open **Connect to a device**. In Soranix, click **Devices are open**.
+3. **Choose Soranix Player.** If the page asks for a player key, follow the instructions there. Click **Start it**, then select **Soranix Player** in Spotify.
+4. **Connect Spotify.** Click **Connect Spotify** and allow access in your browser with the same Premium account.
+5. **You’re done.** Click **Go to my library**. Soranix reconnects the next time you launch it with the Spotify app closed.
+
+On Linux and macOS, use **Connect Spotify** to authorize from the library. [Spotify setup guide](docs/SPOTIFY-SETUP.md).
 
 <details>
 <summary><b>All the other services</b> (most need no setup at all)</summary>

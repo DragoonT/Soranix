@@ -6,6 +6,7 @@ use gtk::pango::EllipsizeMode;
 pub struct Tube {
     pub scroll: gtk::ScrolledWindow,
     pub list: gtk::Box,
+    more: glib::WeakRef<gtk::Button>,
     /// How many there are, and the channel; then the box to write in.
     head: gtk::Box,
     total: gtk::Label,
@@ -85,6 +86,7 @@ impl Tube {
         Self {
             scroll,
             list,
+            more: Default::default(),
             head,
             total,
             channel,
@@ -112,6 +114,7 @@ impl Tube {
         self.send.set_sensitive(yes)
     }
     pub fn clear(&self) {
+        self.more.set(None);
         for w in self.list.children() {
             // SAFETY: nothing else holds on to these rows.
             unsafe { w.destroy() }
@@ -153,7 +156,7 @@ fn likes(v: &Value) -> String {
         (false, n, _) => n,
         (_, _, n) if !n.is_empty() => n,
         (_, n, _) => match n.parse::<u64>() {
-            Ok(n) => (n + 1).to_string(),
+            Ok(n) => n.saturating_add(1).to_string(),
             Err(_) if n.is_empty() => "1".into(),
             Err(_) => n,
         },
@@ -170,6 +173,7 @@ fn ones_own_like_is_counted() {
         ["👍 78K", "👍 79K"]
     );
     assert_eq!([l(true, "9", ""), l(true, "", "")], ["👍 10", "👍 1"]);
+    assert_eq!(l(true, &u64::MAX.to_string(), ""), format!("👍 {}", u64::MAX));
     assert_eq!([l(true, "2K", ""), l(false, "", "1")], ["👍 2K", "👍"]);
 }
 const OLD_LOGIN: &str = "YouTube did not take the sign-in. Log out of YouTube Music and in again.";
@@ -207,6 +211,109 @@ fn texts_and_replies() {
     assert_eq!(r("2 replies"), "2 replies");
 }
 
+fn reply_page(page: &Value) -> Option<(&[Value], &str)> {
+    let rows = page["items"].as_array()?.as_slice();
+    Some((rows, page["nextToken"].as_str().unwrap_or("")))
+}
+
+#[test]
+fn a_failed_reply_page_is_distinct_from_an_empty_thread() {
+    assert_eq!(reply_page(&Value::Null), None);
+    assert_eq!(reply_page(&json!({"items": [], "nextToken": ""})), Some((&[][..], "")));
+    let page = json!({"items": [{"id": "reply"}], "nextToken": "later"});
+    let (rows, next) = reply_page(&page).unwrap();
+    assert_eq!(rows[0]["id"], "reply");
+    assert_eq!(next, "later");
+}
+
+fn empty_message(items: &[Value], kept: &[&Value], data: &Value) -> Option<(&'static str, bool)> {
+    let off = data["disabled"] == true;
+    let more = data["nextToken"].as_str().is_some_and(|next| !next.is_empty());
+    if !kept.is_empty() || (more && !off) {
+        return None;
+    }
+    let text = match (items.is_empty(), off) {
+        (_, true) => "Comments are turned off for this video.",
+        (true, _) => "No comments on this video yet.",
+        _ => "All comments were filtered out (turn Filter off to see them).",
+    };
+    Some((text, !off))
+}
+
+#[test]
+fn a_filtered_comment_page_can_still_offer_more_comments() {
+    let page = json!({"items": [{"text": "https://example.com"}], "nextToken": "later"});
+    let items = page["items"].as_array().unwrap();
+    let kept = rules::kept(items, true);
+    assert!(kept.is_empty());
+    assert_eq!(empty_message(items, &kept, &page), None);
+    let mut last = page.clone();
+    last["nextToken"] = json!("");
+    assert!(empty_message(items, &kept, &last).is_some());
+    let off = json!({"disabled": true, "nextToken": "later"});
+    assert_eq!(
+        empty_message(&[], &[], &off),
+        Some(("Comments are turned off for this video.", false)),
+    );
+}
+
+fn append_comment_page(data: &mut Value, mut page: Value) -> Option<Vec<Value>> {
+    let new = std::mem::take(page.get_mut("items")?.as_array_mut()?);
+    let old = data["items"].as_array().map_or(&[][..], Vec::as_slice);
+    let fresh: Vec<Value> = new.into_iter()
+        .filter(|n| old.iter().all(|o| o["id"] != n["id"]))
+        .collect();
+    let ids = fresh.iter().map(|v| v["id"].clone()).collect();
+    data["nextToken"] = page["nextToken"].take();
+    if let Some(items) = data["items"].as_array_mut() {
+        items.extend(fresh)
+    }
+    Some(ids)
+}
+
+#[test]
+fn a_repeated_final_comment_ends_paging_and_a_failed_request_keeps_the_cursor() {
+    let item = json!({"id": "existing", "text": "A comment"});
+    let mut data = json!({"items": [item], "nextToken": "more"});
+    assert_eq!(append_comment_page(&mut data, Value::Null), None);
+    assert_eq!(data["nextToken"], "more");
+
+    let last = json!({"items": [item], "nextToken": ""});
+    assert_eq!(append_comment_page(&mut data, last), Some(vec![]));
+    assert_eq!(data["nextToken"], "");
+    assert_eq!(data["items"], json!([item]));
+}
+
+impl Chat {
+    fn tube_page_pending(&self) -> bool {
+        self.tube_page_turn.get() == Some(self.asked.get())
+    }
+
+    fn start_tube_page(&self, data: &Value) -> Option<String> {
+        if self.tube_page_pending() {
+            return None;
+        }
+        let token = data["nextToken"].as_str().filter(|s| !s.is_empty())?;
+        self.tube_page_turn.set(Some(self.asked.get()));
+        Some(token.to_owned())
+    }
+}
+
+#[test]
+fn rebuilding_the_comments_list_cannot_request_the_pending_page_again() {
+    let chat = Chat::default();
+    let page = json!({"items": [], "nextToken": "later"});
+    assert_eq!(chat.start_tube_page(&page).as_deref(), Some("later"));
+    assert!(chat.tube_page_pending());
+    assert_eq!(chat.start_tube_page(&page), None);
+    chat.asked.set(1);
+    assert!(!chat.tube_page_pending());
+    assert_eq!(chat.start_tube_page(&page).as_deref(), Some("later"));
+    chat.tube_page_turn.set(None);
+    assert_eq!(chat.start_tube_page(&json!({"nextToken": ""})), None);
+    assert_eq!(chat.start_tube_page(&page).as_deref(), Some("later"));
+}
+
 impl App {
     /// The song's comments, from the first one.
     pub(super) fn show_tube(self: &Rc<Self>) {
@@ -227,14 +334,8 @@ impl App {
             total => total.into(),
         };
         tube.total.set_text(&total);
-        if kept.is_empty() {
-            let off = data["disabled"] == true;
-            let text = match (items.is_empty(), off) {
-                (_, true) => "Comments are turned off for this video.",
-                (true, _) => "No comments on this video yet.",
-                _ => "All comments were filtered out (turn Filter off to see them).",
-            };
-            return tube.say(text, !off);
+        if let Some((text, write)) = empty_message(items, &kept, &data) {
+            return tube.say(text, write);
         }
         tube.clear();
         tube.head.show();
@@ -245,7 +346,10 @@ impl App {
                 .pack_start(&self.tube_row(v, false), false, false, 0)
         }
         if !next.is_empty() {
-            let more = small_press("More comments", Face::Silver, || {});
+            let pending = chat.tube_page_pending();
+            let label = if pending { "Loading..." } else { "More comments" };
+            let more = small_press(label, Face::Silver, || {});
+            more.set_sensitive(!pending);
             more.set_halign(gtk::Align::Center);
             let weak = Rc::downgrade(self);
             more.connect_clicked(move |b| {
@@ -253,6 +357,7 @@ impl App {
                     a.more_of_tube(b)
                 }
             });
+            tube.more.set(Some(&more));
             tube.list.pack_end(&more, false, false, 0)
         }
         tube.list.show_all()
@@ -283,43 +388,36 @@ impl App {
         let Some(data) = self.now.chat.data.borrow().clone() else {
             return;
         };
-        let token = data.borrow()["nextToken"].as_str().unwrap_or("").to_owned();
+        let Some(token) = self.now.chat.start_tube_page(&data.borrow()) else {
+            return;
+        };
         button.set_sensitive(false);
         button.set_label("Loading...");
-        let button = button.downgrade();
-        self.ask_tube(token, move |a, mut v| {
-            // (another look at the list, like after Filter, has another button)
-            let new = v["items"]
-                .as_array_mut()
-                .map(std::mem::take)
-                .unwrap_or_default();
-            let fresh: Vec<Value> = {
-                let data = data.borrow();
-                let old = data["items"].as_array().map_or(&[][..], Vec::as_slice);
-                new.into_iter()
-                    .filter(|n| old.iter().all(|o| o["id"] != n["id"]))
-                    .collect()
-            };
-            let failed = fresh.is_empty() && v["nextToken"].as_str().unwrap_or("").is_empty();
-            let ids: Vec<Value> = fresh.iter().map(|v| v["id"].clone()).collect();
-            if !failed {
-                let mut data = data.borrow_mut();
-                data["nextToken"] = v["nextToken"].take();
-                if let Some(items) = data["items"].as_array_mut() {
-                    items.extend(fresh)
-                }
+        self.ask_tube(token, move |a, v| {
+            a.now.chat.tube_page_turn.set(None);
+            let ids = append_comment_page(&mut data.borrow_mut(), v);
+            if ids.is_none() {
+                a.status("No more comments came. Try again in a moment.");
             }
-            let (Some(b), Some(parts)) = (button.upgrade(), a.now.chat.parts.get()) else {
+            let Some(parts) = a.now.chat.parts.get() else {
+                return;
+            };
+            // Filter may have replaced the button while this page was loading.
+            let Some(b) = parts.tube.more.upgrade() else {
                 return;
             };
             b.set_label("More comments");
             b.set_sensitive(true);
-            if failed {
-                return a.status("No more comments came. Try again in a moment.");
-            }
+            let Some(ids) = ids else {
+                return;
+            };
             let data = data.borrow();
             let items = data["items"].as_array().map_or(&[][..], Vec::as_slice);
-            for v in rules::kept(items, a.cfg.borrow().comments_filter) {
+            let kept = rules::kept(items, a.cfg.borrow().comments_filter);
+            if let Some((text, write)) = empty_message(items, &kept, &data) {
+                return parts.tube.say(text, write);
+            }
+            for v in kept {
                 if ids.contains(&v["id"]) {
                     let row = a.tube_row(v, false);
                     parts.tube.list.pack_start(&row, false, false, 0);
@@ -639,18 +737,20 @@ impl App {
         let wait = says("Loading replies...");
         place.pack_start(&wait, false, false, 0);
         wait.show();
-        let place = place.clone();
-        self.ask_tube(token, move |a, v| {
+        let place = place.downgrade();
+        self.ask_tube(token.clone(), move |a, v| {
+            let Some(place) = place.upgrade() else { return };
             place.remove(&wait);
-            let rows = v["items"].as_array().map_or(&[][..], Vec::as_slice);
+            let (rows, next, label) = match reply_page(&v) {
+                Some((rows, next)) => (rows, next, "More replies"),
+                None => (&[][..], token.as_str(), "Could not load (click to retry)"),
+            };
             for v in rows {
                 place.pack_start(&a.tube_row(v, true), false, false, 0)
             }
-            let next = v["nextToken"].as_str().unwrap_or("").to_owned();
-            if rows.is_empty() && place.children().is_empty() {
-                place.pack_start(&says("No replies found."), false, false, 0)
-            } else if !next.is_empty() {
-                let more = link("More replies");
+            if !next.is_empty() {
+                let next = next.to_owned();
+                let more = link(&popup::tr(a.language(), label));
                 let (weak, at) = (Rc::downgrade(a), place.downgrade());
                 more.connect_clicked(move |b| {
                     if let (Some(a), Some(place)) = (weak.upgrade(), at.upgrade()) {
@@ -659,6 +759,8 @@ impl App {
                     }
                 });
                 place.pack_start(&more, false, false, 0)
+            } else if rows.is_empty() && place.children().is_empty() {
+                place.pack_start(&says("No replies found."), false, false, 0)
             }
             place.foreach(|w| w.show_all())
         })

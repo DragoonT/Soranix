@@ -44,6 +44,8 @@ pub(super) struct Chat {
     era: Cell<u64>,
     /// Goes up with every song: an answer for an earlier one comes too late.
     asked: Cell<u64>,
+    /// The song request whose next page is loading, even when Filter rebuilds the list.
+    tube_page_turn: Cell<Option<u64>>,
     data: RefCell<Option<Data>>,
     ready: RefCell<Vec<(String, Data)>>,
     /// SoundCloud's, in the order they are said, and how many of them were.
@@ -331,12 +333,10 @@ impl App {
             });
             let above = (x, y - SIZE.1 - 2, SIZE.0, SIZE.1);
             let (x, y, width, height) = known.unwrap_or(above);
-            let screen = workarea();
+            let screen = area_at(x, y, width, height);
+            let (x, y) = fit_position((x, y), (width, height), screen);
             w.resize(width, height);
-            w.move_(
-                x.clamp(screen.x(), screen.x() + (screen.width() - width).max(0)),
-                y.clamp(screen.y(), screen.y() + (screen.height() - height).max(0)),
-            );
+            w.move_(x, y);
             w.show();
         }
         self.song_comments(true);

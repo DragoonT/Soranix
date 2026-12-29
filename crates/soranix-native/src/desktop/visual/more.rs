@@ -44,7 +44,7 @@ pub fn bands(i: usize, w: f64) -> (usize, f64) {
         2 => (64, 0.05),
         4 | 22 | 23 => (32, 0.03),
         6 => (24, 0.04),
-        7 => ((w / LETTER).ceil() as usize, 0.03),
+        7 => (((w / LETTER).ceil() as usize).max(4), 0.03),
         13 => (32, 0.05),
         15 => (((w / (13. * D)) as usize).clamp(12, 40), 0.02),
         16 => ((w / (11. * D)).round().clamp(14., 42.) as usize, 0.05),
@@ -162,7 +162,7 @@ impl More {
         c.set_line_join(LineJoin::Miter);
         let b = now.bars;
         let level = b.iter().sum::<f64>() / b.len() as f64;
-        let bass = b[..4].iter().sum::<f64>() / 4.;
+        let bass = b.iter().take(4).sum::<f64>() / 4.;
         // Looks that move on with the music: slowly, and faster the louder it is.
         let (slow, loud, by) = match i {
             1 => (0.02, 0.06, b[2]),

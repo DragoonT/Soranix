@@ -3,8 +3,8 @@
 //! damaged, a ZIP without its list at the end is read from the front, a skin may sit in a folder
 //! (of several the most complete one is worn) and Mac's hidden doubles are left out.
 use super::{
-    colors,
-    picture::{lum, Pic, Rgb},
+    colors, frame,
+    picture::{contrast, lum, mix, Pic, Rgb},
     wal, wmz,
 };
 use std::{
@@ -452,7 +452,112 @@ pub struct Worn {
     pub metal: Option<Rgb>,
     pub title: Option<Rgb>,
     pub bg: Rgb,
+    pub generated_frame: bool,
 }
+
+fn sheet_label_ink(pic: &Pic, x: i32, width: i32, face_y: i32, ink: Rgb) -> Rgb {
+    // Use one ink across the label so a gradient can't split a word into light and dark.
+    let contrast_on_face = |color| {
+        (x..x + width)
+            .map(|x| contrast(color, pic.at(x, face_y)))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (black, white) = (colors::BLACK, colors::WHITE);
+    let strong = if contrast_on_face(black) >= contrast_on_face(white) { black } else { white };
+    (0..10)
+        .map(|step| mix(ink, strong, f64::from(step) / 10.))
+        .find(|&ink| contrast_on_face(ink) >= 4.5)
+        .unwrap_or(strong)
+}
+
+/// Restore the ink on the borrowed Classic sheet after its metal has been retinted.
+fn equalizer_ink(was: &Pic, now: &mut Pic) {
+    for (face_y, ink) in [(137, [249, 254, 255]), (152, [175, 175, 187])] {
+        let color = sheet_label_ink(now, 94, 95, face_y, ink);
+        for x in 94..189 {
+            let old_face = lum(was.at(x, face_y));
+            let face = now.at(x, face_y);
+            let full = lum(ink) - old_face;
+            for y in face_y + 2..face_y + 9 {
+                let lift = lum(was.at(x, y)) - old_face;
+                // Ignore the face's dither. Blend the glyph edges into the retinted face.
+                if lift > 3. {
+                    now.set(x, y, mix(face, color, (lift / full).min(1.)));
+                }
+            }
+        }
+    }
+    let mut words = |[x, y, w, h]: [i32; 4], face_y, ink: &[Rgb]| {
+        let color = sheet_label_ink(now, x, w, face_y, ink[0]);
+        for x in x..x + w {
+            for y in y..y + h {
+                if ink.contains(&was.at(x, y)) {
+                    now.set(x, y, color);
+                }
+            }
+        }
+    };
+    // Each mask uses the original glyph colors. The face, bevel and lamps keep the tint.
+    let band_ink = [[212, 212, 217], [215, 215, 221]];
+    words([16, 101, 26, 8], 109, &band_ink);
+    for x in (78..=240).step_by(18) {
+        words([x, 101, 18, 8], 109, &band_ink);
+    }
+    for y in [36, 65, 95] {
+        words([44, y, 22, 7], y + 7, &[[212, 168, 12]]);
+    }
+    for (x, width) in [(10, 26), (36, 32), (69, 26), (95, 32)] {
+        words([x + 10, 122, width - 12, 5], 121, &[[47, 55, 77]]);
+        words([x + 129, 124, width - 12, 5], 123, &[[8, 8, 16]]);
+    }
+    words([228, 167, 37, 5], 166, &[[47, 55, 77]]);
+    words([229, 181, 37, 5], 180, &[[0, 0, 0]]);
+    for (x, y, pressed) in [(264, 137, false), (264, 152, false), (0, 125, true)] {
+        let face = now.at(x + 4, y + 2);
+        now.put(&frame::close_button(face, pressed), 0, 0, 9, 9, x, y);
+    }
+}
+
+/// The arrows on the borrowed Playlist sheet can fade into the retinted footer.
+fn playlist_arrows(was: &Pic, now: &mut Pic) {
+    for top in [74, 80] {
+        let face = now.at(269, top + 1);
+        let mark = was.at(265, top + 1);
+        let ink = colors::toned(now.at(265, top + 1), face, 4.5);
+        for y in top..top + 4 {
+            for x in 261..269 {
+                if was.at(x, y) == mark {
+                    now.set(x, y, ink);
+                }
+            }
+        }
+    }
+}
+
+fn playlist_transport(was: &Pic, now: &mut Pic) {
+    const GOLD: Rgb = [236, 206, 122];
+    const SOFT: Rgb = [115, 108, 82];
+    const FACE_Y: i32 = 94;
+    for (left, right) in [(132, 138), (140, 148), (150, 158), (160, 167), (169, 175), (178, 185)] {
+        let pixels = || (left..right).flat_map(|x| (95..102).map(move |y| (x, y)));
+        let core = |x, y| matches!(was.at(x, y), GOLD | colors::WHITE);
+        if pixels().filter(|&(x, y)| core(x, y)).all(|(x, y)| {
+            contrast(now.at(x, y), now.at(x, FACE_Y)) >= 4.5
+        }) {
+            continue;
+        }
+        let ink = sheet_label_ink(now, left, right - left, FACE_Y, GOLD);
+        // Keep the Classic glyph shapes, blending their softer edges into the new face.
+        for (x, y) in pixels() {
+            if core(x, y) {
+                now.set(x, y, ink);
+            } else if was.at(x, y) == SOFT {
+                now.set(x, y, mix(now.at(x, FACE_Y), ink, 0.35));
+            }
+        }
+    }
+}
+
 /// Read any skin: classic pictures for every window, and what a modern one has beside them.
 pub fn read_any(d: &[u8], classic: &[u8], all: bool) -> Result<(Skin, Modern), String> {
     let known = |n: &str| {
@@ -491,7 +596,7 @@ pub fn read_any(d: &[u8], classic: &[u8], all: bool) -> Result<(Skin, Modern), S
                 }
                 Kind::Classic(_) => unreachable!(),
             };
-            let worn = Worn { metal: c.metal, title: c.title, bg: c.bg };
+            let worn = Worn { metal: c.metal, title: c.title, bg: c.bg, generated_frame: c.generated_frame };
             pics.extend(c.pics.into_iter().map(|(k, p)| (k.to_owned(), p)));
             let mut files = vec![("pledit.txt".to_owned(), c.pledit.into_bytes())];
             if !c.viscolor.is_empty() {
@@ -533,11 +638,31 @@ pub fn read_any(d: &[u8], classic: &[u8], all: bool) -> Result<(Skin, Modern), S
         for (n, b) in more.iter().filter(|f| none.contains(&f.0)) {
             if let Some(mut pic) = Pic::read(b) {
                 if let (Some(own), Some(old)) = (own, old) {
-                    let was = worn.filter(|_| n == "pledit.bmp").map(|_| pic.clone());
+                    let list = worn.is_some() && n == "pledit.bmp";
+                    let eq = matches!(&modern, Modern::Wmz(..)) && n == "eqmain.bmp";
+                    let was = (list || eq).then(|| pic.clone());
                     ramp(&mut pic.px, old, own, worn.map(|w| w.bg));
-                    if let Some(was) = was {
-                        wal::classic::words(&was, &mut pic)
+                    if let Some(was) = &was {
+                        if eq {
+                            equalizer_ink(was, &mut pic);
+                        } else {
+                            wal::classic::words(was, &mut pic);
+                            if matches!(&modern, Modern::Wmz(..)) {
+                                playlist_arrows(was, &mut pic);
+                                playlist_transport(was, &mut pic);
+                            }
+                        }
                     }
+                }
+                if n == "pledit.bmp" && matches!(&modern, Modern::Wmz(..)) {
+                    // Retinting the compatibility sheet can flatten the original X into its bezel.
+                    let active = pic.at(171, 5);
+                    // Normal and shaded title corners, in both focus states.
+                    for (x, y) in [(167, 3), (167, 24), (138, 45), (138, 60)] {
+                        let face = pic.at(x + 4, y + 2);
+                        pic.put(&frame::close_button(face, false), 0, 0, 9, 9, x, y);
+                    }
+                    pic.put(&frame::close_button(active, true), 0, 0, 9, 9, 52, 42);
                 }
                 pics.insert(n.trim_end_matches(".bmp").to_owned(), pic);
             }

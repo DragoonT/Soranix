@@ -735,6 +735,31 @@ pub fn link(s: &str) -> Option<Track> {
         _ => None,
     }
 }
+fn is_host_or_subdomain(host: &str, domain: &str) -> bool {
+    host.eq_ignore_ascii_case(domain)
+        || host
+            .len()
+            .checked_sub(domain.len() + 1)
+            .filter(|&dot| dot > 0)
+            .is_some_and(|dot| {
+                host.as_bytes()[dot] == b'.'
+                    && host[dot + 1..].eq_ignore_ascii_case(domain)
+                    && !host.starts_with('.')
+            })
+}
+
+fn is_spotifycdn_script_url(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.port().is_none()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.host_str()
+                .is_some_and(|h| is_host_or_subdomain(h, "spotifycdn.com"))
+            && u.path().ends_with(".js")
+    })
+}
+
 fn spotify_cover(images: &Value) -> String {
     images
         .as_array()
@@ -751,11 +776,11 @@ fn spotify_cover(images: &Value) -> String {
             Url::parse(s).is_ok_and(|u| {
                 u.scheme() == "https"
                     && u.port().is_none()
+                    && u.username().is_empty()
+                    && u.password().is_none()
                     && u.host_str().is_some_and(|h| {
-                        h.ends_with(".scdn.co")
-                            || h == "scdn.co"
-                            || h.ends_with(".spotifycdn.com")
-                            || h == "spotifycdn.com"
+                        is_host_or_subdomain(h, "scdn.co")
+                            || is_host_or_subdomain(h, "spotifycdn.com")
                     })
             })
         })
@@ -977,6 +1002,29 @@ impl Token {
             SpotifyAuth::WebSession { .. } => "web",
         }
     }
+    /// Scopes in-flight GET coalescing to one account and sign-in session without keeping secrets.
+    pub(super) fn flight_scope(&self, session: u64) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(self.app_id().as_bytes());
+        h.update([0]);
+        match &self.auth {
+            SpotifyAuth::OAuth { refresh, .. } if !refresh.is_empty() => {
+                h.update(b"rt:");
+                h.update(refresh.as_bytes());
+            }
+            SpotifyAuth::OAuth { .. } => {
+                h.update(b"ac:");
+                h.update(self.access.as_bytes());
+            }
+            SpotifyAuth::WebSession { sp_dc, .. } => {
+                h.update(b"dc:");
+                h.update(sp_dc.as_bytes());
+            }
+        }
+        let digest: String = h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
+        format!("{}:{session}:{digest}", self.app_id())
+    }
 }
 pub(super) fn keep_token(t: &Token) {
     match t.auth {
@@ -1020,7 +1068,11 @@ pub(super) async fn renew_token_with(
                 .await
         }
         SpotifyAuth::WebSession { sp_dc, .. } => {
+            let epoch = gate.epoch();
             let next = spotify_web_token(sp_dc).await?;
+            if gate.epoch() != epoch {
+                return Err(EXPIRED);
+            }
             persist(&next);
             Ok(next)
         }
@@ -1071,16 +1123,20 @@ pub(super) async fn spotify_get_with(
     endpoints: &spotify_auth::SpotifyEndpoints,
     persist: &(dyn Fn(&Token) + Send + Sync),
 ) -> Result<(Value, Option<Token>)> {
+    let session = kept.session();
     let (key, kind) = (limit::key(url, query), limit::kind(url));
     if let Some(v) = key.as_deref().and_then(|k| kept.fresh(k)) {
         return Ok((v, None));
     }
     let fetch = async {
+        if kept.session() != session {
+            return Err(EXPIRED);
+        }
         if let Some(v) = key.as_deref().and_then(|k| kept.fresh(k)) {
             return Ok((v, None));
         }
         let saved = || {
-            kept.saved(key.as_deref(), &kind)
+            kept.saved_if(key.as_deref(), &kind, session)
                 .map(|v| (v, None))
                 .ok_or(limit::LIMITED)
         };
@@ -1090,23 +1146,37 @@ pub(super) async fn spotify_get_with(
         if !kept.sit_out(tok.app_id(), &kind).await {
             return saved();
         }
+        if kept.session() != session {
+            return Err(EXPIRED);
+        }
         let mut res =
             spotify_get_now_with(tok, url, query, kept, gate, endpoints, persist).await;
         // (only a moment, then it is asked once more)
         let left = kept.left_for(tok.app_id(), &kind);
-        if matches!(res, Err(limit::LIMITED)) && left > 0 && kept.sit_out(tok.app_id(), &kind).await
+        if matches!(res, Err(limit::LIMITED))
+            && kept.session() == session
+            && left > 0
+            && kept.sit_out(tok.app_id(), &kind).await
+            && kept.session() == session
         {
             res = spotify_get_now_with(tok, url, query, kept, gate, endpoints, persist).await
         }
         match res {
             Ok((v, fresh)) => {
+                let mut active = Some(session);
                 if url.ends_with("/v1/me") {
                     if let Some(id) = v["id"].as_str() {
-                        kept.owner(id)
+                        active = kept.owner_if(id, session);
                     }
                 }
+                let Some(active) = active else {
+                    return Err(EXPIRED);
+                };
                 if let Some(k) = &key {
-                    kept.put(k, &v)
+                    kept.put_if(k, &v, active);
+                }
+                if kept.session() != active {
+                    return Err(EXPIRED);
                 }
                 Ok((v, fresh))
             }
@@ -1119,8 +1189,9 @@ pub(super) async fn spotify_get_with(
             Err(e) => Err(e),
         }
     };
+    let scope = tok.flight_scope(session);
     match key.as_deref() {
-        Some(k) => in_flight.run(tok.app_id(), k, fetch).await,
+        Some(k) => in_flight.run(&scope, k, fetch).await,
         None => fetch.await,
     }
 }
@@ -1134,11 +1205,15 @@ async fn spotify_get_now_with(
     endpoints: &spotify_auth::SpotifyEndpoints,
     persist: &(dyn Fn(&Token) + Send + Sync),
 ) -> Result<(Value, Option<Token>)> {
+    let epoch = gate.epoch();
     let (active, mut refreshed) =
         ensure_active_token_with(tok, gate, endpoints, persist).await?;
     if matches!(active.auth, SpotifyAuth::WebSession { .. }) {
         if let Some(pf_res) = spotify_pathfinder_get(&active, url, query).await {
             let (val, r2) = pf_res?;
+            if gate.epoch() != epoch {
+                return Err(EXPIRED);
+            }
             let final_ref = r2.or(refreshed);
             if let Some(t) = &final_ref {
                 persist(t);
@@ -1212,11 +1287,11 @@ fn scan_hashes_in_js(js: &str, out: &mut std::collections::HashMap<String, Strin
             let pos = search_from + rel;
             search_from = pos + marker.len();
             // Hash is the 64 chars right after marker, followed by '"'.
-            if pos + marker.len() + 65 > js.len() {
+            let end = search_from + 64;
+            let Some(hash) = js.get(search_from..end) else {
                 continue;
-            }
-            let hash = &js[pos + marker.len()..pos + marker.len() + 64];
-            if !is_hex64(hash) || js.as_bytes()[pos + marker.len() + 64] != b'"' {
+            };
+            if !is_hex64(hash) || js.as_bytes().get(end) != Some(&b'"') {
                 continue;
             }
             // Operation name is between the preceding '"' and pos.
@@ -1330,7 +1405,10 @@ fn parse_rspack_chunk_urls(main_js: &str, main_url: &str) -> Vec<(String, String
         let stem = names.get(&id).cloned().unwrap_or(id);
         let file = format!("{stem}.{hash}.js");
         if let Ok(full) = base.join(&file) {
-            out.push((stem, full.to_string()));
+            let full = full.to_string();
+            if is_spotifycdn_script_url(&full) {
+                out.push((stem, full));
+            }
         }
     }
     out
@@ -1347,8 +1425,7 @@ fn extract_spotifycdn_scripts(html: &str) -> Vec<String> {
             .unwrap_or(rest.len());
         let url = &rest[..end];
         from = start + end.max(1);
-        if url.contains("spotifycdn.com/") && url.ends_with(".js") && !out.iter().any(|u| u == url)
-        {
+        if is_spotifycdn_script_url(url) && !out.iter().any(|u| u == url) {
             out.push(url.to_owned());
         }
     }
@@ -1875,7 +1952,7 @@ fn pf_map_episode(x: &Value) -> Option<Value> {
 }
 
 fn pf_page(base_url: &Url, items: Vec<Value>, total: u64, offset: u64, limit: u64) -> Value {
-    let next = if offset.saturating_add(limit) < total {
+    let next = if !items.is_empty() && offset.saturating_add(limit) < total {
         let mut next_u = base_url.clone();
         let pairs: Vec<(String, String)> = next_u
             .query_pairs()
@@ -2265,7 +2342,7 @@ async fn spotify_pathfinder_get(
                             }
                         }
                         let total = items.len() as u64;
-                        Ok((pf_page(&parsed, items, total, 0, lim), r))
+                        Ok((pf_page(&parsed, items, total, 0, total), r))
                     }
                     .await,
                 );
@@ -2543,13 +2620,6 @@ fn start_spotify_app() -> bool {
     }
     #[cfg(not(windows))]
     false
-}
-/// Brings Spotify's own app to the front.
-#[cfg(windows)]
-pub(super) fn show_spotify_app() -> bool {
-    std::env::var_os("APPDATA")
-        .map(|d| PathBuf::from(d).join(r"Spotify\Spotify.exe"))
-        .is_some_and(|p| p.is_file() && std::process::Command::new(p).spawn().is_ok())
 }
 /// Sends a song to the Spotify app. The app used before is tried first: that is one request
 /// to Spotify for a song instead of two. Also gives back a renewed login.
@@ -3041,6 +3111,7 @@ impl App {
                 app.set_sp_login_busy(false);
                 match res {
                     Ok((tok, name, product)) => {
+                        spotify_auth::RefreshGate::global().clear();
                         save_spotify_session(&tok, name.as_deref());
                         app.catalog.spotify.replace(Some(tok));
                         app.catalog.sp_product.replace(product);
@@ -3067,16 +3138,14 @@ impl App {
         }
         let slot = self.p.borrow().a.appsrc.clone();
         let eng = Arc::new(librespot_player::LibrespotEngine::new(slot));
-        let (tx, rx) = std::sync::mpsc::channel::<librespot_player::LibrespotUiEvent>();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         eng.set_ui_callback(move |ev| {
             let _ = tx.send(ev);
         });
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local(Duration::from_millis(120), move || {
-            let Some(app) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            while let Ok(ev) = rx.try_recv() {
+        glib::MainContext::default().spawn_local(async move {
+            while let Some(ev) = rx.recv().await {
+                let Some(app) = weak.upgrade() else { return };
                 match ev {
                     librespot_player::LibrespotUiEvent::EndOfTrack(pid) => {
                         if app.play_id.get() == pid {
@@ -3099,16 +3168,15 @@ impl App {
                     }
                     librespot_player::LibrespotUiEvent::Playing(pid)
                     | librespot_player::LibrespotUiEvent::Paused(pid) => {
-                        if matches!(ev, librespot_player::LibrespotUiEvent::Playing(_)) {
-                            app.catalog.sp_direct.set(Some(true))
-                        }
                         if app.play_id.get() == pid {
+                            if matches!(ev, librespot_player::LibrespotUiEvent::Playing(_)) {
+                                app.catalog.sp_direct.set(Some(true))
+                            }
                             app.update_timer();
                         }
                     }
                 }
             }
-            glib::ControlFlow::Continue
         });
         self.catalog.librespot.replace(Some(eng.clone()));
         eng
@@ -3423,6 +3491,7 @@ impl App {
                 app.set_sp_login_busy(false);
                 match res {
                     Ok((tok, name, product)) => {
+                        spotify_auth::RefreshGate::global().clear();
                         save_spotify_session(&tok, name.as_deref());
                         app.catalog.spotify.replace(Some(tok));
                         app.catalog.sp_product.replace(product);
@@ -3575,6 +3644,7 @@ impl App {
             },
         );
     }
+    #[cfg(not(windows))]
     pub(super) fn connect_spotify_premium_direct(self: &Rc<Self>) {
         let sp_app = {
             let mut cfg = self.cfg.borrow_mut();
@@ -3743,6 +3813,7 @@ impl App {
             return;
         }
         let id = self.play_id.get();
+        let login = self.catalog.login.get();
         let eng = self.ensure_librespot_engine();
         let app = self.clone();
         glib::MainContext::default().spawn_local(async move {
@@ -3765,7 +3836,7 @@ impl App {
                     Some((refreshed, res))
                 });
                 if let Ok(Some((refreshed, res))) = connect_job.await {
-                    if app.play_id.get() != id {
+                    if app.play_id.get() != id || app.catalog.login.get() != login {
                         return;
                     }
                     if let Some(t) = refreshed {
@@ -3809,7 +3880,7 @@ impl App {
                     }
                 }
             }
-            if app.play_id.get() != id {
+            if app.play_id.get() != id || (tok.is_some() && app.catalog.login.get() != login) {
                 return;
             }
             if tok.is_some() {
@@ -3857,10 +3928,13 @@ impl App {
         };
         let uri = format!("spotify:{kind}:{}", track.id);
         let known = self.catalog.sp_app.borrow().clone();
-        let (app, id) = (self.clone(), self.play_id.get());
+        let (app, id, login) = (self.clone(), self.play_id.get(), self.catalog.login.get());
         self.services.task(
             async move { start_in_spotify_app(tok, uri, known).await },
             move |(refreshed, res)| {
+                if app.catalog.login.get() != login {
+                    return;
+                }
                 if let Some(t) = refreshed {
                     save_spotify_premium_session(&t, None, None);
                     app.catalog.spotify.replace(Some(t));
@@ -3917,6 +3991,7 @@ impl App {
         let dur_ms = self.p.borrow().queue.current().map(|t| t.dur).unwrap_or(0);
         let app = self.clone();
         let id = self.play_id.get();
+        let login = self.catalog.login.get();
         self.services.task(
             async move {
                 let (method, path, extra): (reqwest::Method, &str, Vec<(&str, String)>) =
@@ -3973,7 +4048,7 @@ impl App {
                     .and_then(|(_, _, r)| r)
             },
             move |refreshed| {
-                if app.play_id.get() == id {
+                if app.play_id.get() == id && app.catalog.login.get() == login {
                     if let Some(t) = refreshed {
                         app.catalog.spotify.replace(Some(t));
                     }
@@ -4123,7 +4198,9 @@ impl App {
                         }
                         let mut rows = if append { app.lib.rows.take() } else { vec![] };
                         rows.extend(decode(SP, &v));
-                        let next_url = v["next"].as_str().map(String::from);
+                        let next_url = v["next"]
+                            .as_str()
+                            .and_then(|u| spotify::trusted_next_url(u, "https://api.spotify.com/v1"));
                         if append {
                             app.lib.show_longer(rows, "Liked Songs");
                         } else {
@@ -4266,7 +4343,9 @@ impl App {
         let app = self.clone();
         let serial = self.lib.request_id();
         let login = self.catalog.login.get();
-        if !append {
+        if append {
+            self.lib.next.take();
+        } else {
             self.lib.show_page(vec![], "Saved Albums");
         }
         self.lib.count.set_text("Spotify");
@@ -4293,7 +4372,9 @@ impl App {
                                 .flatten()
                                 .filter_map(|row| decode_sp_album(&row["album"])),
                         );
-                        let next_url = v["next"].as_str().map(String::from);
+                        let next_url = v["next"]
+                            .as_str()
+                            .and_then(|u| spotify::trusted_next_url(u, "https://api.spotify.com/v1"));
                         app.show_cards_page(rows, "Saved Albums", "Spotify");
                         app.lib.next.replace(next_url);
                     }
@@ -4470,12 +4551,15 @@ impl App {
         ];
         let active_idx = TABS.iter().position(|(k, _)| *k == tab).unwrap_or(0);
         let append = next.is_some();
+        let before = next.clone();
         let heading = format!("Search: {query}");
         self.lib.filter.replace(tab.into());
         let app = self.clone();
         let serial = self.lib.request_id();
         let login = self.catalog.login.get();
-        if !append {
+        if append {
+            self.lib.next.take();
+        } else {
             self.lib.show(vec![], &heading);
         }
         self.lib.count.set_text("Spotify");
@@ -4517,7 +4601,11 @@ impl App {
                         );
                         let grew = rows.len() > had;
                         if tab == "track" {
-                            app.lib.show(rows, &heading);
+                            if append {
+                                app.lib.show_longer(rows, &heading);
+                            } else {
+                                app.lib.show(rows, &heading);
+                            }
                             app.lib.count.set_text("Spotify");
                         } else {
                             app.show_cards(rows, &heading, "Spotify");
@@ -4533,10 +4621,13 @@ impl App {
                             },
                         );
                         if grew {
-                            app.fill_window(serial)
+                            app.fill_window(app.lib.look())
                         }
                     }
-                    Err(msg) => app.status(msg),
+                    Err(msg) => {
+                        app.lib.next.replace(before);
+                        app.status(msg);
+                    }
                 }
             },
         );
@@ -4781,6 +4872,14 @@ mod tests {
         );
     }
     #[test]
+    fn pathfinder_scanner_ignores_unicode_in_a_hash_field() {
+        let mut hashes = std::collections::HashMap::new();
+        let text = format!(r#"f("example","query","{}")"#, "音".repeat(23));
+        scan_hashes_in_js(&text, &mut hashes);
+        assert!(hashes.is_empty());
+    }
+
+    #[test]
     fn pathfinder_hash_scan_and_chunk_urls() {
         let h1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let h2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -4807,6 +4906,34 @@ mod tests {
         assert!(chunks.iter().any(|(n, u)| {
             n == "789" && u == "https://open.spotifycdn.com/cdn/build/web-player/789.cccc3333.js"
         }));
+
+        // Foreign, local-network, credentialed, or non-default-port script/cover URLs are refused.
+        let html = concat!(
+            r#"<script src="https://open.spotifycdn.com/cdn/build/web-player/web-player.1111.js"></script>"#,
+            r#"<script src="https://127.0.0.1/spotifycdn.com/evil.js"></script>"#,
+            r#"<script src="https://evil.example/spotifycdn.com/evil.js"></script>"#,
+            r#"<script src="https://user@open.spotifycdn.com/a.js"></script>"#,
+            r#"<script src="https://open.spotifycdn.com:8443/a.js"></script>"#,
+        );
+        assert_eq!(
+            extract_spotifycdn_scripts(html),
+            vec!["https://open.spotifycdn.com/cdn/build/web-player/web-player.1111.js"]
+        );
+        let hostile_js = r#"u.u=e=>""+(({1:"//127.0.0.1/evil",2:"safe"})[e]||e)+"."+({1:"aaaa",2:"bbbb"})[e]+".js""#;
+        let hostile_chunks = parse_rspack_chunk_urls(
+            hostile_js,
+            "https://open.spotifycdn.com/cdn/build/web-player/web-player.c46c3d13.js",
+        );
+        assert_eq!(hostile_chunks.len(), 1);
+        assert_eq!(hostile_chunks[0].0, "safe");
+        assert_eq!(
+            spotify_cover(&json!([{"url":"https://user@i.scdn.co/image/abc","width":300}])),
+            ""
+        );
+        assert_eq!(
+            spotify_cover(&json!([{"url":"https://.scdn.co/image/abc","width":300}])),
+            ""
+        );
     }
     #[test]
     fn pathfinder_mappers_feed_spotify_decoders() {
@@ -4912,6 +5039,26 @@ mod tests {
         let ep = decode_sp_episode(&ep_json, "Tech Cast", "").unwrap();
         assert_eq!(ep.title, "Ep 1");
         assert_eq!(ep.dur, 1800000);
+    }
+
+    #[test]
+    fn pathfinder_pagination_stops_on_empty_or_complete_pages() {
+        let base = Url::parse("https://api.spotify.com/v1/artists/1234567890123456789012/albums?limit=50").unwrap();
+        let partial = pf_page(&base, vec![json!({"id": "1"})], 100, 0, 50);
+        assert_eq!(
+            partial["next"].as_str(),
+            Some("https://api.spotify.com/v1/artists/1234567890123456789012/albums?offset=50&limit=50")
+        );
+        // An empty page must never emit a next link even when totalCount is higher.
+        let empty = pf_page(&base, vec![], 100, 0, 50);
+        assert!(empty["next"].is_null());
+        // Single-shot fallback responses (such as queryArtistOverview) end cleanly even when > 50 items.
+        let all: Vec<Value> = (0..60).map(|i| json!({"id": i})).collect();
+        let complete = pf_page(&base, all, 60, 0, 60);
+        assert!(complete["next"].is_null());
+        // Extreme offsets saturate cleanly without panicking or emitting another page.
+        let max = pf_page(&base, vec![json!({"id": "1"})], u64::MAX, u64::MAX, 50);
+        assert!(max["next"].is_null());
     }
 }
 #[test]

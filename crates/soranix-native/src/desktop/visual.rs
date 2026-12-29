@@ -233,7 +233,7 @@ impl Visual {
         }
         let b = &b;
         let level = b.iter().sum::<f64>() / n as f64;
-        let bass = b[..4].iter().sum::<f64>() / 4.;
+        let bass = b.iter().take(4).sum::<f64>() / 4.;
         if playing {
             self.phase += k * match style {
                 11 => 0.006 + bass * 0.045 + level * 0.01,
@@ -763,11 +763,19 @@ impl App {
         if h < 50 {
             return;
         }
+        let frame = (!p.classic).then(|| p.art.look.bottom.unwrap_or(14));
+        let (spectrum_end, label_y, _) = visual_footer(h, frame);
         // As many pixels as the screen has there, or it gets blurred.
         let dense = self.views[5].scale_factor() as f64;
         let _ = c.save();
         c.translate(12., 36.);
-        self.visual_in(p, &self.fx, c, ((w - 24) as f64, (h - 76) as f64), dense);
+        self.visual_in(
+            p,
+            &self.fx,
+            c,
+            ((w - 24) as f64, (spectrum_end - 36) as f64),
+            dense,
+        );
         let _ = c.restore();
         let bold = gtk::cairo::FontWeight::Bold;
         c.select_font_face("Arial", gtk::cairo::FontSlant::Normal, bold);
@@ -785,7 +793,7 @@ impl App {
         };
         if cfg.overlay_lyrics {
             if let Some(line) = self.timing.active_line() {
-                overlay(&line, h as f64 - 48.)
+                overlay(&line, f64::from(spectrum_end - 8))
             }
         }
         if cfg.overlay_comments {
@@ -802,10 +810,40 @@ impl App {
         c.set_font_size(13.);
         let label = NAMES[self.visual.get()].to_uppercase();
         let width = c.text_extents(&label).map(|e| e.width()).unwrap_or(102.);
-        c.move_to((w as f64 - width - 16.).max(215.), h as f64 - 16.);
+        c.move_to((w as f64 - width - 16.).max(215.), f64::from(label_y));
         let _ = c.show_text(&label);
     }
 }
+
+/// The bottom of the spectrum, the mode name's baseline and the top of the buttons.
+pub(super) fn visual_footer(height: i32, frame: Option<i32>) -> (i32, i32, i32) {
+    let label = height - (frame.unwrap_or(14) + 2).max(16);
+    // Give the 22-pixel buttons two pixels clear of the frame.
+    let buttons = height - (frame.unwrap_or(0) + 24).max(34);
+    ((buttons - 6).min(label - 13), label, buttons)
+}
+
+#[test]
+fn visualizer_mode_name_fits_above_the_skin_footer() {
+    assert_eq!(visual_footer(310, None), (270, 294, 276));
+    for height in [310, 480] {
+        let (spectrum, label, _) = visual_footer(height, Some(29));
+        assert!(label < height - 29);
+        assert!(spectrum <= label - 13);
+    }
+}
+
+#[test]
+fn skin_frame_visualizer_controls_clear_the_bottom_trim() {
+    for height in [240, 310, 480] {
+        for frame in [14, 21, 29, 38] {
+            let (spectrum, _, buttons) = visual_footer(height, Some(frame));
+            assert!(buttons + 22 + 2 <= height - frame, "{height}, {frame}, {buttons}");
+            assert!(spectrum + 6 <= buttons);
+        }
+    }
+}
+
 #[test]
 fn distinct_styles() {
     let mut images = std::collections::HashSet::new();
@@ -827,6 +865,16 @@ fn distinct_styles() {
             }
             assert!(fx.still());
         }
+    }
+}
+#[test]
+fn narrow_tall_canvas_never_panics_for_any_style() {
+    let sound: Vec<f32> = (0..scope::SPAN as i32)
+        .map(|i| (i as f32 * 0.05).sin() * 0.5)
+        .collect();
+    for k in 0..NAMES.len() {
+        let mut fx = Visual::default();
+        fx.render(k, (&sound, 48000), true, 1. / 60., (16, 300)).unwrap();
     }
 }
 /// Plays a real song and keeps a picture of every effect: SORANIX_PICTURES says where.

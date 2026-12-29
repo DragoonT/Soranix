@@ -124,12 +124,12 @@ Previous, play, pause, stop, next, and **eject**, which opens the library. **SHU
 ### Play with the keyboard
 <!-- go: about; words: keys shortcuts hotkeys space -->
 
-`Space` plays and pauses. `Z` `X` `C` `V` `B` are previous, play, pause, stop and next. `Left` and `Right` jump 5 seconds, `Up` and `Down` change the volume. Main menu > **About Soranix** > **KEYBOARD SHORTCUTS** has all of them.
+`Space` plays and pauses. `Z` `X` `C` `V` `B` are previous, play, pause, stop and next. `Left` and `Right` jump 5 seconds, and `Up` and `Down` change the volume. While a song list has focus, use `Shift+Left` or `Shift+Right` to seek and `Ctrl+Up` or `Ctrl+Down` to change the volume. Main menu > **About Soranix** > **KEYBOARD SHORTCUTS** has all of them.
 
 ### Volume and balance
 <!-- tip; words: loud quiet mute wheel left right -->
 
-Drag the sliders, or turn the mouse wheel: over the player for the volume, over the balance slider for left and right. `Ctrl+Shift+Down` mutes.
+Turn the mouse wheel over the player for volume or over the balance slider for left and right. Turn it over the seek bar to jump 5 seconds. You can also hold `Shift` and turn the wheel over the player to seek. `Ctrl+Shift+Down` mutes.
 
 ### Time played or time left
 <!-- words: elapsed remaining clock -->
@@ -145,6 +145,8 @@ Double-click it for the song's info. Right-click it for everything you can do wi
 <!-- go: mini; words: small compact bar -->
 
 Press `Ctrl+M` for a small bar with the song and the buttons. Double-click the song's name on it, or press `Ctrl+M` again, to go back.
+
+The Minimize button puts all player windows away while music keeps playing. Bring them back from the taskbar or tray.
 
 ### Dock windows together
 <!-- words: snap attach move stick -->
@@ -174,9 +176,11 @@ Settings > Advanced and reset > **Reset windows to default** puts them all back.
 Press `Ctrl+K`, type, and press `Enter`. The tabs under the box choose songs, albums, artists or playlists.
 
 ### Search inside a playlist
-<!-- words: filter find liked songs -->
+<!-- translate; words: filter find liked songs previous match clear search -->
 
-Open the playlist and press `Ctrl+F`. Only the songs that fit stay in the list.
+Open a playlist in the Library and press `Ctrl+F`. Type to select a matching song.
+
+Press `Enter` for the next match, `Shift+Enter` for the previous match, or `Esc` to clear the search.
 
 ### Search for exactly what you want
 <!-- go: library; tip; words: commands filter year operator -->
@@ -237,10 +241,62 @@ Playing something from the library shows its songs in the playlist window. Your 
 
 The **MISC** button sorts by title, artist or file name, mixes the order, turns it around, and removes duplicates.
 
+### Selection length
+<!-- go: playlist; words: duration total selected songs how long; translate -->
+
+Select two or more songs in the Library, Playlist or Up Next. Right-click and choose **Selection length**. If any lengths are missing, the total only includes songs with a known length.
+
 ### Play a song next: the queue
 <!-- go: queue; words: up next add -->
 
-Right-click a song > **Add to queue**. Main menu > **Queue window** shows the songs you added and everything that follows. Double-click a song there to jump to it.
+Right-click a song > **Add to queue**. Click **Queue** in the Library header, or choose **Queue window** from the main menu, to see what plays next. Double-click a song there to jump to it.
+
+### Add to queue with Q
+<!-- go: queue; words: enqueue keyboard shortcut right click; translate -->
+
+Right-click a song in the Library, Playlist, Up Next or Queue and press `Q` while the menu is open. It does the same as **Add to queue**.
+
+### Add to front of queue
+<!-- go: queue; words: play next priority first right click; translate -->
+
+Right-click one or more songs in the Library, Playlist or Up Next, or a song in the Queue. Choose **Add to front of queue** to put the songs ahead of those already queued. The current song keeps playing.
+
+### Move a song in the queue
+<!-- go: queue; words: reorder keyboard shortcut top bottom first last; translate -->
+
+Select one song in the Queue window. Press `Alt+Home` to move it to the top, or `Alt+End` to move it to the bottom. Use `Alt+Up` or `Alt+Down` to move it one place.
+
+### Open Share with S
+<!-- go: playlist; words: share copy link title keyboard shortcut right click; translate -->
+
+Right-click a song in the Library, Playlist, Up Next or Queue and press `S` while the menu is open. This opens **Share** so you can choose what to copy.
+
+In the Spotify Library, right-click a playlist and press `S` to open **Share**. Choose **Copy Spotify link** or **Copy Spotify URI**.
+
+### Copy file path
+<!-- go: playlist; words: local music clipboard filename location; translate -->
+
+Right-click one local song and choose **Share** > **Copy file path**. You can paste the full path into a file dialog or another app.
+
+### Open the playlist picker with P
+<!-- go: library; words: add to service playlist keyboard shortcut right click; translate -->
+
+Right-click songs in the Library, Playlist, Up Next or Queue. If the menu offers **Add to playlist…** or names a service such as **Add to Spotify playlist…**, press `P` to open the picker. Then choose a playlist to add the songs.
+
+### Add to the Soranix playlist with E
+<!-- go: library; words: append songs keyboard shortcut right click; translate -->
+
+Select one or more songs in the Library. Right-click the selection and press `E` while the menu is open. **Add to Soranix playlist** adds the selected songs to the end of the Playlist without interrupting playback.
+
+### Show Up Next in the Playlist window
+<!-- go: playlist; words: upcoming list options show up next; translate -->
+
+In the Playlist window, open **List options** and turn on **Show Up Next**. Double-click a song to jump to it. Turn off **Show Up Next** to see the full playlist again.
+
+### Show current song
+<!-- go: playlist; words: find playing current song scroll; translate -->
+
+In the Playlist window, open **List options** and choose **Show current song**. The full playlist scrolls to the song and selects it. Playback carries on.
 
 ### Mix songs from every service in one playlist
 <!-- go: mylists; tip; words: my lists mixed combine different -->
@@ -248,6 +304,11 @@ Right-click a song > **Add to queue**. Main menu > **Queue window** shows the so
 Right-click any song > **Add to mixed playlist...**. Spotify, YouTube Music, SoundCloud, radio and your own files can sit side by side: Soranix switches the service by itself.
 
 Main menu > **My lists** has all of them, to play, rename or download.
+
+### Add to a mixed playlist with M
+<!-- go: mylists; words: keyboard shortcut right click; translate -->
+
+Right-click a song in the Library, Playlist, Up Next or Queue and press `M` while the menu is open. This opens **Add to mixed playlist…** so you can pick a list.
 
 ### Make or change a playlist on your service
 <!-- words: create edit rename delete spotify new reorder drag -->
@@ -337,6 +398,11 @@ Click the small visualizer on the player, or main menu > **MilkDrop window**. Do
 
 On Windows and Linux with X11, right-click MilkDrop > **Full screen across two displays** to span two displays that share an edge and use the same display scale. Press `Esc` to return to the window.
 
+### Choose two displays
+<!-- go: milkdrop; words: MilkDrop monitors multiple pair span; translate -->
+
+Right-click MilkDrop and open **Choose two displays** when it appears. The menu numbers displays from left to right, and from top to bottom when they line up. Press `Esc` to return to the window.
+
 ### Get more MilkDrop presets
 <!-- go: presets; tip; words: download butterchurn new pictures more folder remove -->
 
@@ -377,9 +443,10 @@ Switch on **AUTO** in the equalizer. What you set while a song plays comes back 
 Settings > Sound and playback > **Sound output**. Only Soranix moves; other programs stay where they are.
 
 ### Stop by itself: sleep timer
-<!-- go: menu; tip; words: night bed off -->
+<!-- go: menu; tip; words: night bed off keyboard shortcut right click; translate -->
 
-Main menu > **Sleep timer**: 5 to 90 minutes, or at the end of the song.
+Open **Sleep timer** in the main menu to stop playback after 5 to 90 minutes or at the end of the song that's playing.
+You can also right-click a song in the Library, Playlist, Up Next or Queue and press `T` to open **Sleep timer**.
 
 ### Go on where you stopped
 <!-- go: set:sound; words: resume continue restart -->
@@ -416,18 +483,22 @@ Pick **Spotify Free** on Spotify's page in the library, or in Settings > Music s
 ### Spotify Premium
 <!-- go: set:service; words: client id connect login sign in developer dashboard -->
 
-You do this once, in three steps on Spotify's page in the library:
+On Windows, open the **Spotify Premium** tab in the library and follow the five steps.
 
-1. **Link your Spotify app**: follow the steps there.
-2. **Your Client ID**: on developer.spotify.com/dashboard press **Create app**, tick **Web API**, and add `http://127.0.0.1:8888/` as Redirect URI. Under **User Management** add the email of your Spotify account. Then copy the **Client ID**, not the secret, into Soranix.
-3. **Connect**: sign in with the same Premium account.
+1. **Your Client ID**. Click **Open Spotify for Developers**. Create an app with **Web API** and add `http://127.0.0.1:8888/` as its Redirect URI. Under **User Management**, add your Spotify email address. Paste the app's **Client ID** in Soranix and click **Save**.
+2. **Open Spotify**. Play a song in the Spotify app, then open **Connect to a device**. In Soranix, click **Devices are open**.
+3. **Choose Soranix Player**. Follow the key instructions if they appear. Click **Start it** and pick **Soranix Player** in Spotify.
+4. **Connect Spotify**. Sign in with the same Premium account and allow access in your browser.
+5. **You’re done**. Click **Go to my library**. You can leave the Spotify app closed the next time Soranix starts.
 
-After that, Soranix connects by itself.
+On Linux and macOS, use **Connect Spotify** in the library to sign in in your browser.
 
 ### YouTube Music
 <!-- words: google login sign in yt liked -->
 
 It works without an account. Sign in from the library to get your Liked Music, saved albums and playlists. Use the thumbs in Now Playing or the song menu. In the song menu, choose **Add to YouTube Music playlist…** to add it to one of your lists.
+
+Open **Discover new music** in the Library to find automatic mixes that YouTube Music offers there. Open a mix to see its first set of songs.
 
 ### SoundCloud
 <!-- words: login sign in likes browser go+ -->
@@ -441,10 +512,14 @@ Pick **Local** with the logo, then drop files or folders on Soranix, or use main
 
 Right-click a song and choose **Remove from My music** to take it out of the library while keeping the file.
 
+On Windows, a file manager can call Soranix with `--play "path"` to start music or `--enqueue "path"` to add it to the end of the playlist. Pass one or more files or folders. Soranix hands the command to the copy you already have open.
+
 ### Radio
 <!-- words: station stream live url podcast tunein genre country -->
 
 Pick **Radio** for thousands of live stations, by name, genre or country. If you have a station's own address, use the **By URL** tab. **TuneIn** has more stations, and podcasts.
+
+Copy a station's HTTP or HTTPS address and press `Ctrl+V` on the player. Direct streams, M3U and PLS station lists, and M3U8 live streams work. Right-click the station in the playlist and choose **Add to favorites**. Find it again in Radio under **Favorite stations**.
 
 ### Your own server: Plex, Jellyfin, Navidrome
 <!-- words: subsonic self hosted nas login -->

@@ -43,6 +43,7 @@ struct Mode {
     server_error: bool,
     /// Returns empty collections for search, liked, playlists, albums, artists, wave.
     empty: bool,
+    unknown_likes: bool,
     /// Fails GET /tracks so client must fall back to POST /tracks.
     fail_get_tracks: bool,
     /// Fails POST /albums so client must fall back to GET /albums.
@@ -55,6 +56,10 @@ struct Mode {
     fail_lrc: bool,
     /// Rejects even GOOD_TOKEN with 401.
     revoke_token: bool,
+    /// Points download/stream responses at a separate local server that must never be contacted.
+    untrusted_base: Option<String>,
+    /// Serves a non-Yandex host in /dl-info-json.
+    bad_stream_host: bool,
 }
 
 struct Server {
@@ -112,10 +117,15 @@ fn respond(base: &str, a: &Asked, path: &str, m: &Mode) -> (u16, String) {
         return (200, "[00:05.50] First line\n[00:12.00] Second line\n".into());
     }
     if path == "/dl-info-json" {
+        let host = if m.bad_stream_host {
+            "127.0.0.1"
+        } else {
+            "s1.music.yandex.net"
+        };
         return (
             200,
             json!({
-                "host": "s1.music.yandex.net",
+                "host": host,
                 "path": "/audio/file1.mp3",
                 "ts": "66000000",
                 "s": "salt123"
@@ -190,6 +200,9 @@ fn respond(base: &str, a: &Asked, path: &str, m: &Mode) -> (u16, String) {
             (200, json!({"result": result}).to_string())
         }
         "GET /users/4242/likes/tracks" => {
+            if m.unknown_likes {
+                return (200, json!({"result": {"library": {}}}).to_string());
+            }
             if m.empty {
                 return (
                     200,
@@ -378,9 +391,13 @@ fn respond(base: &str, a: &Asked, path: &str, m: &Mode) -> (u16, String) {
             if got_sign != expected {
                 return (403, json!({"error": "bad signature"}).to_string());
             }
+            let dl_url = match &m.untrusted_base {
+                Some(trap) => format!("{trap}/lrc-secret"),
+                None => format!("{base}/lrc-file"),
+            };
             (
                 200,
-                json!({"result": {"downloadUrl": format!("{base}/lrc-file")}}).to_string(),
+                json!({"result": {"downloadUrl": dl_url}}).to_string(),
             )
         }
         "GET /tracks/101/supplement" => (
@@ -408,12 +425,16 @@ fn respond(base: &str, a: &Asked, path: &str, m: &Mode) -> (u16, String) {
             if got_sign != expected {
                 return (403, json!({"error": "bad file-info sign"}).to_string());
             }
+            let url = match &m.untrusted_base {
+                Some(trap) => format!("{trap}/direct.mp3"),
+                None => format!("https://cdn.music.yandex.net/signed/{tid}.mp3"),
+            };
             (
                 200,
                 json!({
                     "result": {
                         "downloadInfo": {
-                            "url": format!("https://cdn.music.yandex.net/signed/{tid}.mp3"),
+                            "url": url,
                             "bitrate": 320
                         }
                     }
@@ -422,6 +443,18 @@ fn respond(base: &str, a: &Asked, path: &str, m: &Mode) -> (u16, String) {
             )
         }
         "GET /tracks/501/download-info" | "GET /tracks/502/download-info" => {
+            if let Some(trap) = &m.untrusted_base {
+                return (
+                    200,
+                    json!({
+                        "result": [
+                            {"codec": "mp3", "bitrateInKbps": 320, "downloadInfoUrl": format!("{trap}/dl-info")},
+                            {"codec": "aac", "bitrateInKbps": 128, "downloadInfoUrl": format!("{base}/dl-info-json")}
+                        ]
+                    })
+                    .to_string(),
+                );
+            }
             let (url, codec) = if m.xml_download_info {
                 (format!("{base}/dl-info-xml"), "aac")
             } else {
@@ -647,6 +680,15 @@ async fn search_all_tabs_and_pagination() {
         .unwrap();
     assert_eq!(playlists["items"][0]["id"], "4242:5");
     assert_eq!(playlists["items"][0]["own"], false);
+}
+
+#[tokio::test]
+async fn search_page_cursor_larger_than_the_result_count_has_no_next_page() {
+    let s = Server::new().await;
+    s.login().await;
+    let page = (usize::MAX / 2).to_string();
+    let result = s.call("findPage", json!(["Kino", "songs", page])).await.unwrap();
+    assert!(result["next"].is_null());
 }
 
 #[tokio::test]
@@ -892,4 +934,83 @@ async fn bad_answers_refused_tokens_empty_lists_and_token_never_leaks() {
     let err = dead.set_token(BAD_TOKEN).await.unwrap_err();
     let msg = err.to_string();
     assert!(!msg.contains(BAD_TOKEN), "token leaked in network error: {msg}");
+}
+
+#[tokio::test]
+async fn untrusted_download_and_stream_hosts_are_never_fetched_and_empty_likes_cache() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let trap_hits = Arc::new(AtomicUsize::new(0));
+    let trap_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_base = format!("http://{}", trap_listener.local_addr().unwrap());
+    let hits = trap_hits.clone();
+    let trap_app = Router::new().fallback(move || {
+        let hits = hits.clone();
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            (StatusCode::OK, "secret")
+        }
+    });
+    let trap_task = tokio::spawn(async move { axum::serve(trap_listener, trap_app).await.unwrap() });
+
+    let s = Server::new().await;
+    s.login().await;
+    s.mode.lock().unwrap().untrusted_base = Some(trap_base);
+
+    // Untrusted lyrics downloadUrl is ignored without fetching it, falling back to /supplement.
+    let lyrics = s.call("lyrics", json!(["101"])).await.unwrap();
+    assert_eq!(lyrics["plainLyrics"], "Plain fallback lyrics");
+    assert_eq!(lyrics["syncedLyrics"], "");
+    assert_eq!(trap_hits.load(Ordering::SeqCst), 0);
+
+    // Untrusted direct stream URL and downloadInfoUrl are both ignored without contacting the trap.
+    let st = s.call("stream", json!(["501"])).await.unwrap();
+    assert!(st["url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://s1.music.yandex.net/get-aac/"));
+    assert_eq!(trap_hits.load(Ordering::SeqCst), 0);
+
+    // A non-Yandex CDN host returned inside download-info is also refused.
+    s.mode.lock().unwrap().bad_stream_host = true;
+    assert!(matches!(
+        s.call("stream", json!(["502"])).await,
+        Err(CoreError::NotFound(_))
+    ));
+    assert_eq!(trap_hits.load(Ordering::SeqCst), 0);
+
+    // An empty liked-tracks list is cached instead of re-fetching on every isLiked call.
+    s.mode.lock().unwrap().empty = true;
+    assert_eq!(s.call("isLiked", json!(["101"])).await.unwrap(), json!(false));
+    assert_eq!(s.call("isLiked", json!(["102"])).await.unwrap(), json!(false));
+    assert_eq!(s.did("GET /users/4242/likes/tracks").len(), 1);
+
+    trap_task.abort();
+}
+
+#[tokio::test]
+async fn an_unknown_likes_response_does_not_hide_later_likes() {
+    let s = Server::new().await;
+    s.login().await;
+    s.mode.lock().unwrap().unknown_likes = true;
+    assert_eq!(s.call("isLiked", json!(["101"])).await.unwrap(), json!(false));
+
+    s.mode.lock().unwrap().unknown_likes = false;
+    assert_eq!(s.call("isLiked", json!(["101"])).await.unwrap(), json!(true));
+    assert_eq!(s.call("isLiked", json!(["101"])).await.unwrap(), json!(true));
+    assert_eq!(s.did("GET /users/4242/likes/tracks").len(), 2);
+}
+
+#[tokio::test]
+async fn a_local_like_does_not_hide_older_likes_in_a_cold_cache() {
+    let s = Server::new().await;
+    s.login().await;
+    s.ym.like(&["102".into()]).await.unwrap();
+    assert!(s.ym.is_liked("102").await.unwrap());
+    assert!(s.did("GET /users/4242/likes/tracks").is_empty());
+
+    assert!(s.ym.is_liked("101").await.unwrap());
+    assert!(!s.ym.is_liked("999").await.unwrap());
+    assert!(s.ym.is_liked("102").await.unwrap());
+    assert_eq!(s.did("GET /users/4242/likes/tracks").len(), 1);
 }

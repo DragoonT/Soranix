@@ -117,6 +117,24 @@ impl App {
     fn use_output(self: &Rc<Self>, device: Option<&gst::Device>) {
         let element = device.and_then(|d| d.create_element(None).ok());
         let mut p = self.p.borrow_mut();
+        if let Some(mut r) = self.yt_recovery.get() {
+            // The replacement is either stopped or waiting at preroll. Keep it silent.
+            if r.phase == RecoveryPhase::Resolving {
+                p.a.choose_sink(element);
+                return;
+            }
+            let uri = p.a.player.property::<Option<String>>("uri");
+            p.a.wait_for_stream(r.to, r.len);
+            p.a.choose_sink(element);
+            r.phase = RecoveryPhase::Preroll;
+            self.yt_recovery.set(Some(r));
+            let loaded = uri.is_some_and(|uri| p.a.load_at(&uri, r.to, r.len).is_ok());
+            drop(p);
+            if !loaded {
+                self.recover_youtube(r.to, r.len);
+            }
+            return;
+        }
         #[cfg(windows)]
         if p.a.is_live() {
             let state = p.a.state;
@@ -135,25 +153,11 @@ impl App {
             self.status("Sound output changes with the next song");
             return;
         }
-        let state = p.a.state;
-        if state == State::Null {
-            p.a.choose_sink(element);
-            return;
-        }
-        let player = p.a.player.clone();
-        let at = player.query_position::<gst::ClockTime>();
         let live = p
             .queue
             .current()
             .is_some_and(|t| t.dur == 0 && t.service != 0);
-        // A sink can be changed only while the player rests.
-        let _ = player.set_state(State::Null);
-        p.a.choose_sink(element);
-        let _ = player.set_state(state);
-        if let Some(at) = at.filter(|_| !live) {
-            let _ = player.state(gst::ClockTime::from_seconds(3));
-            let _ = player.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, at);
-        }
+        p.a.use_sink(element, !live);
     }
 }
 

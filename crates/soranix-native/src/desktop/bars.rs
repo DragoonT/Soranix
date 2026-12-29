@@ -86,6 +86,10 @@ pub(super) fn slim(d: &gtk::Window, own: Frame) {
 fn framed(d: &gtk::Window, own: Option<Frame>) {
     d.set_decorated(false);
     d.set_widget_name("native");
+    d.connect_map(|w| {
+        let size = (w.allocated_width().max(w.size().0), w.allocated_height().max(w.size().1));
+        fit_window(w, w.position(), size);
+    });
     d.connect_draw(move |d, c| {
         let (w, h) = (d.allocated_width(), d.allocated_height());
         gtk::render_background(&d.style_context(), c, 0., 0., w as f64, h as f64);

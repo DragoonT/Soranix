@@ -616,6 +616,26 @@ impl PlexClient {
         Ok(true)
     }
 
+    /// Build an authenticated URL strictly on this Plex server's origin.
+    fn server_url(&self, l: &PlexLogin, path: &str, extra: &[(&str, &str)]) -> Option<String> {
+        if !path.starts_with('/') || path.starts_with("//") {
+            return None;
+        }
+        let base = Url::parse(&l.base).ok()?;
+        let mut url = Url::parse(&format!("{}{path}", l.base)).ok()?;
+        if url.origin() != base.origin() {
+            return None;
+        }
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("X-Plex-Token", &l.token);
+            for (k, v) in extra {
+                pairs.append_pair(k, v);
+            }
+        }
+        Some(url.into())
+    }
+
     fn img_url(&self, l: &PlexLogin, thumb: &str) -> String {
         if thumb.is_empty() {
             return String::new();
@@ -623,14 +643,7 @@ impl PlexClient {
         if thumb.starts_with("http://") || thumb.starts_with("https://") {
             return thumb.to_string();
         }
-        let sep = if thumb.contains('?') { '&' } else { '?' };
-        format!(
-            "{}{}{}X-Plex-Token={}",
-            l.base,
-            thumb,
-            sep,
-            urlencoding::encode(&l.token)
-        )
+        self.server_url(l, thumb, &[]).unwrap_or_default()
     }
 
     /// Put the login back into a cover address that was saved without it. Addresses of any
@@ -816,13 +829,13 @@ impl PlexClient {
         };
         let total = mc.get("totalSize").and_then(Value::as_u64);
         let has_more = match total {
-            Some(t) => ((off + list.len()) as u64) < t,
+            Some(t) => (off.saturating_add(list.len()) as u64) < t,
             None => list.len() >= PAGE_SIZE,
         };
         Ok(PageResult {
             items,
             next: if has_more {
-                Some((off + PAGE_SIZE).to_string())
+                off.checked_add(PAGE_SIZE).map(|n| n.to_string())
             } else {
                 None
             },
@@ -927,7 +940,8 @@ impl PlexClient {
                 .unwrap_or_default()
         };
         let next_tok = if items.len() >= HOME_PAGE_SIZE {
-            Some(format!("{kind}:{}", off + HOME_PAGE_SIZE))
+            off.checked_add(HOME_PAGE_SIZE)
+                .map(|n| format!("{kind}:{n}"))
         } else {
             None
         };
@@ -1316,12 +1330,11 @@ impl PlexClient {
         let track = self
             .map_song(&l, m)
             .ok_or_else(|| CoreError::not_found("Plex could not find this song stream."))?;
+        let url = self
+            .server_url(&l, part_key, &[])
+            .ok_or_else(|| CoreError::not_found("Plex could not find this song stream."))?;
         Ok(StreamInfo {
-            url: format!(
-                "{}{part_key}?X-Plex-Token={}",
-                l.base,
-                urlencoding::encode(&l.token)
-            ),
+            url,
             hls: false,
             kbps: None,
             mime: None,
@@ -1354,11 +1367,7 @@ impl PlexClient {
                     .is_some_and(|k| !k.is_empty())
         })?;
         let key = lyr.get("key").and_then(Value::as_str)?;
-        let url = format!(
-            "{}{key}?X-Plex-Token={}",
-            l.base,
-            urlencoding::encode(&l.token)
-        );
+        let url = self.server_url(&l, key, &[])?;
         let resp = self
             .client
             .get(&url)
@@ -1436,12 +1445,11 @@ impl PlexClient {
                     c
                 }
             });
+        let url = self
+            .server_url(&l, key, &[("download", "1")])
+            .ok_or_else(|| CoreError::not_found("Plex could not find this song."))?;
         Ok(FileDownloadInfo {
-            url: format!(
-                "{}{key}?X-Plex-Token={}&download=1",
-                l.base,
-                urlencoding::encode(&l.token)
-            ),
+            url,
             suffix: ext,
             size: part.get("size").and_then(Value::as_u64).unwrap_or(0),
         })
@@ -1560,5 +1568,86 @@ fn val_to_string(v: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::NoopLocker;
+
+    #[test]
+    fn server_url_rejects_foreign_targets_and_keeps_existing_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let px = PlexClient::new(
+            dir.path().into(),
+            Arc::new(NoopLocker),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            "1.0",
+            Arc::new(|_| {}),
+        );
+        let login = PlexLogin {
+            base: "https://plex.example.test:32400".into(),
+            token: "secret-tok".into(),
+            client_id: "cid".into(),
+            user: "u".into(),
+            server_name: "s".into(),
+            machine_id: "m".into(),
+            section_id: "1".into(),
+        };
+        assert_eq!(
+            px.server_url(&login, "/library/parts/1/file.flac?t=9", &[("download", "1")])
+                .as_deref(),
+            Some("https://plex.example.test:32400/library/parts/1/file.flac?t=9&X-Plex-Token=secret-tok&download=1")
+        );
+        for bad in [
+            "@evil.example/x",
+            ".evil.example/x",
+            "//evil.example/x",
+            "http://evil.example/x",
+        ] {
+            assert_eq!(px.server_url(&login, bad, &[]), None, "{bad}");
+            let img = px.img_url(&login, bad);
+            assert!(!img.contains("secret-tok"), "{bad}: {img}");
+        }
+    }
+
+    #[tokio::test]
+    async fn find_page_and_shelf_more_do_not_overflow_near_usize_max() {
+        use axum::{routing::any, Json, Router};
+        let app = Router::new().fallback(any(|| async {
+            let rows: Vec<Value> = (0..60)
+                .map(|i| json!({"type": "track", "ratingKey": i.to_string(), "title": "Song"}))
+                .collect();
+            Json(json!({"MediaContainer": {"totalSize": u64::MAX, "Metadata": rows}}))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let px = PlexClient::new(
+            dir.path().into(),
+            Arc::new(NoopLocker),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            "1.0",
+            Arc::new(|_| {}),
+        );
+        px.save(&PlexLogin {
+            base,
+            token: "tok".into(),
+            client_id: "cid".into(),
+            user: "u".into(),
+            server_name: "s".into(),
+            machine_id: "m".into(),
+            section_id: "1".into(),
+        })
+        .unwrap();
+        let huge = usize::MAX.to_string();
+        let p1 = px.find_page("song", "songs", Some(&huge)).await.unwrap();
+        assert!(p1.next.is_none());
+        let cursor = format!("recentTracks:{huge}");
+        let p2 = px.shelf_more("recentTracks", Some(&cursor)).await.unwrap();
+        assert!(p2.next.is_none());
+        server.abort();
     }
 }

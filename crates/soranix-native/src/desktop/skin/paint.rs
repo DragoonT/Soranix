@@ -2,10 +2,10 @@
 //! skin.js, skin-parts.js and skin-windows.js). Sizes are the skin's own pixels.
 use super::{
     parts::{has_letters, spell, Tone, STRIPS},
-    picture::{mix, round, Rgb},
+    picture::{round, Rgb},
     windows, *,
 };
-use crate::desktop::{queue::Track, ui::duration};
+use crate::desktop::ui::duration;
 
 /// What a window shows that the player itself doesn't know.
 #[derive(Clone, Copy, Default)]
@@ -18,6 +18,8 @@ pub struct Seen {
     pub double: bool,
     /// How long the picked songs of the playlist are, in milliseconds.
     pub picked: u64,
+    /// The duration of the rows shown when the Playlist window is in Up Next mode.
+    pub list_total: Option<u64>,
 }
 
 pub struct Paint<'a> {
@@ -580,8 +582,7 @@ pub fn playlist(p: &Player, c: &cairo::Context, w: i32, footer: i32, seen: Seen)
             p.mini_spectrum(c);
             let _ = c.restore();
         }
-        let long = |ts: &[Track]| ts.iter().map(|t| t.dur).sum::<u64>();
-        let all = long(&p.queue.tracks);
+        let all = seen.list_total.unwrap_or_else(|| p.queue.duration());
         let text = format!("{}/{}", clock(seen.picked), clock(all));
         g.write(&text, [w - 143, footer + 10, 90], false);
         g.write(&now, [w - 92, footer + 23, 40], true);
@@ -638,24 +639,44 @@ pub fn frame(
     g.piece("gBR", w - high("gBR"), h - bottom);
     g.piece("gBL", 0, h - bottom);
     let (left, fill, right) = (named("gTL"), named("gTF"), named("gTR"));
-    let row = |sy: i32, h: i32, y: i32, w: i32| {
+    let row = |sy: i32, h: i32, y: i32, w: i32, tail: f64| {
         let wide = high(&fill).max(1);
-        for x in (0..w).step_by(wide as usize) {
-            g.put(&fill, 0, sy, wide.min(w - x), h, x, y)
+        let span = w + i32::from(tail > 0.);
+        for x in (0..span).step_by(wide as usize) {
+            g.put(&fill, 0, sy, wide.min(span - x), h, x, y)
         }
+        let _ = c.save();
+        c.translate(tail, 0.);
         g.put(&right, 0, sy, 25, h, w - 25, y);
+        let _ = c.restore();
         g.put(&left, 0, sy, 25, h, 0, y)
     };
     if rest > 0 {
         // (the line round what is in the window)
-        row(14, rest, top, w)
+        row(14, rest, top, w, 0.)
     }
     let _ = c.save();
     c.scale(k as f64, k as f64);
+    let tail = f64::from(w % k) / f64::from(k);
     let w = w / k;
-    row(0, 14, 0, w);
+    row(0, 14, 0, w, tail);
+    let _ = c.save();
+    if !p.classic {
+        c.rectangle(13., 0., (w - 26).max(0) as f64, 14.);
+        c.clip();
+    }
     lettering(p, &g, title, w, front);
-    if close {
+    let _ = c.restore();
+    c.translate(tail, 0.);
+    let fallback = match (front, close) {
+        (true, false) => "gCloseIdle",
+        (true, true) => "gCloseDown",
+        (false, false) => "gCloseIdlei",
+        (false, true) => "gCloseDowni",
+    };
+    if !p.classic && p.art.contains_key(fallback) {
+        g.piece(fallback, w - 11, 3);
+    } else if close {
         let (x, y) = if look.from_list {
             (w - 11, 3)
         } else {
@@ -684,7 +705,7 @@ fn lettering(p: &Player, g: &Paint, title: &str, w: i32, front: bool) {
         None => words.width.ceil() as i32,
     };
     let x = (w - wide) / 2;
-    if !look.from_list {
+    if !look.from_list && !look.generated_frame {
         // The plate under the title, with its two ends.
         let name = |n: &str| if front { n.to_owned() } else { format!("{n}i") };
         let end = ((w - wide) / 2 - 14).clamp(3, 25);
@@ -703,12 +724,8 @@ fn lettering(p: &Player, g: &Paint, title: &str, w: i32, front: bool) {
         }
         return;
     }
-    let Tone {
-        ink,
-        edge,
-        glow,
-        plate,
-    } = look.titles[!front as usize];
+    let tone = &look.titles[!front as usize];
+    let Tone { edge, glow, plate, .. } = *tone;
     if let Some(plate) = plate.filter(|_| look.from_list) {
         g.rgb(plate, 1.);
         g.rect(x - 7, 2, wide + 14, 10)
@@ -745,7 +762,7 @@ fn lettering(p: &Player, g: &Paint, title: &str, w: i32, front: bool) {
         g.rgb(edge, 0.55);
         around(0.5)
     }
-    g.rgb(ink, 1.);
+    g.rgb(tone.ink(p.classic), 1.);
     show(0., 0.)
 }
 /// A skin whose display is lit by lamps has them under every window's bar.
@@ -795,10 +812,8 @@ pub fn button(
 }
 /// The colour of a button that can't be pressed now.
 pub fn faint(p: &Player) -> Rgb {
-    let face = p.art.get("btn").map_or(BLANK, |b| b.face());
-    mix(p.art.look.colors["btnText"], face, 0.55)
+    p.art.look.colors["btnDim"]
 }
-const BLANK: Rgb = [128; 3];
 /// A picture with its corners as they are, and the rest between them stretched.
 fn nine(g: &Paint, key: &str, w: f64, h: f64, e: i32) {
     let Some((pw, ph)) = g.art.get(key).map(|p| (p.w, p.h)) else {
@@ -886,7 +901,7 @@ pub fn scrollbar(
             [at, 0, size, 14]
         }
     };
-    g.stretch(&key, part(5, 1), place(from, to - from));
+    g.stretch(&key, part(windows::THUMB_REPEAT, 1), place(from, to - from));
     if to - from >= 24. {
         g.stretch(
             &key,

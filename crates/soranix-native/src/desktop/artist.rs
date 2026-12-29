@@ -219,12 +219,18 @@ async fn article(client: &reqwest::Client, artist: &Value) -> Option<(String, St
 }
 fn wiki_page(address: &str) -> Option<(String, String)> {
     let u = url::Url::parse(address).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
     let language = u.host_str()?.strip_suffix(".wikipedia.org")?;
     let title = u.path().strip_prefix("/wiki/")?;
     let title = urlencoding::decode(title).ok()?.into_owned();
-    (language
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    (!language.is_empty()
+        && !language.starts_with('-')
+        && !language.ends_with('-')
+        && language
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
         && !title.is_empty())
     .then(|| (language.to_owned(), title))
 }
@@ -235,7 +241,10 @@ fn site_of(links: &Value) -> Option<(String, String)> {
         let other = [
             "commons", "species", "meta", "wikidata", "sources", "simple",
         ];
-        if other.contains(&language)
+        if language.is_empty()
+            || other.contains(&language)
+            || language.starts_with('_')
+            || language.ends_with('_')
             || !language.chars().all(|c| c.is_ascii_lowercase() || c == '_')
         {
             return None;
@@ -262,12 +271,17 @@ fn read_article(v: &Value, sure: bool) -> Option<(String, String, String)> {
     if !sure && !music {
         return None;
     }
-    let of = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-    Some((
-        text.to_owned(),
-        of(&v["content_urls"]["desktop"]["page"]),
-        of(&v["thumbnail"]["source"]),
-    ))
+    let page = v["content_urls"]["desktop"]["page"]
+        .as_str()
+        .filter(|s| {
+            url::Url::parse(s)
+                .ok()
+                .is_some_and(|u| matches!(u.scheme(), "http" | "https"))
+        })
+        .unwrap_or_default()
+        .to_owned();
+    let picture = v["thumbnail"]["source"].as_str().unwrap_or_default().to_owned();
+    Some((text.to_owned(), page, picture))
 }
 async fn look_up(client: reqwest::Client, names: Vec<String>, spotify: Option<String>) -> About {
     let mut out = About::default();
@@ -308,16 +322,33 @@ async fn look_up(client: reqwest::Client, names: Vec<String>, spotify: Option<St
     }
     out
 }
-async fn picture(client: reqwest::Client, address: String) -> Option<Vec<u8>> {
-    let u = url::Url::parse(&address).ok()?;
+fn trusted_picture_url(address: &str) -> Option<url::Url> {
+    let u = url::Url::parse(address).ok()?;
     let host = u.host_str()?;
-    if u.scheme() != "https" || !(host == "wikimedia.org" || host.ends_with(".wikimedia.org")) {
+    if u.scheme() != "https"
+        || u.port().is_some()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || host.starts_with('.')
+        || !(host == "wikimedia.org" || host.ends_with(".wikimedia.org"))
+    {
         return None;
     }
-    let ask = client.get(u).header("User-Agent", AGENT);
-    let r = ask.timeout(Duration::from_secs(20)).send().await.ok()?;
-    let r = r.error_for_status().ok()?;
-    let bytes = catalog::read_bounded(r, 12 * 1024 * 1024).await?;
+    Some(u)
+}
+async fn picture(address: String) -> Option<Vec<u8>> {
+    let u = trusted_picture_url(&address)?;
+    let client = services::no_redirect_client();
+    let bytes = services::fetch_checked(
+        &client,
+        u,
+        None,
+        Some(AGENT),
+        12 * 1024 * 1024,
+        Duration::from_secs(20),
+        |u| trusted_picture_url(u.as_str()).is_some(),
+    )
+    .await?;
     let small = move || skin::decode_small(&bytes, PICTURE as u32);
     tokio::task::spawn_blocking(small).await.ok()?
 }
@@ -544,7 +575,7 @@ impl App {
             more.show_all();
             if !found.picture.is_empty() {
                 let pic = pic.downgrade();
-                let read = picture(s.client.clone(), found.picture);
+                let read = picture(found.picture);
                 s.task(read, move |rgb| {
                     if let (Some(pic), Some(rgb)) = (pic.upgrade(), rgb) {
                         pic.set_from_pixbuf(Some(&skin::small_pixbuf(&rgb, PICTURE)))
@@ -602,12 +633,27 @@ mod tests {
         let page = wiki_page("https://en.wikipedia.org/wiki/Beyonc%C3%A9");
         assert_eq!(page, Some(("en".into(), "Beyoncé".into())));
         assert_eq!(wiki_page("https://example.com/wiki/X"), None);
-        let sites = json!({"commonswiki": {"title": "C"}, "dewiki": {"title": "D"}});
+        assert_eq!(wiki_page("https://.wikipedia.org/wiki/X"), None);
+        assert_eq!(wiki_page("https://-en.wikipedia.org/wiki/X"), None);
+        assert_eq!(wiki_page("file://en.wikipedia.org/wiki/X"), None);
+        let sites = json!({"commonswiki": {"title": "C"}, "wiki": {"title": "Bad"}, "_enwiki": {"title": "Bad"}, "dewiki": {"title": "D"}});
         assert_eq!(site_of(&sites), Some(("de".into(), "D".into())));
+        assert!(trusted_picture_url("https://upload.wikimedia.org/wikipedia/commons/a.jpg").is_some());
+        for bad in [
+            "http://upload.wikimedia.org/a.jpg",
+            "https://upload.wikimedia.org:8443/a.jpg",
+            "https://user@upload.wikimedia.org/a.jpg",
+            "https://.wikimedia.org/a.jpg",
+            "https://127.0.0.1/a.jpg",
+        ] {
+            assert!(trusted_picture_url(bad).is_none(), "{bad}");
+        }
         let v = |text: &str| json!({"type": "standard", "extract": text});
         assert!(read_article(&v("Queen are a British rock band."), false).is_some());
         assert!(read_article(&v("A queen is a female monarch."), false).is_none());
         assert!(read_article(&v("A queen is a female monarch."), true).is_some());
+        let bad_link = json!({"type": "standard", "extract": "Queen are a British rock band.", "content_urls": {"desktop": {"page": "file:///C:/Windows/win.ini"}}});
+        assert_eq!(read_article(&bad_link, true).unwrap().1, "");
         assert!(
             read_article(&json!({"type": "disambiguation", "extract": "band"}), true).is_none()
         );

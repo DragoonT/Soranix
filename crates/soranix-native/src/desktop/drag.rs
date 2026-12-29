@@ -7,10 +7,32 @@ use gtk::gdk;
 pub(super) struct Drag {
     start: (f64, f64),
     row: usize,
+    version: u64,
     /// Moved far enough to be one.
     on: bool,
     /// The press was on one of several picked songs: they stay picked until it is let go.
     several: bool,
+}
+
+impl Drag {
+    fn row(&self, version: u64) -> Option<usize> {
+        // A list can change while the pointer is held down.
+        (self.version == version).then_some(self.row)
+    }
+}
+
+#[test]
+fn a_drag_cannot_move_a_different_row_after_the_playlist_changes() {
+    let song = |title: &str| Track { title: title.into(), ..Track::empty() };
+    let mut q = Queue::default();
+    q.replace(vec![song("First"), song("Second"), song("Third")]);
+    let drag = Drag { start: (0., 0.), row: 1, version: q.version, on: true, several: false };
+    assert_eq!(drag.row(q.version), Some(1));
+    assert!(q.advance(false, true));
+    assert_eq!(drag.row(q.version), Some(1));
+    q.remove(&[0]);
+    assert_eq!(q.tracks[1].title, "Third");
+    assert_eq!(drag.row(q.version), None);
 }
 /// The songs that are dragged, as a small label beside the pointer.
 #[derive(Default)]
@@ -104,8 +126,16 @@ fn row_at(list: &Table, at: (f64, f64), rows: usize) -> Option<usize> {
     let (x, y) = (at.0 as i32 - r.x(), at.1 as i32 - r.y());
     Some(match list.tree.dest_row_at_pos(x, y) {
         Some((Some(path), side)) => {
-            let row = path.indices()[0] as usize;
-            row + usize::from(!matches!(side, Before | IntoOrBefore))
+            if let Some(row) = path
+                .indices()
+                .first()
+                .copied()
+                .and_then(|i| usize::try_from(i).ok())
+            {
+                row + usize::from(!matches!(side, Before | IntoOrBefore))
+            } else {
+                rows
+            }
         }
         _ => rows,
     })
@@ -121,6 +151,10 @@ fn line_at(tree: &gtk::TreeView, row: Option<usize>, rows: usize) {
     tree.set_drag_dest_row(Some(&path), side)
 }
 impl App {
+    fn drag_version(&self, library: bool) -> u64 {
+        if library { self.lib.rows_version() } else { self.p.borrow().queue.version }
+    }
+
     /// Let songs of a list be dragged.
     pub(super) fn drag_from(self: &Rc<Self>, table: &Table, library: bool) {
         let tree = &table.tree;
@@ -143,21 +177,29 @@ impl App {
             let here = tree.bin_window() == e.window();
             let row = tree.path_at_pos(x as i32, y as i32).and_then(|p| p.0);
             if let Some(path) = row.filter(|_| here && plain && e.button() == 1) {
-                let picks = tree.selection();
-                let single = e.event_type() == gdk::EventType::ButtonPress;
-                let several =
-                    single && picks.path_is_selected(&path) && picks.count_selected_rows() > 1;
-                free.set(!several);
-                a.pulled.replace(Some(Drag {
-                    start: on_screen(tree, e.position()),
-                    row: path.indices()[0] as usize,
-                    on: false,
-                    several,
-                }));
+                if let Some(row) = path
+                    .indices()
+                    .first()
+                    .copied()
+                    .and_then(|i| usize::try_from(i).ok())
+                {
+                    let picks = tree.selection();
+                    let single = e.event_type() == gdk::EventType::ButtonPress;
+                    let several =
+                        single && picks.path_is_selected(&path) && picks.count_selected_rows() > 1;
+                    free.set(!several);
+                    a.pulled.replace(Some(Drag {
+                        start: on_screen(tree, e.position()),
+                        row,
+                        version: a.drag_version(library),
+                        on: false,
+                        several,
+                    }));
+                }
             }
             glib::Propagation::Proceed
         });
-        let a = Rc::downgrade(self);
+        let (a, free) = (Rc::downgrade(self), picking.clone());
         tree.connect_motion_notify_event(move |tree, e| {
             let Some(a) = a.upgrade() else {
                 return glib::Propagation::Proceed;
@@ -173,12 +215,22 @@ impl App {
                 if !e.state().contains(gdk::ModifierType::BUTTON1_MASK) {
                     return glib::Propagation::Proceed;
                 }
+                let Some(row) = d.row(a.drag_version(library)) else {
+                    let was_dragging = d.on;
+                    drag.take();
+                    drop(drag);
+                    free.set(true);
+                    if was_dragging {
+                        a.drag_over(tree);
+                    }
+                    return glib::Propagation::Stop;
+                };
                 if !d.on && (at.0 - d.start.0).abs().max((at.1 - d.start.1).abs()) < 5. {
                     return glib::Propagation::Stop;
                 }
                 if !d.on {
                     d.on = true;
-                    begins = Some(d.row);
+                    begins = Some(row);
                     let hand = gdk::Cursor::from_name(&tree.display(), "grabbing");
                     if let Some(w) = tree.bin_window() {
                         w.set_cursor(hand.as_ref())
@@ -202,18 +254,23 @@ impl App {
             let Some(d) = a.pulled.take().filter(|_| e.button() == 1) else {
                 return glib::Propagation::Proceed;
             };
+            if d.on {
+                a.drag_over(tree);
+            }
+            let Some(row) = d.row(a.drag_version(library)) else {
+                return glib::Propagation::Stop;
+            };
             if !d.on {
                 if d.several {
                     // Only a click: now this song is the one picked.
-                    let path = gtk::TreePath::from_indicesv(&[d.row as i32]);
+                    let path = gtk::TreePath::from_indicesv(&[row as i32]);
                     tree.selection().unselect_all();
                     tree.selection().select_path(&path)
                 }
                 return glib::Propagation::Proceed;
             }
-            a.drag_over(tree);
             match a.drop_at(on_screen(tree, e.position()), library) {
-                Some(to) => a.drop_songs(d.row, to, library),
+                Some(to) => a.drop_songs(row, to, library),
                 None if library && a.lib.sorted.get() && a.over_list(on_screen(tree, e.position())) => {
                     a.status("The list is sorted. Open the playlist again to move its songs.")
                 }
@@ -328,7 +385,10 @@ impl App {
             if !rows.contains(&row) {
                 rows = vec![row]
             }
-            let first = before - rows.iter().filter(|r| **r < before).count();
+            let n = self.p.borrow().queue.tracks.len();
+            let before = before.min(n);
+            rows.retain(|&r| r < n);
+            let first = before.saturating_sub(rows.iter().filter(|r| **r < before).count());
             self.p.borrow_mut().queue.move_rows(&rows, before);
             self.refresh_queue();
             self.pick_rows(first, rows.len());
@@ -358,7 +418,8 @@ impl App {
             Drop::Own(id, name) => {
                 let svc = self.svc();
                 if songs.iter().any(|t| t.service != svc) {
-                    self.status(&format!("Only songs from {} can go in there", NAMES[svc]));
+                    let name = NAMES.get(svc).copied().unwrap_or("");
+                    self.status(&format!("Only songs from {name} can go in there"));
                     return;
                 }
                 let ids: Vec<&String> = songs.iter().map(|t| &t.id).collect();

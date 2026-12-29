@@ -86,6 +86,7 @@ pub(super) fn shared_spotify_app() -> SpotifyApp {
 /// 1. the one the user signs in with ("Use my own Developer Client ID"),
 /// 2. the one the program was built with (unless Spotify refused it for this user),
 /// 3. the shared one.
+#[cfg(any(not(windows), test))]
 pub(super) fn resolve_spotify_app(
     user_setting: &str,
     builtin: Option<&str>,
@@ -522,6 +523,7 @@ pub(super) async fn verify_me(
     endpoints: &SpotifyEndpoints,
     kept: &limit::Answers,
 ) -> std::result::Result<(Option<String>, Option<String>, Option<String>), AuthFailure> {
+    let session = kept.session();
     let me_url = format!("{}/me", endpoints.api_base.trim_end_matches('/'));
     let resp = catalog::client()
         .map_err(AuthFailure::Other)?
@@ -547,11 +549,12 @@ pub(super) async fn verify_me(
                 .or(account_id.as_deref())
                 .map(str::to_owned);
             let product = v["product"].as_str().map(str::to_owned);
+            let mut active_session = Some(session);
             if let Some(id) = account_id.as_deref() {
-                kept.owner(id);
+                active_session = kept.owner_if(id, session);
             }
-            if let Some(k) = limit::key(&me_url, &[]) {
-                kept.put(&k, &v);
+            if let (Some(k), Some(active)) = (limit::key(&me_url, &[]), active_session) {
+                kept.put_if(&k, &v, active);
             }
             Ok((account_id, account_name, product))
         }
@@ -643,6 +646,10 @@ impl RefreshGate {
     pub fn global() -> &'static Self {
         static GATE: OnceLock<RefreshGate> = OnceLock::new();
         GATE.get_or_init(RefreshGate::new)
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     /// Invalidates cached renewals on disconnect or new sign-in without blocking the UI thread.
@@ -860,6 +867,9 @@ mod tests {
         rate_limits: std::collections::VecDeque<(Option<u64>, String)>,
         /// Playlist IDs that return 403 on `/v1/playlists/{id}/items` (non-owned Personal Tier).
         forbidden_playlists: HashSet<String>,
+        api_delays: HashMap<String, Duration>,
+        me_by_token: HashMap<String, Value>,
+        tracks_by_token: HashMap<String, Value>,
     }
 
     struct PretendSpotify {
@@ -1151,6 +1161,16 @@ mod tests {
             .and_then(|(_, v)| v.strip_prefix("Bearer "))
             .unwrap_or("")
             .to_owned();
+        let api_delay = state
+            .lock()
+            .unwrap()
+            .api_delays
+            .get(&bearer)
+            .copied()
+            .unwrap_or(Duration::ZERO);
+        if !api_delay.is_zero() {
+            tokio::time::sleep(api_delay).await;
+        }
         let refused = {
             let mut st = state.lock().unwrap();
             if !st.valid_access_tokens.contains(&bearer) {
@@ -1172,12 +1192,16 @@ mod tests {
         }
 
         if path == "/v1/me" {
-            let body = json!({
-                "id": "demo_user_1",
-                "display_name": "Demo User",
-                "product": "premium"
-            })
-            .to_string();
+            let custom = state.lock().unwrap().me_by_token.get(&bearer).cloned();
+            let body = custom
+                .unwrap_or_else(|| {
+                    json!({
+                        "id": "demo_user_1",
+                        "display_name": "Demo User",
+                        "product": "premium"
+                    })
+                })
+                .to_string();
             write_http_response(stream, 200, "application/json", &[], &body).await;
             return;
         }
@@ -1197,14 +1221,18 @@ mod tests {
             return;
         }
         if path == "/v1/me/tracks" {
-            let body = json!({
-                "items": [{
-                    "track": fake_track_json("5555555555555555555555", "Liked Song"),
-                    "added_at": "2026-01-02T00:00:00Z"
-                }],
-                "next": null
-            })
-            .to_string();
+            let custom = state.lock().unwrap().tracks_by_token.get(&bearer).cloned();
+            let body = custom
+                .unwrap_or_else(|| {
+                    json!({
+                        "items": [{
+                            "track": fake_track_json("5555555555555555555555", "Liked Song"),
+                            "added_at": "2026-01-02T00:00:00Z"
+                        }],
+                        "next": null
+                    })
+                })
+                .to_string();
             write_http_response(stream, 200, "application/json", &[], &body).await;
             return;
         }
@@ -2433,6 +2461,153 @@ mod tests {
             .rfind(|r| r.path == "/v1/artists/1111111111111111111111/albums")
             .unwrap();
         assert!(artist_req.query.contains("limit=10"), "{}", artist_req.query);
+    }
+
+    #[tokio::test]
+    async fn stale_requests_never_coalesce_or_poison_another_accounts_cache() {
+        let mut st = PretendState::default();
+        st.valid_access_tokens.insert("tok-alice".into());
+        st.valid_access_tokens.insert("tok-bob".into());
+        st.api_delays
+            .insert("tok-alice".into(), Duration::from_millis(450));
+        st.me_by_token.insert(
+            "tok-alice".into(),
+            json!({"id": "alice", "display_name": "Alice", "product": "premium"}),
+        );
+        st.me_by_token.insert(
+            "tok-bob".into(),
+            json!({"id": "bob", "display_name": "Bob", "product": "premium"}),
+        );
+        st.tracks_by_token.insert(
+            "tok-alice".into(),
+            json!({"items": [{"track": fake_track_json("5555555555555555555551", "Alice Song")}], "next": null}),
+        );
+        st.tracks_by_token.insert(
+            "tok-bob".into(),
+            json!({"items": [{"track": fake_track_json("5555555555555555555552", "Bob Song")}], "next": null}),
+        );
+        let server = PretendSpotify::start(st).await;
+        let endpoints = server.endpoints();
+        let gate = RefreshGate::new();
+        let in_flight = InFlightGets::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = limit::Answers::new(tmp.path().join("cache"));
+        let noop = |_: &Token| {};
+
+        let tok_alice = Token {
+            access: "tok-alice".into(),
+            auth: SpotifyAuth::OAuth {
+                client_id: LIBRESPOT_CLIENT_ID.into(),
+                refresh: "rt-alice".into(),
+            },
+            until: Instant::now() + Duration::from_secs(600),
+        };
+        let tok_bob = Token {
+            access: "tok-bob".into(),
+            auth: SpotifyAuth::OAuth {
+                client_id: LIBRESPOT_CLIENT_ID.into(),
+                refresh: "rt-bob".into(),
+            },
+            until: Instant::now() + Duration::from_secs(600),
+        };
+        let me_url = format!("{}/me", endpoints.api_base);
+        let tracks_url = format!("{}/me/tracks", endpoints.api_base);
+        let me_key = limit::key(&me_url, &[]).unwrap();
+        let tracks_key = limit::key(&tracks_url, &[]).unwrap();
+
+        kept.owner("alice");
+        let (alice_tracks, alice_me, bob_res) = tokio::join!(
+            catalog::spotify_get_with(
+                &tok_alice,
+                &tracks_url,
+                &[],
+                &kept,
+                &gate,
+                &in_flight,
+                &endpoints,
+                &noop,
+            ),
+            catalog::spotify_get_with(
+                &tok_alice,
+                &me_url,
+                &[],
+                &kept,
+                &gate,
+                &in_flight,
+                &endpoints,
+                &noop,
+            ),
+            async {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                kept.new_sign_in();
+                let (me, _) = catalog::spotify_get_with(
+                    &tok_bob,
+                    &me_url,
+                    &[],
+                    &kept,
+                    &gate,
+                    &in_flight,
+                    &endpoints,
+                    &noop,
+                )
+                .await
+                .unwrap();
+                let (tracks, _) = catalog::spotify_get_with(
+                    &tok_bob,
+                    &tracks_url,
+                    &[],
+                    &kept,
+                    &gate,
+                    &in_flight,
+                    &endpoints,
+                    &noop,
+                )
+                .await
+                .unwrap();
+                (me, tracks)
+            }
+        );
+
+        assert!(alice_tracks.is_err());
+        assert!(alice_me.is_err());
+        assert_eq!(bob_res.0["id"].as_str(), Some("bob"));
+        assert_eq!(
+            bob_res.1["items"][0]["track"]["name"].as_str(),
+            Some("Bob Song")
+        );
+        assert_eq!(server.count_path("/v1/me/tracks"), 2);
+        assert_eq!(
+            kept.fresh(&tracks_key).unwrap()["items"][0]["track"]["name"].as_str(),
+            Some("Bob Song")
+        );
+        assert_eq!(kept.fresh(&me_key).unwrap()["id"].as_str(), Some("bob"));
+
+        // A late reply after disconnect cannot repopulate the cleared cache.
+        server
+            .state
+            .lock()
+            .unwrap()
+            .api_delays
+            .insert("tok-bob".into(), Duration::from_millis(200));
+        kept.outdated();
+        let (late_bob, ()) = tokio::join!(
+            catalog::spotify_get_with(
+                &tok_bob,
+                &tracks_url,
+                &[],
+                &kept,
+                &gate,
+                &in_flight,
+                &endpoints,
+                &noop,
+            ),
+            async {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                kept.clear();
+            }
+        );
+        assert!(late_bob.is_err());
+        assert!(kept.fresh(&tracks_key).is_none());
     }
 
     #[test]

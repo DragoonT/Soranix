@@ -10,6 +10,34 @@ use super::{
 };
 use crate::desktop::queue::Track;
 
+#[test]
+fn skin_visibility_keeps_companion_scroll_thumbs_distinct_from_the_track() {
+    use super::windows::{pieces, GENEX};
+
+    for (track, dim, clear) in [
+        ([33, 35, 63], [28, 30, 60], [135, 142, 180]),
+        ([230, 220, 197], [217, 208, 185], [90, 78, 57]),
+    ] {
+        let mut colors = Colors::default();
+        colors.set("scrollBg", track);
+        for face in [dim, clear] {
+            let mut genex = Pic::new(112, 59);
+            genex.fill(0, 0, genex.w, genex.h, face);
+            let pics = pieces(&|key| (key == "genex").then(|| genex.clone()), &colors).pics;
+            for (name, [_, _, w, h]) in GENEX.into_iter().filter(|(name, _)| name.starts_with("th")) {
+                let thumb = &pics[name];
+                let upright = name.starts_with("thV");
+                let side = if upright { thumb.at(0, 5) } else { thumb.at(5, 0) };
+                assert!(contrast(side, track) >= 3., "{name}: {side:?} on {track:?}");
+                assert_eq!(thumb.at(w / 2, h / 2), face);
+                if face == clear {
+                    assert!(thumb.px.chunks_exact(4).all(|p| p[..3] == face));
+                }
+            }
+        }
+    }
+}
+
 /// Every window in the skins of a folder, to look at: `SORANIX_SKINS=<folder>
 /// SORANIX_PICTURES=<folder>`, and `SORANIX_ONLY=<part of a name>`.
 #[test]
@@ -60,6 +88,7 @@ fn windows_as_pictures() {
                 on_top: front,
                 double: true,
                 picked: 225_000,
+                list_total: None,
                 rolled: false,
             };
             let (x, up) = (
@@ -553,6 +582,40 @@ fn titles_can_be_read_lit_and_dim() {
         "the skin's own two are kept"
     );
 }
+
+#[test]
+fn generated_companion_title_ink_reads_on_both_skin_bars() {
+    let on = [208, 209, 212];
+    let off = [62, 66, 78];
+    let gen = drawn(155, 86, |_, y| if y < 21 { on } else { off });
+    let mut colors = Colors::default();
+    colors.set("plNormal", [132, 138, 146]);
+    let tones = super::parts::titles(None, None, Some(&gen), &colors);
+    for (tone, bar) in tones.into_iter().zip([on, off]) {
+        let ink = tone.ink(false);
+        assert!(contrast(ink, bar) >= 4.5, "{ink:?} on {bar:?}");
+        assert_eq!(tone.ink(true), tone.ink);
+    }
+}
+
+#[test]
+fn skin_frame_titles_follow_playlist_when_gen_is_truncated() {
+    let light = [232; 3];
+    let dark = [12; 3];
+    let playlist = drawn(276, 110, |_, _| light);
+    let gen = drawn(129, 41, |_, _| dark);
+    let skin = super::read::Skin {
+        files: Vec::new(),
+        pics: [("gen".into(), gen), ("pledit".into(), playlist)].into(),
+    };
+    let look = super::look::Look::of(&skin, true);
+    assert!(look.from_list);
+    for tone in look.titles {
+        let ink = tone.ink(false);
+        assert!(contrast(ink, light) >= 4.5, "{ink:?} on {light:?}");
+    }
+}
+
 /// A picture out of a function.
 fn drawn(w: i32, h: i32, f: impl Fn(i32, i32) -> Rgb) -> Pic {
     let mut p = Pic::new(w, h);
@@ -669,15 +732,16 @@ fn every_text_can_be_read() {
             ("itemFg", o["itemBg"], 3.),
             ("itemDim", o["itemBg"], 3.),
             ("itemFg", o["hovBg"], 2.9),
-            ("winText", o["winBg"], 3.5),
-            ("winDim", o["winBg"], 3.),
+            ("winText", o["winBg"], 4.5),
+            ("winDim", o["winBg"], 4.5),
             ("selText", o["selBg"], 3.5),
             ("headText", o["headBg"], 3.5),
             ("curText", o["itemBg"], 3.),
             ("lcdText", o["lcdBg"], 3.5),
-            ("lcdDim", o["lcdBg"], 3.),
-            ("lcdOn", o["lcdBg"], 3.5),
+            ("lcdDim", o["lcdBg"], 4.5),
+            ("lcdOn", o["lcdBg"], 4.5),
             ("btnText", face.up, 3.9),
+            ("btnDim", face.up, 3.),
             ("btnDText", face.down, 3.9),
             ("btnOnText", face.on, 3.9),
             ("btnBad", face.up, 3.9),
@@ -710,6 +774,111 @@ fn colours_that_can_be_read_stay() {
     }
     assert_eq!(o["svc_sp"], [0x2f, 0xd5, 0x2f]);
 }
+
+#[test]
+fn skin_windows_text_is_readable_on_its_own_surface() {
+    let ini = colors::ini("Normal=#189cff\nCurrent=#2589db\nNormalBG=#000000\nSelectedBG=#0000c6");
+    let mut col = Colors::of(&ini, None, None, None);
+    col.windows(Faces {
+        up: [225; 3],
+        down: [192; 3],
+        on: [52; 3],
+    });
+    for (ink, ground) in [
+        ("plSelText", "plSel"),
+        ("plSelCur", "plSel"),
+        ("selText", "selBg"),
+        ("itemDim", "itemBg"),
+    ] {
+        assert!(contrast(col[ink], col[ground]) >= 4.5, "{ink} on {ground}");
+    }
+
+    // A light column header can have dark ink even when the sidebar has a dark ground.
+    let (mut col, face) = dark();
+    col.set("headBg", [240; 3]);
+    col.set("headText", [32; 3]);
+    col.windows(face);
+    assert_eq!(col["headText"], [32; 3]);
+    assert!(contrast(col["itemDim"], col["itemBg"]) >= 4.5);
+    assert!(include_str!("../skin.css").contains("#sidebar #section {color:@itemDim@;}"));
+    assert!(include_str!("../skin.css").contains("@define-color placeholder_text_color currentColor;"));
+}
+
+#[test]
+fn skin_playlist_unselected_text_is_readable() {
+    for (ground, ink, current, selection, kept) in [
+        ("000000", "70665f", "6b6b6b", "333333", false),
+        ("ffffff", "808080", "857d73", "cccccc", false),
+        ("050505", "6ac8e5", "eaeaea", "666666", true),
+    ] {
+        let ini = colors::ini(&format!(
+            "Normal=#{ink}\nCurrent=#{current}\nNormalBG=#{ground}\nSelectedBG=#{selection}"
+        ));
+        let col = Colors::of(&ini, None, None, None);
+        for (role, key) in [("plNormal", "normal"), ("plCurrent", "current")] {
+            assert!(contrast(col[role], col["plBg"]) >= 4.5, "{ground}: {role}");
+            if kept {
+                assert_eq!(col[role], ini[key]);
+            }
+        }
+    }
+}
+
+#[test]
+fn skin_hover_keeps_the_text_readable() {
+    let (_, face) = dark();
+    for (ground, foreground, selection) in [
+        ([28; 3], [132; 3], [215; 3]),
+        ([226; 3], [100; 3], [28; 3]),
+    ] {
+        let mut col = Colors::default();
+        col.set("itemBg", ground);
+        col.set("itemFg", foreground);
+        col.set("selBg", selection);
+        col.windows(face);
+        assert_ne!(col["hovBg"], ground);
+        for (hover, normal) in [("hovText", "itemFg"), ("hovDim", "itemDim")] {
+            let ink = col.0.get(hover).copied().unwrap_or(col[normal]);
+            assert!(contrast(ink, col["hovBg"]) >= 4.5, "{ground:?}: {normal}");
+        }
+    }
+}
+
+#[test]
+fn skin_lyrics_timing_uses_stronger_ink_for_its_small_labels() {
+    let (_, face) = dark();
+    for (ground, ink) in [([0; 3], [130; 3]), ([255; 3], [110; 3])] {
+        let mut col = Colors::default();
+        col.set("plBg", ground);
+        col.set("plNormal", ink);
+        col.set("plCurrent", ink);
+        col.windows(face);
+        assert_eq!(col["lcdOn"], ink);
+        assert!(contrast(col["timerText"], col["lcdBg"]) >= 7.0);
+    }
+    assert!(include_str!("../skin.css")
+        .contains("#native #timer {background:@lcdBg@; color:@timerText@; font-weight:bold;"));
+}
+
+#[test]
+fn skin_windows_keep_visible_close_art() {
+    for (bar, ink) in [([30; 3], [230; 3]), ([230; 3], [30; 3])] {
+        let mut corner = Pic::new(25, 20);
+        corner.fill(0, 0, 25, 20, bar);
+        corner.fill(23, 0, 1, 20, ink);
+        corner.fill(0, 4, 25, 1, ink);
+        let (up, down) = frame::close_fallback(&corner, (14, 3), bar).unwrap();
+        assert!(contrast(up.at(4, 4), up.at(4, 2)) >= 4.5);
+        assert!(contrast(down.at(4, 4), down.at(4, 2)) >= 4.5);
+        assert_ne!(up.px, down.px);
+
+        for i in 0..5 {
+            corner.set(16 + i, 5 + i, ink);
+            corner.set(20 - i, 5 + i, ink);
+        }
+        assert!(frame::close_fallback(&corner, (14, 3), bar).is_none());
+    }
+}
 #[test]
 fn every_colour_the_styles_name_is_made() {
     let art = wear("Classic", true).unwrap();
@@ -719,7 +888,9 @@ fn every_colour_the_styles_name_is_made() {
         .split("*/")
         .filter_map(|p| p.split("/*").next())
         .collect();
-    for name in css.split('@').skip(1).step_by(2) {
+    let tokens = regex::Regex::new(r"@([a-zA-Z][a-zA-Z0-9_]*)@").unwrap();
+    for token in tokens.captures_iter(&css) {
+        let name = &token[1];
         assert!(
             made.contains(&name) || art.look.colors.0.contains_key(name),
             "{name}"

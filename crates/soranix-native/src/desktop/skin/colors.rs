@@ -267,19 +267,12 @@ impl Colors {
             c.set("btnText", found.unwrap_or(c["headText"]));
         }
         c.tab_on();
-        // A playlist in its background's colour can't be read.
-        let seen = |c: Rgb, bg: Rgb| {
-            if contrast(c, bg) >= 3. {
-                c
-            } else {
-                toned(c, bg, 4.5)
-            }
-        };
         let (bg, sel) = (c["plBg"], c["plSel"]);
-        c.set("plNormal", seen(c["plNormal"], bg));
-        c.set("plCurrent", seen(c["plCurrent"], bg));
-        c.set("plSelText", seen(c["plNormal"], sel));
-        c.set("plSelCur", seen(c["plCurrent"], sel));
+        for (name, selected) in [("plNormal", "plSelText"), ("plCurrent", "plSelCur")] {
+            let ink = c[name];
+            c.set(name, toned(ink, bg, 4.5));
+            c.set(selected, toned(ink, sel, 4.5));
+        }
         c
     }
     /// The search tab you're on: in the selection's colour, or in the buttons' colours turned
@@ -306,22 +299,16 @@ impl Colors {
             self.set(name, c);
             c
         };
-        let item_fg = o(
-            "itemFg",
-            readable(item, 3., &[col["itemFg"], col["plNormal"], col["winText"]]),
-        );
+        let item_fg = o("itemFg", toned(col["itemFg"], item, 4.5));
         let win_text = o(
             "winText",
-            readable(win, 3.5, &[col["winText"], col["itemFg"], col["btnText"]]),
+            toned(col["winText"], win, 4.5),
         );
         o(
             "winDim",
-            readable(win, 3., &[mix(win_text, win, 0.3), win_text]),
+            toned(mix(win_text, win, 0.3), win, 4.5),
         );
-        let item_dim = o(
-            "itemDim",
-            readable(item, 3., &[mix(item_fg, item, 0.35), item_fg]),
-        );
+        let item_dim = o("itemDim", toned(mix(item_fg, item, 0.35), item, 4.5));
         // A selection the colour of the list itself can't be seen.
         let sel = o(
             "selBg",
@@ -331,20 +318,16 @@ impl Colors {
                 mix(item, item_fg, 0.3)
             },
         );
-        // The line under the mouse: as much of the selection's colour as leaves its words readable.
+        // Borrow some of the selection color for hover. Its text reads against that mix.
         let over = [0.42, 0.3, 0.2, 0.12]
             .map(|t| mix(item, sel, t))
             .into_iter()
             .find(|c| contrast(*c, item_fg) >= 3. && contrast(*c, item_dim) >= 2.6);
-        o("hovBg", over.unwrap_or(mix(item, item_fg, 0.08)));
-        o(
-            "selText",
-            readable(sel, 3.5, &[item_fg, col["plCurrent"], col["winText"]]),
-        );
-        o(
-            "headText",
-            readable(col["headBg"], 3.5, &[col["headText"], item_fg, win_text]),
-        );
+        let hover = o("hovBg", over.unwrap_or(mix(item, item_fg, 0.08)));
+        let hover_text = o("hovText", toned(item_fg, hover, 4.5));
+        o("hovDim", toned(mix(hover_text, hover, 0.35), hover, 4.5));
+        o("selText", toned(item_fg, sel, 4.5));
+        o("headText", toned(col["headText"], col["headBg"], 4.5));
         // The song playing now: the playlist's colour for it, if it stands apart in this list.
         let now = [col["plCurrent"], col["text"], win_text]
             .into_iter()
@@ -353,17 +336,19 @@ impl Colors {
         let lcd = o("lcdBg", col["plBg"]);
         let lcd_text = o(
             "lcdText",
-            readable(lcd, 3.5, &[col["plNormal"], col["text"], col["plCurrent"]]),
+            toned(col["plNormal"], lcd, 4.5),
         );
         o(
             "lcdDim",
-            readable(lcd, 3., &[mix(lcd_text, lcd, 0.35), lcd_text]),
+            toned(mix(lcd_text, lcd, 0.35), lcd, 4.5),
         );
-        o("lcdOn", readable(lcd, 4., &[col["plCurrent"], lcd_text]));
+        let lcd_on = o("lcdOn", readable(lcd, 4.5, &[col["plCurrent"], lcd_text]));
+        o("timerText", toned(lcd_on, lcd, 7.));
         let btn = o(
             "btnText",
             readable(face.up, 4., &[col["btnText"], col["headText"], win_text]),
         );
+        o("btnDim", toned(mix(btn, face.up, 0.55), face.up, 3.));
         o("btnDText", readable(face.down, 4., &[btn, col["btnText"]]));
         o(
             "btnOnText",

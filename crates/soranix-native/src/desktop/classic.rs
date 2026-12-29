@@ -630,10 +630,9 @@ fn long(s: u64) -> String {
         h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
     }
 }
-/// `picked`: how long the chosen songs are together, in milliseconds.
-pub fn playlist(p: &Player, c: &Context, w: i32, footer: i32, front: bool, picked: u64) {
+pub fn playlist(p: &Player, c: &Context, w: i32, footer: i32, seen: super::skin::Seen) {
     let f = Face(c, p);
-    f.window("SORANIX PLAYLIST", w, footer + 38, 2, front);
+    f.window("SORANIX PLAYLIST", w, footer + 38, 2, seen.front);
     let (wide, y) = (w as f64, footer as f64);
     f.fill(1., 15., wide - 2., y - 16., 0x2a2b3d);
     // (the list itself is a widget on top of this)
@@ -655,13 +654,13 @@ pub fn playlist(p: &Player, c: &Context, w: i32, footer: i32, front: bool, picke
             f.label(x + (22. - glyph_width(s) as f64) / 2., y + top, s, 0x232538)
         }
     }
-    let all = p.queue.tracks.iter().map(|t| t.dur).sum::<u64>() / 1000;
+    let all = seen.list_total.unwrap_or_else(|| p.queue.duration()) / 1000;
     let now = if p.state() == State::Null {
         ":".into()
     } else {
         long(p.time().0 / 1_000_000_000)
     };
-    let sums = format!("{}/{}", long(picked / 1000), long(all));
+    let sums = format!("{}/{}", long(seen.picked / 1000), long(all));
     let room = (glyph_width(&sums) as f64 + 6.).max(62.);
     for (x, top, width, s) in [
         (wide - 93. - room, 10.5, room, sums),

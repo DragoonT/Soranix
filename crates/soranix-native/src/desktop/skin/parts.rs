@@ -208,6 +208,16 @@ pub struct Tone {
     pub glow: Option<Rgb>,
     /// A quiet piece of the bar's own colour, over stripes or a drawing.
     pub plate: Option<Rgb>,
+    pub(super) back: Option<Rgb>,
+}
+
+impl Tone {
+    pub fn ink(&self, built_in: bool) -> Rgb {
+        match self.back {
+            Some(back) if !built_in => toned(self.ink, back, 4.5),
+            _ => self.ink,
+        }
+    }
 }
 /// The colour most of a title's letters have; `back`: what is behind them on each row.
 pub fn ink(d: &Pic, back: &dyn Fn(i32) -> Rgb) -> Option<Rgb> {
@@ -320,12 +330,14 @@ pub fn titles(
             edge: (n1 > 14. || contrast(on, b1) < 4.).then(|| edge(on, b1)),
             glow: (bright(on) > bright(b1)).then(|| mix(on, WHITE, 0.25)),
             plate: plate(b1, n1),
+            back: Some(b1),
         },
         Tone {
             ink: off,
             edge: (contrast(off, b0) < 2.6).then(|| edge(off, b0)),
             glow: None,
             plate: plate(b0, n0),
+            back: Some(b0),
         },
     ]
 }

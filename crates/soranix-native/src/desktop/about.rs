@@ -97,6 +97,8 @@ const KEYS: &[(&str, &str)] = &[
     ),
     ("Ctrl+Right / Ctrl+Left", "Next / previous song"),
     ("Right / Left", "Seek 5 seconds forward / back"),
+    ("Shift+Right / Shift+Left", "Seek 5 seconds while a list has focus"),
+    ("Mouse wheel on the seek bar", "Seek 5 seconds forward / back"),
     (
         "Up / Down",
         "Volume up / down (or the mouse wheel over the player)",
@@ -109,7 +111,7 @@ const KEYS: &[(&str, &str)] = &[
     ("L", "Eject: open your library"),
     (
         "Ctrl+V",
-        "Play a copied Spotify, YouTube Music or SoundCloud link",
+        "Play a copied music link or radio address",
     ),
     ("", "Windows and search"),
     ("Ctrl+K or Ctrl+L", "Search the music service"),
@@ -165,17 +167,18 @@ fn text_page(text: &str) -> gtk::Box {
     }
     b
 }
-fn key_page() -> gtk::Grid {
+fn key_page(language: usize) -> gtk::Grid {
     let g = gtk::Grid::new();
     g.set_column_spacing(16);
     g.set_row_spacing(3);
     for (row, (keys, what)) in KEYS.iter().enumerate() {
         let row = row as i32;
+        let what = popup::tr(language, what);
         if keys.is_empty() {
-            g.attach(&line(what, true), 0, row, 2, 1)
+            g.attach(&line(&what, true), 0, row, 2, 1)
         } else {
-            g.attach(&line(keys, false), 0, row, 1, 1);
-            g.attach(&line(what, false), 1, row, 1, 1)
+            g.attach(&line(&popup::tr(language, keys), false), 0, row, 1, 1);
+            g.attach(&line(&what, false), 1, row, 1, 1)
         }
     }
     g
@@ -202,7 +205,7 @@ impl App {
         let all: [(&str, gtk::Widget); 5] = [
             ("SORANIX", text_page(ABOUT).upcast()),
             ("CREDITS", text_page(CREDITS).upcast()),
-            ("KEYBOARD SHORTCUTS", key_page().upcast()),
+            ("KEYBOARD SHORTCUTS", key_page(self.language()).upcast()),
             ("WHAT'S NEW", text_page(NEWS).upcast()),
             ("Version history", text_page(&history).upcast()),
         ];

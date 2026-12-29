@@ -375,6 +375,9 @@ impl CdpWs {
                         }
                         0x0 => {
                             if in_frag {
+                                if frag.len().saturating_add(payload.len()) > 32 * 1024 * 1024 {
+                                    return Err("DevTools message too large");
+                                }
                                 frag.extend_from_slice(&payload);
                                 if fin {
                                     let out = std::mem::take(&mut frag);
@@ -475,15 +478,32 @@ struct CdpCaptureState {
 }
 
 fn is_token_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    (lower.contains("open.spotify.com/api/token")
-        || lower.contains("open.spotify.com/get_access_token"))
-        && !lower.contains("server-time")
+    let Ok(u) = Url::parse(url) else {
+        return false;
+    };
+    if u.scheme() != "https" || u.port().is_some() {
+        return false;
+    }
+    if !u
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("open.spotify.com"))
+    {
+        return false;
+    }
+    let path = u.path().to_ascii_lowercase();
+    (path.starts_with("/api/token") || path.starts_with("/get_access_token"))
+        && !path.contains("server-time")
 }
 
 fn is_client_token_url(url: &str) -> bool {
-    url.to_ascii_lowercase()
-        .contains("clienttoken.spotify.com/v1/clienttoken")
+    let Ok(u) = Url::parse(url) else {
+        return false;
+    };
+    u.scheme() == "https"
+        && u.port().is_none()
+        && u.host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("clienttoken.spotify.com"))
+        && u.path().to_ascii_lowercase().starts_with("/v1/clienttoken")
 }
 
 fn is_spotify_host_url(url: &str) -> bool {
@@ -685,8 +705,12 @@ fn extract_sp_dc_from_cdp(cookies_val: &Value) -> Option<String> {
         if val.is_empty() {
             continue;
         }
-        let domain = c["domain"].as_str().unwrap_or("").to_ascii_lowercase();
-        if domain.contains("spotify.com") {
+        let domain = c["domain"]
+            .as_str()
+            .unwrap_or("")
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        if domain == "spotify.com" || domain.ends_with(".spotify.com") {
             return Some(val.to_owned());
         }
     }
@@ -865,7 +889,8 @@ async fn capture_spotify_login_firefox(
         .arg(SPOTIFY_LOGIN_URL)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
 
     let mut child = cmd
         .spawn()
@@ -926,7 +951,8 @@ pub(super) async fn capture_spotify_login(
         .arg("--disable-extensions")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
 
     let mut child = cmd
         .spawn()
@@ -1086,7 +1112,8 @@ pub(super) async fn headless_spotify_token(
         .arg("about:blank")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(0x08000000);
@@ -1314,8 +1341,21 @@ mod tests {
             extract_sp_dc_from_cdp(&val).as_deref(),
             Some("AQD_REAL_COOKIE")
         );
-        let empty = json!({ "cookies": [{ "name": "sp_dc", "value": "x", "domain": "evil.com" }] });
+        let empty = json!({
+            "cookies": [
+                { "name": "sp_dc", "value": "x", "domain": "evil.com" },
+                { "name": "sp_dc", "value": "y", "domain": "evil-spotify.com" },
+                { "name": "sp_dc", "value": "z", "domain": "spotify.com.evil.test" }
+            ]
+        });
         assert!(extract_sp_dc_from_cdp(&empty).is_none());
+
+        assert!(is_token_url("https://open.spotify.com/api/token?reason=init"));
+        assert!(!is_token_url("https://open.spotify.com/api/server-time"));
+        assert!(!is_token_url("https://evil.example/?x=open.spotify.com/api/token"));
+        assert!(!is_token_url("http://open.spotify.com/api/token"));
+        assert!(is_client_token_url("https://clienttoken.spotify.com/v1/clienttoken"));
+        assert!(!is_client_token_url("https://evil.example/clienttoken.spotify.com/v1/clienttoken"));
     }
 
     #[test]

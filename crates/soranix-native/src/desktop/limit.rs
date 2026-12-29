@@ -11,7 +11,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock,
+    },
     time::{Instant, SystemTime},
 };
 
@@ -66,6 +69,8 @@ struct Known {
 pub struct Answers {
     dir: PathBuf,
     known: Mutex<Known>,
+    /// Increments on sign-in, disconnect, and account switch so stale replies cannot write.
+    session: AtomicU64,
     /// Something was held back since it was last looked at; true: a kept answer was shown.
     held: Mutex<Option<bool>>,
     /// The kind of request that was held back last.
@@ -155,6 +160,7 @@ impl Answers {
         let all = Self {
             dir,
             known: Mutex::new(known),
+            session: AtomicU64::new(0),
             held: Mutex::new(None),
             held_kind: Default::default(),
             held_changed: tokio::sync::watch::channel(()).0,
@@ -330,8 +336,17 @@ impl Answers {
         // (written "later" than now: the clock was set back)
         (new && at <= now() + 1 && now().saturating_sub(at) < good).then(|| self.read(key))?
     }
+    pub fn session(&self) -> u64 {
+        self.session.load(Ordering::SeqCst)
+    }
     /// The last answer, however old, for the time of a wait of this kind.
     pub fn saved(&self, key: Option<&str>, kind: &str) -> Option<Value> {
+        self.saved_if(key, kind, self.session())
+    }
+    pub fn saved_if(&self, key: Option<&str>, kind: &str, session: u64) -> Option<Value> {
+        if self.session() != session {
+            return None;
+        }
         *self.held_kind.lock().unwrap() = kind.into();
         let v = key.and_then(|k| self.read(k));
         let mut held = self.held.lock().unwrap();
@@ -345,12 +360,27 @@ impl Answers {
         }
         serde_json::from_slice(&std::fs::read(self.path(key)).ok()?).ok()
     }
+    #[cfg(test)]
     pub fn put(&self, key: &str, v: &Value) {
-        if let Ok(b) = serde_json::to_vec(v) {
-            if soranix_core::storage::write_private_file(&self.path(key), &b).is_ok() {
-                self.known.lock().unwrap().refreshed.insert(key.into());
-            }
+        let _ = self.put_if(key, v, self.session());
+    }
+    /// Writes an answer only if the signed-in session has not changed since the request began.
+    pub fn put_if(&self, key: &str, v: &Value, session: u64) -> bool {
+        if self.session() != session {
+            return false;
         }
+        let Ok(b) = serde_json::to_vec(v) else {
+            return false;
+        };
+        let mut k = self.known.lock().unwrap();
+        if self.session() != session {
+            return false;
+        }
+        if soranix_core::storage::write_private_file(&self.path(key), &b).is_ok() {
+            k.refreshed.insert(key.into());
+            return true;
+        }
+        false
     }
     /// Something in the library was changed, or the user wants to see it anew.
     pub fn outdated(&self) {
@@ -367,26 +397,45 @@ impl Answers {
     /// Someone signs in. It may be another account.
     pub fn new_sign_in(&self) {
         let mut k = self.known.lock().unwrap();
+        self.session.fetch_add(1, Ordering::SeqCst);
         k.unsure = true;
         self.keep(&k)
     }
     /// Spotify said who is signed in: what was kept for someone else goes.
+    #[cfg(test)]
     pub fn owner(&self, user: &str) {
+        let _ = self.owner_if(user, self.session());
+    }
+    /// Records the account owner only if the session is still current; returns the active session.
+    pub fn owner_if(&self, user: &str, session: u64) -> Option<u64> {
         let mut k = self.known.lock().unwrap();
+        if self.session() != session {
+            return None;
+        }
         if k.user == user && !k.unsure {
-            return;
+            return Some(session);
         }
-        if k.user != user {
+        let next = if k.user != user {
             k.refreshed.clear();
-            self.drop_all()
-        }
+            self.drop_all();
+            if k.user.is_empty() {
+                session
+            } else {
+                self.session.fetch_add(1, Ordering::SeqCst) + 1
+            }
+        } else {
+            session
+        };
         k.user = user.into();
         k.unsure = false;
-        self.keep(&k)
+        self.keep(&k);
+        Some(next)
     }
     /// Forgets the answers, but not the wait.
     pub fn clear(&self) {
-        self.known.lock().unwrap().refreshed.clear();
+        let mut k = self.known.lock().unwrap();
+        self.session.fetch_add(1, Ordering::SeqCst);
+        k.refreshed.clear();
         self.drop_all()
     }
     fn drop_all(&self) {
@@ -534,6 +583,25 @@ mod tests {
         a.owner("sam");
         assert_eq!(a.saved(Some(&k), "/me/tracks"), None);
         assert!(!dir.path().join(format!("{k}.json")).exists());
+    }
+    #[test]
+    fn stale_session_writes_cannot_overwrite_a_cleared_or_switched_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Answers::new(dir.path().to_path_buf());
+        let k = key("https://api.spotify.com/v1/me/tracks", &[]).unwrap();
+        a.owner("jo");
+        let jo_session = a.session();
+        a.new_sign_in();
+        let sam_session = a.owner_if("sam", a.session()).unwrap();
+        assert!(a.put_if(&k, &json!("sam's songs"), sam_session));
+        // Jo's late completion cannot overwrite Sam's cache or claim ownership.
+        assert!(!a.put_if(&k, &json!("jo's songs"), jo_session));
+        assert!(a.owner_if("jo", jo_session).is_none());
+        assert_eq!(a.fresh(&k), Some(json!("sam's songs")));
+        // Disconnecting rejects late writes from Sam too.
+        a.clear();
+        assert!(!a.put_if(&k, &json!("sam's late songs"), sam_session));
+        assert_eq!(a.fresh(&k), None);
     }
     #[tokio::test]
     async fn a_moment_is_sat_out_and_a_long_wait_is_not() {

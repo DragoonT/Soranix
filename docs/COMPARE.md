@@ -1,80 +1,42 @@
-# Soranix (Rust) BETA next to Soranix (Electron) 1.0.351
+# Soranix Rust and Soranix Electron 1.0.351
 
-Compared on 2026-12-25 by reading the code of both, not their READMEs. "There" means the code does it, also when the way to it is a little different. Nobody counted what people use, so the order of the gaps is a judgement: does it touch playing music, is it on in a new install, how many services does it concern, how deep in a menu is it.
+Code comparison for the December 26 worktree. The Electron reference is `night/electron/`. The native routes live under `crates/soranix-native/src/desktop/`, with service clients in `crates/soranix-core/`. Platform capabilities below describe the code. Windows GNU checks ran in an isolated folder.
 
-## Progress on this branch
+## Menus, settings and windows
 
-Yandex Music, YouTube Music autoplay, thumbs and adding to playlists, single-song removal from My music, Spotify artist following, skin cursors, live YouTube links, playlist sorting, the MilkDrop preset browser and comments, playlist pins, asking for the service at startup, MilkDrop `.json` files, and copying Spotify URIs are implemented. Album lists can sort by release year when present. Settings search now includes nested settings and descriptions in both languages. There is also a local crash log.
+| Area | Electron code and behavior | Rust code and behavior |
+| --- | --- | --- |
+| Main menu and Options | `app.js` opens the player, playlist, Library, Up Next, Queue, equalizer, visualizers, Now Playing, Comments, settings, skin browser, guide and About. It offers file and folder opening, size, Mini, font, themes, time display, Discord and account actions. | `popup.rs`, `controls.rs` and `settings.rs` expose these actions. Rust puts the upcoming songs and explicitly queued songs together in the Queue window. Mini and Shade have their own actions. Minimize parks the window group. |
+| Player, Playlist and Queue | `index.html` and `app.js` provide the classic transport, Add/Remove/Select/Misc menus, sorting, queue controls and optional Up Next mode in the Playlist window. Up Next has a button in the Library header. | `controls.rs`, `queue.rs`, `lists.rs` and `library.rs` provide transport, selection, sorting, adding, removing and reordering. The Library's Queue button opens the Queue window. **Show Up Next** in List options switches the Playlist window to the upcoming rows in play order. |
+| Library, song, album, artist and playlist menus | `app.js`, `ytm.js`, `local.js` and `remote.js` wire search, back/forward, playback and queueing, link sharing, adding or removing songs, sorting, Favorites/Recent, playlist pins and mixed playlists. Spotify playlist menus include cover and visibility edits. | `library.rs`, `controls.rs`, `items.rs`, `spotify.rs`, `mixes.rs`, `kept.rs` and `artist.rs` cover the main Library flows, year/date-added sorting, pins, mixed lists and sharing. Spotify songs and collections can share web links and Spotify URIs. The owner menu can rename, change collaboration and remove Spotify playlists. Cover and visibility editing still differ. |
+| Music services and account settings | `app.js`, `spf.js`, `ytm.js`, `soundcloud-main.js` and the server modules implement Spotify Free/Premium, YouTube Music, SoundCloud, Radio Browser, TuneIn, Pandora, Plex, Navidrome, Jellyfin, Yandex Music and local files. | The same eleven sources have native clients. Windows Premium setup walks through Client ID, device selection and browser authorization. Linux and macOS Premium use browser authorization without the Windows player. SoundCloud sign-in works on Windows. Search and playback are available on Linux. |
+| YouTube Music and links | `ytm.js` and `link-watch.js` handle paste/drop, single and live videos, autoplay beyond a playlist, thumbs and adding to playlists. | `links.rs`, `ytm.rs`, `yt_thumbs.rs`, `similar.rs` and `mod.rs` handle those flows. A pasted single-video link retains its recording ID through playback, video and cache. Native queue transitions own the next item and expired streams have a bounded recovery path. |
+| General settings, shell and shortcuts | `settings-win.js`, `app.js` and `main.js` cover language, close to tray, startup, media links, taskbar progress, song popups, global keys and updates. `mac-linux.js` adds platform shell support. | `settings.rs`, `integration.rs`, `win.rs` and `update.rs` cover the corresponding settings. Tray and startup use platform facilities. Global shortcuts use Windows or X11, and Windows owns taskbar thumbnail controls. Rust includes a local crash log and an option to ask for the service on each start. |
+| Sound and playback settings | `app.js`, `eq-frame.js`, `windows-audio.js` and `mac-linux.js` wire presets, per-song recall, resume, output, startup sound, ducking and similar music. | `equalizer.rs`, `outputs.rs`, `jingle.rs`, `integration.rs` and `similar.rs` provide those controls. Rust has per-service equalizer settings and an optional played-song cache. |
+| Look and window settings | `app.js`, `skin.js`, `wal.js`, `wmz.js`, `text-fonts.js` and `skin-browser.js` handle skins, colors, cursor selection, frames, covers, logo, size and topmost. `main.js` offers a combined Linux window. | `skin/`, `modern.rs`, `skin_browser.rs`, `resize.rs`, `group.rs` and `settings.rs` provide skin browsing, cursors, local frames, sizing, docking and appearance. Separate GTK windows remain on Linux, with compositor-controlled placement on Wayland. |
+| Now Playing, Lyrics and Comments | `index.html`, `app.js` and `chat.js` supply covers, video, lyric search/timing/themes, song comments, filtering and comment themes. | `now.rs`, `lyrics/`, `comments.rs` and `comments/` provide the corresponding windows and actions. Rendering and prefetch follow the native windows and playback state. |
+| Visualizer and MilkDrop | `app.js`, `viz-more.js`, `index.html` and `display-layout.js` have visualizer looks, automatic changes, presets, favorites, overlays, one- and two-screen fullscreen, and pair selection when more displays are present. | `visual.rs` and `milk/` have the visualizer looks, preset preview and batch add, files, favorites, overlays and fullscreen. On Windows and X11, MilkDrop can choose a neighbor automatically or span a selected pair of adjoining, equal-scale displays. |
+| Files, downloads, and imports | `local.js`, `open-files.js`, `downloads.js` and `import-dl.js` wire folders, tags, file opening, playlist import, and supported downloads. | `local.rs`, `local_tags.rs`, `download/`, `import.rs` and `drag.rs` implement these paths, including removal of individual entries from My music while leaving their files on disk. |
+| Maintenance and integrations | `app.js`, `main.js`, `api-main.js`, `mcp-main.js` and `remote.js` offer settings search, resets, cache clearing, Last.fm, Discord, local API and MCP. | `settings.rs`, `guide.rs`, `about.rs`, `social.rs`, `api_server.rs` and `mcp.rs` provide the corresponding settings and windows. About keeps the current and earlier Rust notes. Request counts and cache lifetimes are in [REQUESTS.md](REQUESTS.md). |
 
-The Rust beta now sorts by the date added (own files, Spotify, SoundCloud likes, Jellyfin, Navidrome, Plex, Yandex Music), can change collaboration on owned playlists, and includes an offline history for Rust versions 1.0.349 and 1.0.350. MilkDrop can span two touching displays at the same scale on Windows and X11. The library uses the selected language for more of its controls. Request counts and cache lifetimes are in [REQUESTS.md](REQUESTS.md).
+## Keyboard comparison
 
-Still open are display arrangements outside the MilkDrop span described above, a combined Linux window, SoundCloud sign-in on Linux, and a Mac download.
+| Where | Available in both | Differences |
+| --- | --- | --- |
+| Player and main windows | Space, Z/X/C/V/B, transport arrows, Ctrl+arrows, shuffle/repeat, elapsed/remaining, double size, Mini, new playlist, Settings, Ctrl+K/L/F search, Alt+Left/Right history, Alt+G, Alt+S and F1. | Rust adds Ctrl+E for the equalizer and Ctrl+V for music links. Spotify setup buttons accept keyboard activation while focused. `app.js` and `controls.rs` hold the main dispatch. |
+| Search inside a Library playlist | Ctrl+F opens search inside the list and Esc clears the query. | Electron filters the list. Rust selects a matching row and uses Enter and Shift+Enter to cycle through matches. |
+| Tables and menus | Row activation, delete, selection, context menu navigation, Q for **Add to queue**, M for adding to a mixed playlist, and S for **Share** in song and Spotify playlist menus. P opens the service playlist picker where offered for songs. E adds songs to the Soranix playlist from the Library. T opens **Sleep timer** in song menus. | Electron also offers P on whole Spotify playlists. In the native Queue, Alt+Up/Down moves a song one place, and Alt+Home/End moves it to the top or bottom. `app.js`, `popup.rs`, `library.rs` and `lists.rs` show the bindings. |
+| MilkDrop, skin browser, guide, dialogs | MilkDrop favorites, fullscreen Escape, Alt+S skin browser, F1 guide and keyboard navigation in prompts. | The native MilkDrop window includes next, previous and random preset keys listed in its menu. GTK dialogs use their own focused controls. See `milk/window.rs`, `skin_browser.rs` and `guide.rs`. |
+| Background transport | Media keys and optional global play, skip and volume shortcuts. | Electron registers global shortcuts in `main.js`. Native registration uses Windows and X11. The GNOME, KDE and tiling Wayland experience depends on compositor shortcuts. See `integration.rs` and `win.rs`. |
 
-## What was missing at the start, most noticed first
+## Remaining differences, in playback and setup order
 
-| # | Feature | Electron | Rust | What is missing |
-|---|---|---|---|---|
-| 1 | Yandex Music | My Wave, likes, artists, albums, playlists, search, lyrics | Missing | The whole service |
-| 2 | Music goes on when your own songs are done (YouTube Music) | YouTube Music's own picks follow | Partly: only after a song from a search (`similar.rs`) | The same at the end of a playlist or an album |
-| 3 | Thumbs up and down on YouTube Music | In a song's menu and in Now Playing | Missing: "Add to favorites" stays on this computer (`library.rs`, `like_items`) | Saving to Liked Music, and thumbs down |
-| 4 | Add songs to your YouTube Music playlists | Song menu > Add to YouTube Music playlist | Missing. Changing the order is there (`ytm.rs`, `rearrange`) | Adding songs |
-| 5 | Sort lists | Title, artist, album, time, year, date added and more; a third click gives the list's own order | Partly: title, artist, album, time | Year, date added, the way back to the own order |
-| 6 | Take one song out of My music | Song menu > Remove from My music | Partly: whole folders only (`local.rs`, `folder_menu`) | Single songs |
-| 7 | Follow an artist (Spotify) | Button in the artist window | Missing | Follow and unfollow |
-| 8 | The skin's own mouse cursors | A setting, off at first | Missing: cursor files are skipped (`skin/read.rs`) | All of it |
-| 9 | Links to YouTube live videos (`youtube.com/live/...`) | Play | Missing (`links.rs`) | That form of address |
-| 10 | Playlist window: sort by album, time or service | MISC button | Partly: title, artist, file name (`controls.rs`) | Those three |
-| 11 | More MilkDrop presets | 245 built in; try, add, add all | Partly: 62 built in, 1,700 to get one by one (`milk/more.rs`) | Trying without keeping, add all, opening the folder |
-| 12 | MilkDrop: comments on the picture | A setting | Missing (the Visualizer window has it) | On MilkDrop |
-| 13 | MilkDrop over two screens | Full screen (2 screens) | Missing | All of it |
-| 14 | Pin a playlist to the top of the list | Playlist menu | Missing | All of it |
-| 15 | Spotify: collaborative playlists | Make collaborative, stop | Missing | All of it |
-| 16 | Ask for the service at every start | A setting | Partly: asks the first time only | The setting |
-| 17 | Your own `.json` presets for MilkDrop | Drop or load | Partly: `.milk` files only | `.json` |
-| 18 | Version history in About | A tab with all versions | Partly: this version's news (`about.rs`) | The older ones |
-| 19 | Linux: everything in one window (Hyprland, niri, Sway) | A setting | Missing | All of it |
-| 20 | Linux: sign in to SoundCloud | There | Missing | Sign-in; playing works |
-| 21 | Mac | Test build | Builds from source, no download | A download |
-| 22 | Copy Spotify URI | Song menu > Share | Partly: the link can be copied | The `spotify:` form |
+| Difference | Evidence and what it needs |
+| --- | --- |
+| Combined Linux window for Hyprland, niri and Sway | Electron's `main.js` and `app.js` use a single host with in-page windows and a separate layout. Native `ui.rs` and `group.rs` own GTK top-level windows. A combined host needs a layout and lifecycle for those panels, including focus, custom frames, restore, and dialogs. |
+| SoundCloud sign-in on Linux | Electron's installed application routes the `soranix://` callback to the waiting instance. Native `sc_login.rs` verifies the callback state and time limit, and `win.rs` routes it to the right instance on Windows. The Linux AppImage entry and native startup currently lack that handoff. Playback, search and the existing session-only locker are already present. |
+| MilkDrop across mixed-scale or separated displays | Electron composes display bounds through `display-layout.js` and offers a pair picker in `app.js`. Native `milk/window.rs` shares one GTK window and lists pairs with a shared edge and the same scale. Physical geometry, placement and rendering need to be checked on a real mixed-DPI desktop before extending the path. |
+| Spotify playlist editing controls | The native Spotify playlist editor still lacks the cover and visibility choices of Electron's playlist menu. |
+| macOS packaging | Both have macOS build paths. The Rust repo contains `scripts/build-mac.sh`. A distributed Rust macOS build is outside this worktree comparison. |
 
-Not gaps, because they belong to how the Electron version is built: "Hardware acceleration" and "Spotify web session".
-
-## What both have
-
-| Area | Electron | Rust | Where in the Rust code |
-|---|---|---|---|
-| Spotify Free and Premium | There | There | `spotify.rs`, `spotify_auth.rs`, `librespot_player.rs`, `soloist.rs` |
-| YouTube Music: search, Discover, sign-in, Liked Music, playlists, albums | There | There | `ytm.rs`, `yt_login.rs` |
-| SoundCloud, with comments | There | There (sign-in on Windows) | `soundcloud.rs`, `comments.rs` |
-| Radio, TuneIn | There | There | `radio.rs`, `tunein.rs` |
-| Pandora: stations, thumbs, "tired of this song" | There | There | `pandora.rs`, `items.rs` |
-| Plex, Navidrome, Jellyfin: stars, playlists, lyrics, play counts | There | There | `plex.rs`, `navidrome.rs`, `jellyfin.rs` |
-| Local files: tags, albums, folders that are watched | There | There | `local.rs`, `local_tags.rs` |
-| Mixed playlists, Favorites from every service, saved to a file | There | There | `mixes.rs`, `kept.rs` |
-| Queue, shuffle, repeat, sleep timer, resume | There | There | `queue.rs`, `controls.rs` |
-| Search words (`artist:`, `album:`, `track:`, `year:`) | There | There | `searchcmd.rs` |
-| Pasted, dropped and copied links | There | There, but see 9 | `links.rs` |
-| Similar music after a searched song | There | There | `similar.rs` |
-| Artist window, song info | There | There | `artist.rs`, `song_info.rs` |
-| Lyrics: search, timing, sync, themes, upload | There | There | `lyrics/` |
-| Music video, song comments | There | There | `now.rs`, `comments/` |
-| Equalizer: presets, own presets, one for each song | There | There | `equalizer.rs` |
-| 42 visualizers, a new look with every song, the skin's colours | There | There | `visual.rs`, `visual/more.rs` |
-| MilkDrop: favorites, full screen, lyrics, `.milk` files | There | There | `milk/` |
-| Skins `.wsz`, `.wal`, `.wmz`, and the Skin browser | There | There | `skin/`, `skin_browser.rs` |
-| Sizes, docking, rolling up, mini mode, always on top | There | There | `dock.rs`, `resize.rs`, `group.rs` |
-| Downloads and playlist import | There | There | `download/`, `import.rs` |
-| Tray, media keys, hotkeys, taskbar buttons, song popup | There | There | `integration.rs`, `win.rs`, `osd.rs` |
-| Sound output, startup sound, quieter while friends talk | There | There | `outputs.rs`, `jingle.rs` |
-| Discord, Last.fm | There | There | `social.rs` |
-| Local API and MCP | There | There | `api_server.rs`, `mcp.rs` |
-| Settings with a search box, guide on F1, five languages | There | There | `settings.rs`, `guide.rs`, `popup.rs` |
-| Updates that are checked before they are installed, portable mode | There | There | `update.rs`, `mod.rs` |
-
-## Only in the Rust version
-
-| Feature | Where |
-|---|---|
-| Every service has its own equalizer | `equalizer.rs` |
-| Played songs are kept, and start faster the second time | `cache.rs`, `kept_song` |
-| No web page behind the scenes, and a smaller download | |
+The Electron browser-specific hardware acceleration and Spotify web-session switches control its renderer and browser integration. Native GStreamer, the library client and the Windows Spotify player use different controls.

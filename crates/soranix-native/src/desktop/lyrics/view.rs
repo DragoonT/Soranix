@@ -1,6 +1,7 @@
 //! The timed lyrics: every line of the song, the one being sung in the middle. They follow the
 //! song, scroll freely, and a click on a line goes there in the song.
 use super::{
+    super::skin::picture::{contrast, mix, Rgb},
     themes::{Ink, Shadow, Theme},
     *,
 };
@@ -25,6 +26,44 @@ const TURN: i64 = 560;
 
 /// What the Player theme writes other scripts in.
 const PLAIN: &str = "Lucida Console,Consolas,monospace bold 13px";
+
+/// The fades and sung highlight must remain legible against the current skin's display.
+#[derive(Clone, Copy)]
+struct SkinInk {
+    sung_end: Rgb,
+    min_opacity: f64,
+}
+impl SkinInk {
+    fn new(ground: Rgb, ink: Rgb) -> Self {
+        let sung_end = [[0; 3], [255; 3]]
+            .into_iter()
+            .find(|&end| contrast(mix(ink, end, 0.4), ground) > contrast(ink, ground))
+            .unwrap_or(ink);
+        let min_opacity = (3..=10)
+            .map(|step| f64::from(step) / 10.)
+            .find(|&alpha| contrast(mix(ground, ink, alpha), ground) >= 4.5)
+            .unwrap_or(1.);
+        Self {
+            sung_end,
+            min_opacity,
+        }
+    }
+}
+
+#[test]
+fn skin_windows_lyrics_contrast() {
+    for (ground, ink, end) in [
+        ([216; 3], [80; 3], [0; 3]),
+        ([16; 3], [140; 3], [255; 3]),
+        ([10, 40, 48], [82, 182, 215], [255; 3]),
+    ] {
+        let look = SkinInk::new(ground, ink);
+        assert_eq!(look.sung_end, end);
+        let alpha = 0.3_f64.max(look.min_opacity);
+        assert!(contrast(mix(ground, ink, alpha), ground) >= 4.5);
+        assert!(contrast(mix(ground, mix(ink, look.sung_end, 0.4), alpha), ground) >= 4.5);
+    }
+}
 /// The words with letters that the pixel font doesn't have.
 fn odd_words(text: &str) -> Vec<(u32, u32)> {
     let drawn = |w: &&str| w.chars().all(|c| font::glyph(c).is_some());
@@ -164,6 +203,7 @@ pub(super) struct View {
     rows: RefCell<Vec<Row>>,
     /// The Player theme: the letters of the player's own display, in one size and colour.
     pixel: Cell<bool>,
+    skin: Cell<Option<SkinInk>>,
     glow: RefCell<Option<Glow>>,
     /// A theme with colours and letters of its own.
     theme: Cell<Option<&'static Theme>>,
@@ -268,12 +308,14 @@ impl View {
             glib::Propagation::Stop
         });
     }
-    pub fn set_theme(&self, name: &str) {
+    pub fn set_theme(&self, name: &str, skin: Option<(Rgb, Rgb)>) {
         self.pixel.set(name == "Player");
         self.theme.set(themes::theme(name));
+        self.skin.set(skin.map(|(ground, ink)| SkinInk::new(ground, ink)));
         window::letters_as_drawn(&self.area, self.pixel.get());
         self.area.set_widget_name(themes::id(name));
         self.size.take();
+        self.area.queue_draw();
     }
     pub fn is_seen(&self) -> bool {
         self.area.is_mapped()
@@ -507,17 +549,26 @@ impl View {
         let (wide, top) = (f64::from(self.area.allocated_width()), self.place());
         let page = self.scroll.borrow().as_ref().map_or(0., |a| a.page_size());
         gtk::render_background(&style, cr, 0., top, wide, page);
-        if self.size.get().0 == 0 {
+        // A paused song can repaint after a skin change without a playback tick.
+        self.arrange(page);
+        if wide < 40. {
             return;
         }
         if let Some(theme) = self.theme.get() {
             return self.draw_themed(cr, theme, (wide, top, page));
         }
         let ink = style.color(gtk::StateFlags::NORMAL);
-        // The words that were sung are brighter.
+        let skin = self.skin.get();
+        let end = skin
+            .map_or([255; 3], |ink| ink.sung_end)
+            .map(|v| f64::from(v) / 255.);
+        let min_opacity = skin.map_or(0., |ink| ink.min_opacity);
+        // The sung words move farther from the background on a skin's display.
         let lit = |amount: f64| {
-            [ink.red(), ink.green(), ink.blue()]
-                .map(|v| ((v + (1. - v) * amount * 0.4) * 65535.).round() as u16)
+            let from = [ink.red(), ink.green(), ink.blue()];
+            std::array::from_fn(|i| {
+                ((from[i] + (end[i] - from[i]) * amount * 0.4) * 65535.).round() as u16
+            })
         };
         let turn = self.turn.get().map_or(1., Span::part);
         let (now, before) = (self.now.get().unwrap_or(0), self.before.get());
@@ -556,7 +607,7 @@ impl View {
             let alpha = if self.hover.get() == Some(i) {
                 1.
             } else {
-                alpha
+                alpha.max(min_opacity)
             };
             let (size, sung) = if pixel { (0., 0) } else { (size, sung) };
             let face = if size >= 0.5 { &row.bold } else { &row.light };

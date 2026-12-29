@@ -10,6 +10,7 @@ use crate::desktop::{
     font,
     skin::{
         colors::{readable, toned, BLACK, WHITE},
+        frame::{close_button, has_close_mark},
         parts::spell,
         picture::{lum, mix, round, Pic, Rgb},
         windows::{boxed, marks, GENEX},
@@ -27,6 +28,7 @@ pub struct Classic {
     pub metal: Option<Rgb>,
     pub title: Option<Rgb>,
     pub bg: Rgb,
+    pub generated_frame: bool,
 }
 /// What text.bmp has.
 const LETTERS: &str = " ABCDEFGHIJKLMNOPQRSTUVWXYZ\"@0123456789\u{2026}.:()-'!_+\\/[]^&%,=$#\u{c5}\u{d6}\u{c4}?*";
@@ -34,6 +36,15 @@ struct Frame {
     p: Pic,
     title: Option<Rgb>,
     close: Option<Cut>,
+    generated: bool,
+}
+fn bar_color(metal: Rgb, front: bool) -> Rgb {
+    mix(metal, BLACK, if front { 0.13 } else { 0.37 })
+}
+fn fallback_frame(metal: Rgb) -> Frame {
+    let mut p = boxed(300, 180, metal, false, &[]);
+    p.fill(2, 2, 296, 17, bar_color(metal, true));
+    Frame { p, title: None, close: None, generated: true }
 }
 struct Ink {
     bg: Rgb,
@@ -74,7 +85,11 @@ impl Wal {
         if tall {
             names.reverse()
         }
-        let id = names.into_iter().find(|n| self.has_group(n))?;
+        names.into_iter().find_map(|id| {
+            if self.has_group(id) { self.frame_group(id, w, h) } else { None }
+        })
+    }
+    fn frame_group(&mut self, id: &str, w: i32, h: i32) -> Option<Frame> {
         let root = self.made("layout");
         self.objs[root].size = (w as f64, h as f64);
         let a = [("id", id), ("x", "0"), ("y", "0"), ("w", "0"), ("h", "0"), ("relatw", "1"), ("relath", "1")];
@@ -93,7 +108,7 @@ impl Wal {
             let image = k.get("image").filter(|_| k.low("action") == "close")?.to_owned();
             self.pic(&image)
         });
-        Some(Frame { p, title, close })
+        Some(Frame { p, title, close, generated: false })
     }
     /// `shot`: a picture of the player instead, for a skin without a frame of its own.
     pub fn classic(&mut self, shot: Option<&Pic>) -> Classic {
@@ -116,12 +131,22 @@ impl Wal {
         let main = self.layout("main", None);
         let frame = self.frame(300, 180, false);
         let tall = self.frame(300, 180, true);
+        let explicit = of(self, &[
+            "wasabi.window.titlebar.background",
+            "wasabi.window.background",
+            "wasabi.list.column.background",
+            "studio.list.column.background",
+            "wasabi.list.background",
+            "studio.list.background",
+        ]);
         let vis = main.as_ref().and_then(|l| self.each(l.o).into_iter().find(|o| self.objs[*o].tag == "vis"));
         // the metal: the frame's own colour, or the most of the player's picture that isn't nearly
         // black or white
         let mut metal: Option<[f64; 3]> = None;
         if let Some(f) = &frame {
             metal = most(&f.p, 60, 1, 180, 12).first().map(|m| m.1.map(f64::from))
+        } else if shot.is_none() && explicit.is_some() {
+            metal = explicit.map(|c| c.map(f64::from));
         } else if main.is_some() || shot.is_some() {
             let own = match (&main, shot) {
                 (Some(l), None) => {
@@ -156,7 +181,11 @@ impl Wal {
                 _ => round(v),
             } as u8)
         });
-        let metal = out.metal.unwrap_or([90, 90, 100]);
+        let metal = if frame.is_none() && shot.is_none() {
+            explicit.or(out.metal).unwrap_or([90, 90, 100])
+        } else {
+            out.metal.unwrap_or([90, 90, 100])
+        };
         if self.n_colors <= 5 {
             let ink = self.fonts.iter().find(|f| f.1.bmp && !f.1.key.is_empty()).map(|f| f.0.clone());
             let dark = mix(metal, BLACK, 0.78);
@@ -176,21 +205,24 @@ impl Wal {
                 line: Some(metal),
             }
         }
-        if let Some(f) = &frame {
+        let fallback = (frame.is_none() && shot.is_none()).then(|| fallback_frame(metal));
+        out.generated_frame = fallback.is_some();
+        if let Some(f) = frame.as_ref().or(fallback.as_ref()) {
             out.title = f.title;
             out.pics.push(("gen", gen(f, &c, metal)))
         }
         let parts = self.parts(&c, metal);
-        if let Some(f) = tall.as_ref().or(frame.as_ref()) {
+        if let Some(f) = tall.as_ref().or(frame.as_ref()).or(fallback.as_ref()) {
             out.pics.push(("pledit", self.pledit(f, &c, metal, &parts)))
         }
         out.pics.push(("genex", parts));
         // text.bmp: small texts (times, the mini bar) in Soranix's letters and the skin's colours
         let mut text = Pic::new(155, 74);
         text.fill(0, 0, 155, 74, c.bg);
+        let display_ink = toned(c.list.unwrap_or(c.text), c.bg, 4.5);
         for ch in LETTERS.chars().filter(|c| font::glyph(*c).is_some()) {
             if let Some([(x, y)]) = spell(ch.encode_utf8(&mut [0; 4])).as_deref() {
-                text.put(&letters(ch.encode_utf8(&mut [0; 4]), c.list.unwrap_or(c.text), false).0, 0, 0, 5, 5, x * 5, y * 6)
+                text.put(&letters(ch.encode_utf8(&mut [0; 4]), display_ink, false).0, 0, 0, 5, 5, x * 5, y * 6)
             }
         }
         out.pics.push(("text", text));
@@ -292,6 +324,7 @@ impl Wal {
         let mut g = Pic::new(280, 186);
         let (light, dark) = (mix(metal, WHITE, 0.25), mix(metal, BLACK, 0.5));
         let p = &f.p;
+        let mut pressed_close = None;
         for y in [0, 21] {
             g.fill(0, y, 178, 20, metal);
             g.put(p, 0, 0, 25, 20, 0, y);
@@ -304,6 +337,20 @@ impl Wal {
             if let Some(b) = &f.close {
                 g.whole(b, [167, y + 3, 9, 9])
             }
+            if f.generated {
+                let back = bar_color(metal, y == 0);
+                g.fill(2, y + 2, 174, 17, back);
+                let ink = readable(back, 4.5, &[]);
+                for i in 2..7 {
+                    g.set(167 + i, y + 3 + i, ink);
+                    g.set(175 - i, y + 3 + i, ink);
+                }
+                g.fill(159, y + 7, 5, 1, ink);
+            } else if let Some(down) = repair_close(&mut g, 167, y + 3) {
+                pressed_close.get_or_insert(down);
+            } else if f.close.is_none() && pressed_close.is_none() {
+                pressed_close = Some(g.part(167, y + 3, 9, 9));
+            }
         }
         g.fill(0, 42, 12, 29, metal);
         g.put(p, 0, 80, 6, 29, 0, 42);
@@ -311,8 +358,20 @@ impl Wal {
         g.fill(31, 42, 20, 29, c.bg);
         g.fill(36, 42, 8, 29, mix(c.bg, metal, 0.35));
         g.put(p, 294, 80, 6, 29, 45, 42);
-        if let Some(b) = &f.close {
+        if let Some(close) = pressed_close {
+            g.put(&close, 0, 0, 9, 9, 52, 42);
+        } else if let Some(b) = &f.close {
             g.whole(b, [52, 42, 9, 9])
+        }
+        if f.generated {
+            g.put(&boxed(9, 9, metal, true, &[[2, 4, 5, 1]]), 0, 0, 9, 9, 62, 42);
+            let mut close = boxed(9, 9, metal, true, &[]);
+            let ink = readable(metal, 4.5, &[]);
+            for i in 2..7 {
+                close.set(i, i, ink);
+                close.set(8 - i, i, ink);
+            }
+            g.put(&close, 0, 0, 9, 9, 52, 42);
         }
         let thumb = self.pic("studio.scrollbar.vertical.button");
         let held = self.pic("studio.scrollbar.vertical.button.pressed").or(thumb.clone());
@@ -356,6 +415,13 @@ impl Wal {
         let ink = readable(metal, 3.5, &want);
         let title = f.title.unwrap_or(ink);
         for (y, c) in [(0, title), (21, mix(title, metal, 0.5))] {
+            let c = if f.generated {
+                readable(bar_color(metal, y == 0), 4.5, &want)
+            } else {
+                // The frame's metal can differ from the strip under the title.
+                let back = g.colors(127, y + 6, 25, 5).first().map_or(metal, |c| c.0);
+                toned(c, back, 4.5)
+            };
             let (n, w) = letters("Soranix playlist", c, true);
             g.put(&n, 0, 0, n.w, n.h, 26 + round((100 - w) as f64 / 2.) as i32, y + 6)
         }
@@ -416,9 +482,21 @@ impl Wal {
         out
     }
 }
+
+/// Keep a readable skin-supplied mark. The fallback takes its face from above the X.
+fn repair_close(pic: &mut Pic, x: i32, y: i32) -> Option<Pic> {
+    if has_close_mark(&|dx, dy| pic.at(x + dx, y + dy), 4.5) {
+        return None;
+    }
+    let face = pic.at(x + 4, y + 2);
+    pic.put(&close_button(face, false), 0, 0, 9, 9, x, y);
+    Some(close_button(face, true))
+}
+
 fn gen(f: &Frame, c: &Ink, metal: Rgb) -> Pic {
     let (mut g, p) = (Pic::new(194, 87), &f.p);
     g.fill(0, 0, 194, 87, c.win);
+    let mut pressed_close = None;
     for y in [0, 21] {
         g.put(p, 0, 0, 25, 20, 0, y);
         for x in [26, 52, 78, 104] {
@@ -426,7 +504,13 @@ fn gen(f: &Frame, c: &Ink, metal: Rgb) -> Pic {
         }
         g.put(p, 275, 0, 25, 20, 130, y);
         if let Some(b) = &f.close {
-            g.whole(b, [144, y + 3, 9, 9])
+            g.whole(b, [144, y + 3, 9, 9]);
+            if let Some(down) = repair_close(&mut g, 144, y + 3) {
+                pressed_close.get_or_insert(down);
+            }
+        }
+        if f.generated {
+            g.fill(2, y + 2, 151, 17, bar_color(metal, y == 0));
         }
     }
     for [sx, sy, w, h, x, y] in [
@@ -450,10 +534,14 @@ fn gen(f: &Frame, c: &Ink, metal: Rgb) -> Pic {
             }
         }
     }
-    match &f.close {
-        Some(b) => g.whole(b, [148, 42, 9, 9]),
-        None => {
-            let ink = readable(metal, 3., &f.title.into_iter().collect::<Vec<_>>());
+    match (&f.close, pressed_close) {
+        (_, Some(down)) => g.put(&down, 0, 0, 9, 9, 148, 42),
+        (Some(b), None) => g.whole(b, [148, 42, 9, 9]),
+        (None, None) => {
+            if f.generated {
+                g.put(&boxed(9, 9, metal, false, &[]), 0, 0, 9, 9, 148, 42);
+            }
+            let ink = readable(metal, if f.generated { 4.5 } else { 3. }, &f.title.into_iter().collect::<Vec<_>>());
             for i in 1..8 {
                 g.set(148 + i, 42 + i, ink);
                 g.set(156 - i, 42 + i, ink)

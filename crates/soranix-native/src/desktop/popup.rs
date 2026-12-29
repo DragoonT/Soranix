@@ -119,6 +119,65 @@ fn language_of(name: &str) -> usize {
 pub(super) fn tr(language: usize, text: &str) -> String {
     dict(language)[text].as_str().unwrap_or(text).to_owned()
 }
+fn song_mnemonic_label(language: usize, action: &str) -> Option<String> {
+    let key = match action {
+        "Add to queue" => 'Q',
+        "Add to mixed playlist…" => 'M',
+        "Add to Soranix playlist" => 'E',
+        "Share" => 'S',
+        "Sleep timer" => 'T',
+        "Add to playlist…"
+        | "Add to Spotify playlist…"
+        | "Add to YouTube Music playlist…"
+        | "Add to Navidrome playlist…"
+        | "Add to Plex playlist…"
+        | "Add to SoundCloud playlist…"
+        | "Add to Jellyfin playlist…" => 'P',
+        _ => return None,
+    };
+    Some(format!("{} (_{key})", tr(language, action).replace('_', "__")))
+}
+
+#[test]
+fn song_menu_mnemonics_use_the_same_keys_in_every_language() {
+    for language in 0..LANG.len() {
+        for (action, expected_key) in [
+            ("Add to queue", 'Q'),
+            ("Add to mixed playlist…", 'M'),
+            ("Add to Soranix playlist", 'E'),
+            ("Share", 'S'),
+            ("Sleep timer", 'T'),
+        ] {
+            let translated = tr(language, action);
+            if action == "Sleep timer" && language != 0 {
+                assert_ne!(translated, action, "language {language}");
+            }
+            let label = song_mnemonic_label(language, action).unwrap();
+            let (_, text, key) = gtk::pango::parse_markup(&label, '_').unwrap();
+            assert_eq!(key, expected_key);
+            assert_eq!(text, format!("{translated} ({key})"));
+        }
+        assert!(song_mnemonic_label(language, "Play").is_none());
+    }
+}
+
+#[test]
+fn service_playlist_mnemonics_use_p_with_translated_labels() {
+    let service_labels = [SP, YT, 1, 2, 5, JF].map(|svc| format!("Add to {} playlist…", NAMES[svc]));
+    for language in 0..LANG.len() {
+        for action in std::iter::once("Add to playlist…").chain(service_labels.iter().map(String::as_str)) {
+            let translated = tr(language, action);
+            if language != 0 {
+                assert_ne!(translated, action, "{action}, language {language}");
+            }
+            let label = song_mnemonic_label(language, action).unwrap();
+            let (_, text, key) = gtk::pango::parse_markup(&label, '_').unwrap();
+            assert_eq!(key, 'P');
+            assert_eq!(text, format!("{translated} (P)"));
+        }
+    }
+}
+
 impl App {
     /// (Safe to ask at any moment, also while the settings are being changed.)
     pub(super) fn language(&self) -> usize {
@@ -126,6 +185,22 @@ impl App {
     }
     pub(super) fn translate_menu(&self, m: &Menu) {
         translate(m, dict(self.language()));
+    }
+    /// The menu owns the key, so it activates the same item as a click.
+    pub(super) fn song_mnemonics(&self, m: &Menu) {
+        self.menu_mnemonics(m, |_| true);
+    }
+    pub(super) fn menu_mnemonics(&self, m: &Menu, enabled: impl Fn(&str) -> bool) {
+        let language = self.language();
+        for item in m.children().into_iter().filter_map(|w| w.downcast::<MenuItem>().ok()) {
+            let label = item.label();
+            let mnemonic = label.as_deref().filter(|s| enabled(s))
+                .and_then(|s| song_mnemonic_label(language, s));
+            if let Some(label) = mnemonic {
+                item.set_label(&label);
+                item.set_use_underline(true);
+            }
+        }
     }
     pub(super) fn item(self: &Rc<Self>, m: &Menu, label: &str, f: impl Fn(&Rc<App>) + 'static) {
         let a = self.clone();

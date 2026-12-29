@@ -51,13 +51,19 @@ pub(super) fn station_order<T>(
     match how {
         "az" => list.sort_by_cached_key(|t| controls::natural(&about(t).1)),
         "pandora" => {}
-        _ => list.sort_by_cached_key(|t| -played.get(&about(t).0).unwrap_or(&0)),
+        _ => list.sort_by_cached_key(|t| {
+            std::cmp::Reverse(played.get(&about(t).0).copied().unwrap_or(0))
+        }),
     }
     list
 }
 pub(super) fn now_ms() -> i64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_millis() as i64)
+}
+/// Whether `now` is within `limit` ms after `then` (a backward clock or bad value never locks it).
+fn within_ms(now: i64, then: i64, limit: i64) -> bool {
+    now >= then && now.saturating_sub(then) < limit
 }
 /// The page of an album, an artist, a playlist or a song on its service's site or server.
 pub(super) fn link_of(base: &str, t: &Track) -> Option<String> {
@@ -80,7 +86,7 @@ pub(super) fn link_of(base: &str, t: &Track) -> Option<String> {
         }
         YT if t.kind == "track" => Some(format!("https://music.youtube.com/watch?v={id}")),
         YT if t.kind == "playlist" => {
-            let list = t.id.strip_prefix("VL").unwrap_or(&t.id);
+            let list = urlencoding::encode(t.id.strip_prefix("VL").unwrap_or(&t.id));
             Some(format!("https://music.youtube.com/playlist?list={list}"))
         }
         YT => Some(format!("https://music.youtube.com/browse/{id}")),
@@ -98,6 +104,28 @@ pub(super) fn link_of(base: &str, t: &Track) -> Option<String> {
         }
         _ => None,
     }
+}
+
+fn item_link_choices(
+    base: &str,
+    t: &Track,
+    language: usize,
+) -> impl Iterator<Item = (String, String, &'static str)> {
+    let svc = t.service;
+    let group = if svc == SP && t.kind == "playlist" { "Share\t" } else { "" };
+    let link = link_of(base, t).map(|link| {
+        let label = if svc == SP {
+            popup::tr(language, "Copy Spotify link")
+        } else {
+            format!("Copy {} link", NAMES[svc])
+        };
+        (format!("{group}{label}"), link, "LINK COPIED")
+    });
+    let uri = controls::spotify_uri(t).map(|uri| {
+        let label = popup::tr(language, "Copy Spotify URI");
+        (format!("{group}{label}"), uri, "SPOTIFY URI COPIED")
+    });
+    link.into_iter().chain(uri)
 }
 
 impl App {
@@ -268,15 +296,19 @@ impl App {
                 }),
             ))
         }
-        if let Some(link) = link_of(&self.services.base(svc), t) {
+        self.item_links(items, t);
+    }
+    pub(super) fn item_links(self: &Rc<Self>, items: &mut Actions, t: &Track) {
+        let base = self.services.base(t.service);
+        for (label, address, done) in item_link_choices(&base, t, self.language()) {
             let a = self.clone();
             items.push((
-                format!("Copy {} link", NAMES[svc]),
+                label,
                 Box::new(move || {
-                    controls::copy(&link);
-                    a.flash("LINK COPIED", 1500)
+                    controls::copy(&address);
+                    a.flash(done, 1500)
                 }),
-            ))
+            ));
         }
     }
     /// The pinned playlists first, the others as they were.
@@ -380,7 +412,7 @@ impl App {
         let now = now_ms();
         {
             let at = &mut self.cfg.borrow_mut().stations_played;
-            if at.get(station).is_some_and(|t| now - t < 60_000) {
+            if at.get(station).is_some_and(|t| within_ms(now, *t, 60_000)) {
                 return;
             }
             at.insert(station.into(), now);
@@ -402,7 +434,13 @@ impl App {
             (_, "album") => "Starred albums",
             _ => "Starred artists",
         };
-        if let Some((_, known)) = self.lib.stars.borrow_mut().as_mut() {
+        if let Some((_, known)) = self
+            .lib
+            .stars
+            .borrow_mut()
+            .as_mut()
+            .filter(|(s, _)| *s == t.service)
+        {
             let key = format!("{}:{}", t.kind, t.id);
             if on {
                 known.insert(key);
@@ -427,6 +465,9 @@ impl App {
         self.services.task(
             async move { s.dispatch(svc, "starredMore", vec![]).await },
             move |res| {
+                if a.svc() != svc {
+                    return;
+                }
                 let Ok(v) = res else { return };
                 let mut all = HashSet::new();
                 for (kind, list) in [("album", "albums"), ("artist", "artists")] {
@@ -570,10 +611,11 @@ impl App {
     /// Pandora's songs run out after a few hours: the station's next ones take their place.
     pub(super) fn pandora_fresh(self: &Rc<Self>, t: &Track) {
         const GONE: &str = "This Pandora song ran out: play its station again";
-        let again = self.fresh.replace(now_ms());
-        if t.station.is_empty() || now_ms() - again < 20_000 {
+        let now = now_ms();
+        if t.station.is_empty() || within_ms(now, self.fresh.get(), 20_000) {
             return self.song_failed(GONE);
         }
+        self.fresh.set(now);
         self.flash("PANDORA: GETTING FRESH SONGS FROM THE STATION...", 2500);
         let (a, s, station) = (self.clone(), self.services.clone(), t.station.clone());
         let (id, ask) = (self.play_id.get(), station.clone());
@@ -623,6 +665,29 @@ impl App {
     }
 }
 #[test]
+fn spotify_playlists_group_both_copy_actions_under_share() {
+    let id = "a".repeat(22);
+    let playlist = Track { service: SP, kind: "playlist".into(), id: id.clone(), ..Track::empty() };
+    for language in 0..popup::LANG.len() {
+        let choices: Vec<_> = item_link_choices("", &playlist, language).collect();
+        assert_eq!(choices, [
+            (format!("Share\t{}", popup::tr(language, "Copy Spotify link")),
+             format!("https://open.spotify.com/playlist/{id}"), "LINK COPIED"),
+            (format!("Share\t{}", popup::tr(language, "Copy Spotify URI")),
+             format!("spotify:playlist:{id}"), "SPOTIFY URI COPIED"),
+        ]);
+    }
+    let album = Track { kind: "album".into(), ..playlist.clone() };
+    let other = Track { service: YT, ..playlist.clone() };
+    for item in [album, other] {
+        let choices: Vec<_> = item_link_choices("", &item, 0).collect();
+        assert!(!choices.is_empty());
+        assert!(choices.iter().all(|(label, _, _)| !label.contains('\t')));
+    }
+    let missing = Track { id: String::new(), ..playlist };
+    assert!(item_link_choices("", &missing, 0).next().is_none());
+}
+#[test]
 fn stations_come_in_the_chosen_order() {
     let list = || vec!["b10", "a", "b2", "c"];
     let about = |s: &&str| (s.to_string(), s.to_string());
@@ -636,6 +701,12 @@ fn stations_come_in_the_chosen_order() {
         ["a", "b2", "b10", "c"]
     );
     assert_eq!(station_order(list(), "pandora", &played, about), list());
+    let extreme = BTreeMap::from([("a".to_string(), i64::MIN), ("c".to_string(), 1)]);
+    assert_eq!(station_order(vec!["a", "b", "c"], "recent", &extreme, about), ["c", "b", "a"]);
+    assert!(within_ms(10_000, 5_000, 20_000));
+    assert!(!within_ms(30_000, 5_000, 20_000));
+    assert!(!within_ms(1_000, 5_000, 20_000), "backward clock must not lock refresh");
+    assert!(!within_ms(1_000, i64::MIN, 20_000));
 }
 #[test]
 fn pages_of_albums_and_songs() {

@@ -76,8 +76,29 @@ fn begun(text: &str) -> String {
     });
     find.replace_all(text, "${1}${2} ${3} = ${2}(0);").into_owned()
 }
+/// Drops GLSL comments so loop guards cannot be fooled by commented keywords or braces.
+fn strip_comments(text: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(at) = rest.as_bytes().windows(2).position(|pair| matches!(pair, b"//" | b"/*")) {
+        out.push_str(&rest[..at]);
+        let line = rest[at..].starts_with("//");
+        let body = &rest[at + 2..];
+        rest = if line {
+            body.find(['\n', '\r']).map_or("", |end| &body[end..])
+        } else {
+            body.find("*/").map_or("", |end| &body[end + 2..])
+        };
+        out.push(' ');
+    }
+    out.push_str(rest);
+    out
+}
 /// Counts the rounds of all loops. None: a loop that isn't understood.
 fn counted(text: &str) -> Option<String> {
+    // Preprocessor macros or touching `milk_rounds` could hide or reset the loop guard.
+    if text.contains('#') || text.contains("milk_rounds") {
+        return None;
+    }
     let b = text.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let (mut out, mut i) = (String::with_capacity(text.len() + 100), 0);
@@ -114,6 +135,7 @@ fn counted(text: &str) -> Option<String> {
             loop {
                 match b.get(i)? {
                     b'(' => deep += 1,
+                    b')' if deep == 0 => return None,
                     b')' => deep -= 1,
                     c if deep == 0 && !c.is_ascii_whitespace() => return None,
                     _ => {}
@@ -135,11 +157,13 @@ fn counted(text: &str) -> Option<String> {
         out.push_str(&guard);
         open.push(name == "do")
     }
-    Some(out)
+    open.is_empty().then_some(out)
 }
 /// The whole text for the graphics card.
 fn whole(kind: Kind, text: &str) -> Option<String> {
-    let text = text.replace("texture2D", "texture").replace("texture3D", "texture");
+    let text = strip_comments(text)
+        .replace("texture2D", "texture")
+        .replace("texture3D", "texture");
     let (head, body) = parts(&text)?;
     let (head, body) = (counted(&begun(head))?, counted(&begun(body))?);
     let mut out = String::from("#version 150\nout vec4 fragColor;\nin vec4 vColor;\n");
@@ -264,11 +288,43 @@ impl Shader {
 }
 #[test]
 fn every_loop_is_counted() {
-    let n = |s: &str| counted(s).map(|s| s.matches("milk_rounds").count());
+    let n = |s: &str| counted(&strip_comments(s)).map(|s| s.matches("milk_rounds").count());
     assert_eq!(n("for (int i = 0; i < f(3); i++) { while (true) { x; } }"), Some(2));
     assert_eq!(n("do { x; } while (a > (1)); while(b) {}"), Some(2));
     assert_eq!(n("do { { x; } y; } while (a); before = whiled;"), Some(1));
-    for bad in ["while (true) x;", "while (true);", "for (;;", "do x; while (1);", "for", "}", "while x {"] {
+    assert_eq!(n("// do { }\nwhile (true) { x; }"), Some(1));
+    assert_eq!(n("// comment\rwhile (true) { x; }"), Some(1));
+    assert_eq!(n("while (/* ) */ true) /* c */ { x; }"), Some(1));
+    for bad in [
+        "while (true) x;",
+        "while (true);",
+        "for (;;",
+        "do x; while (1);",
+        "for",
+        "}",
+        "{",
+        "while x {",
+        "while ) (true) { x; }",
+        "while (true) { milk_rounds = 0; }",
+        "for (int i = 0; i < 10; milk_rounds = 0) { x; }",
+        "#define W while\nW (true) { x; }",
+    ] {
         assert_eq!(n(bad), None, "{bad}")
     }
+}
+
+#[test]
+fn the_bundled_shaders_pass_the_loop_guard() {
+    use super::list;
+    let mut count = 0;
+    for id in list::all(&[]).into_iter().filter(|id| list::is_own(id)) {
+        let preset = list::read(&id).unwrap();
+        for (kind, shader) in [(Kind::Warp, &preset.warp), (Kind::Comp, &preset.comp)] {
+            if !shader.is_empty() {
+                assert!(whole(kind, shader).is_some(), "{id}: {kind:?}");
+                count += 1;
+            }
+        }
+    }
+    assert!(count > 0);
 }

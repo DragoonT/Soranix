@@ -758,7 +758,9 @@ impl SpotifyPlays {
     }
     /// So near its end that the next look finds something else.
     pub fn ends(&self) -> bool {
-        self.state == State::Playing && self.len > 0 && self.pos + 2_000_000_000 >= self.len
+        self.state == State::Playing
+            && self.len > 0
+            && self.pos.saturating_add(2_000_000_000) >= self.len
     }
 }
 fn spotify_session() -> Option<MediaSession> {
@@ -788,14 +790,15 @@ fn plays(s: &MediaSession) -> Option<SpotifyPlays> {
             .map_or(0, |d| (d.as_nanos() / 100) as i64 + 116_444_736_000_000_000);
         let told = line.LastUpdatedTime().map_or(now, |t| t.UniversalTime);
         // (no time at all told yet: that would be centuries)
-        pos += (now - told).clamp(0, if told > 0 { len as i64 } else { 0 }) as u64;
+        let cap = if told > 0 { i64::try_from(len).unwrap_or(i64::MAX) } else { 0 };
+        pos = pos.saturating_add(now.saturating_sub(told).clamp(0, cap) as u64);
     }
     Some(SpotifyPlays {
         title: song.Title().ok()?.to_string(),
         artist: song.Artist().ok()?.to_string(),
         state,
-        pos: pos.min(len) * 100,
-        len: len * 100,
+        pos: pos.min(len).saturating_mul(100),
+        len: len.saturating_mul(100),
     })
 }
 /// Waits for Windows: not for the thread that draws.
@@ -1014,7 +1017,11 @@ fn a_second_copy_hands_over_its_arguments() {
     let inbox = first_copy(&name, &[]).expect("the first copy");
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     inbox.listen(tx);
-    for args in [vec!["a.mp3".to_string(), "ü ñ.flac".into()], vec![]] {
+    for args in [
+        vec!["--enqueue".into(), "an album folder".into(), "ü ñ.flac".into()],
+        vec!["--play".into(), "a.mp3".into()],
+        vec![],
+    ] {
         assert!(first_copy(&name, &args).is_none());
         let (who, command, value) = rx.blocking_recv().unwrap();
         assert_eq!((who, command.as_str()), (None, "open"));

@@ -14,6 +14,7 @@ const ROOM: u64 = 1024 * 1024 * 1024;
 /// Hour-long mixes would push out everything else.
 const LONGEST: u64 = 20 * 60_000;
 const BIGGEST: u64 = 60 * 1024 * 1024;
+const MAX_PIECES: usize = 4096;
 const PART: u64 = 512 * 1024;
 /// Between two parts: what plays goes first.
 const PAUSE: Duration = Duration::from_millis(300);
@@ -25,15 +26,23 @@ const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, 
 fn key(service: usize, id: &str) -> String {
     format!("{service} {id}")
 }
+fn exact_key(service: usize, id: &str) -> String {
+    format!("{service} exact {id}")
+}
 pub fn may(t: &Track) -> bool {
     matches!(t.service, 5 | YT) && t.kind == "track" && !t.id.is_empty() && t.dur <= LONGEST
+}
+#[derive(Default)]
+struct Downloads {
+    generation: u64,
+    /// The ones on their way, and those that could not be had.
+    tried: HashSet<String>,
 }
 pub struct Songs {
     dir: PathBuf,
     /// What was asked for, and the song that is played for it. (A video gives way to its song.)
     list: Mutex<HashMap<String, SavedTrack>>,
-    /// The ones on their way, and those that could not be had.
-    tried: Mutex<HashSet<String>>,
+    downloads: Mutex<Downloads>,
 }
 impl Songs {
     pub fn new(dir: PathBuf) -> Self {
@@ -44,15 +53,23 @@ impl Songs {
         Self {
             dir,
             list: Mutex::new(list),
-            tried: Default::default(),
+            downloads: Default::default(),
         }
     }
     fn file(&self, service: usize, id: &str) -> PathBuf {
         self.dir.join(cache::name(&key(service, id)))
     }
     /// The song that plays for this one, and its file.
-    pub fn find(&self, service: usize, id: &str) -> Option<(Track, url::Url)> {
-        let song = self.list.lock().unwrap().get(&key(service, id))?.clone();
+    pub fn find(&self, service: usize, id: &str, exact: bool) -> Option<(Track, url::Url)> {
+        let song = {
+            let list = self.list.lock().unwrap();
+            let ordinary = list.get(&key(service, id));
+            if exact {
+                list.get(&exact_key(service, id)).or(ordinary.filter(|song| song.id == id))
+            } else {
+                ordinary
+            }?.clone()
+        };
         let path = self.file(song.service, &song.id);
         if path.metadata().ok()?.len() == 0 {
             return None;
@@ -64,37 +81,63 @@ impl Songs {
         Some((song.to_track()?, url::Url::from_file_path(path).ok()?))
     }
     /// It would not play. It isn't kept again before the next start.
-    pub fn forget(&self, service: usize, id: &str) {
-        let song = self.list.lock().unwrap().remove(&key(service, id));
+    pub fn forget(&self, service: usize, id: &str, exact: bool) {
+        let mut downloads = self.downloads.lock().unwrap();
+        let song = {
+            let mut list = self.list.lock().unwrap();
+            let ordinary = key(service, id);
+            if exact {
+                list.remove(&exact_key(service, id)).or_else(|| {
+                    if list.get(&ordinary).is_some_and(|song| song.id == id) {
+                        list.remove(&ordinary)
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                list.remove(&ordinary)
+            }
+        };
         if let Some(s) = song {
-            self.tried.lock().unwrap().insert(key(s.service, &s.id));
+            downloads.tried.insert(key(s.service, &s.id));
             let _ = std::fs::remove_file(self.file(s.service, &s.id));
         }
     }
     /// Fetches a song, for everything it was asked as.
     pub async fn keep(&self, asked: Vec<String>, t: &Track, from: &url::Url) -> bool {
         let me = key(t.service, &t.id);
-        if !self.tried.lock().unwrap().insert(me.clone()) {
-            return false;
-        }
+        let generation = {
+            let mut downloads = self.downloads.lock().unwrap();
+            if !downloads.tried.insert(me.clone()) {
+                return false;
+            }
+            downloads.generation
+        };
         let path = self.file(t.service, &t.id);
-        let part = path.with_extension("part");
-        let done = path.is_file()
-            || std::fs::create_dir_all(&self.dir).is_ok()
-                && fetch(t.service, from, &part).await.is_some()
-                && std::fs::rename(&part, &path).is_ok();
+        // Clearing the cache lets a new download start while this one is still finishing.
+        let part = self.dir.join(cache::name(&format!("download {generation} {me}"))).with_extension("part");
+        let fetched = !path.is_file()
+            && std::fs::create_dir_all(&self.dir).is_ok()
+            && fetch(t.service, from, &part).await.is_some();
+        let mut downloads = self.downloads.lock().unwrap();
+        let done = downloads.generation == generation
+            && (path.is_file() || fetched && std::fs::rename(&part, &path).is_ok());
         let _ = std::fs::remove_file(&part);
         if !done {
             return false;
         }
-        self.tried.lock().unwrap().remove(&me);
+        downloads.tried.remove(&me);
         let mut song = SavedTrack::from_track(t);
         // (where it came from is good for some hours only)
         song.uri = "about:blank".into();
         {
             let mut list = self.list.lock().unwrap();
-            for id in asked.iter().chain([&t.id]) {
-                list.insert(key(t.service, id), song.clone());
+            if t.exact_video {
+                list.insert(exact_key(t.service, &t.id), song);
+            } else {
+                for id in asked.iter().chain([&t.id]) {
+                    list.insert(key(t.service, id), song.clone());
+                }
             }
         }
         self.tidy();
@@ -122,6 +165,8 @@ impl Songs {
     }
     fn tidy_to(&self, room: u64) {
         let mut files = self.files();
+        // Downloads own their partial files until they finish.
+        files.retain(|(_, _, path)| path.extension().is_none());
         files.sort();
         let mut total: u64 = files.iter().map(|f| f.1).sum();
         if total > room {
@@ -156,27 +201,62 @@ impl Songs {
         self.tidy()
     }
     pub fn clear(&self) {
+        let mut downloads = self.downloads.lock().unwrap();
+        downloads.generation += 1;
+        downloads.tried.clear();
         self.list.lock().unwrap().clear();
-        self.tried.lock().unwrap().clear();
         for (_, _, path) in self.files() {
             let _ = std::fs::remove_file(path);
         }
         let _ = std::fs::remove_file(self.dir.join(LIST));
     }
 }
-async fn ask(url: &url::Url, range: Option<(u64, u64)>) -> Option<reqwest::Response> {
-    let mut ask = catalog::client()
-        .ok()?
-        .get(url.clone())
-        .header(USER_AGENT, AGENT);
-    if let Some((from, to)) = range {
-        ask = ask.header(RANGE, format!("bytes={from}-{to}"))
+async fn ask(
+    url: &url::Url,
+    origin: Option<&url::Url>,
+    range: Option<(u64, u64)>,
+) -> Option<reqwest::Response> {
+    let client = services::no_redirect_client();
+    let mut uri = url.clone();
+    for _ in 0..=5 {
+        if !safe_url(&uri, origin) {
+            return None;
+        }
+        let mut req = client.get(uri.clone()).header(USER_AGENT, AGENT);
+        if let Some((from, to)) = range {
+            req = req.header(RANGE, format!("bytes={from}-{to}"))
+        }
+        let resp = req.send().await.ok()?;
+        if resp.status().is_redirection() {
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)?
+                .to_str()
+                .ok()?;
+            uri = uri.join(loc).ok()?;
+            continue;
+        }
+        return resp.status().is_success().then_some(resp);
     }
-    ask.send().await.ok().filter(|a| a.status().is_success())
+    None
+}
+fn safe_url(u: &url::Url, origin: Option<&url::Url>) -> bool {
+    if !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    if u.scheme() == "https" && services::is_public_url(u) {
+        return true;
+    }
+    #[cfg(test)]
+    if let Some(base) = origin.filter(|b| b.scheme() == "http") {
+        return u.origin() == base.origin();
+    }
+    let _ = origin;
+    false
 }
 /// All of a song into a file, or nothing.
 async fn fetch(service: usize, url: &url::Url, to: &Path) -> Option<()> {
-    if url.scheme() != "https" && !cfg!(test) {
+    if !safe_url(url, Some(url)) {
         return None;
     }
     let mut out = std::fs::File::create(to).ok()?;
@@ -185,11 +265,12 @@ async fn fetch(service: usize, url: &url::Url, to: &Path) -> Option<()> {
         if service == YT {
             return None;
         }
-        let list = catalog::read_bounded(ask(url, None).await?, 2 * 1024 * 1024).await?;
-        let (mut total, mut all) = (0, vec![]);
+        let list = catalog::read_bounded(ask(url, Some(url), None).await?, 2 * 1024 * 1024).await?;
+        let (mut total, mut all) = (0u64, vec![]);
         for piece in pieces(std::str::from_utf8(&list).ok()?, url)? {
-            let bytes = catalog::read_bounded(ask(&piece, None).await?, BIGGEST as usize).await?;
-            total += bytes.len() as u64;
+            let room = usize::try_from(BIGGEST.saturating_sub(total)).ok()?;
+            let bytes = catalog::read_bounded(ask(&piece, Some(url), None).await?, room).await?;
+            total = total.checked_add(bytes.len() as u64)?;
             if total > BIGGEST {
                 return None;
             }
@@ -200,7 +281,7 @@ async fn fetch(service: usize, url: &url::Url, to: &Path) -> Option<()> {
     }
     let (mut at, mut all) = (0, u64::MAX);
     while at < all {
-        let answer = ask(url, Some((at, at + PART - 1))).await?;
+        let answer = ask(url, Some(url), Some((at, at + PART - 1))).await?;
         let whole = answer.status() != reqwest::StatusCode::PARTIAL_CONTENT;
         if whole && at > 0 {
             return None;
@@ -212,7 +293,8 @@ async fn fetch(service: usize, url: &url::Url, to: &Path) -> Option<()> {
             range.rsplit_once('/')?.1.parse().ok()
         };
         all = long.filter(|l| (1..=BIGGEST).contains(l))?;
-        let bytes = catalog::read_bounded(answer, BIGGEST as usize).await?;
+        let left = usize::try_from(all.checked_sub(at)?).ok()?;
+        let bytes = catalog::read_bounded(answer, left).await?;
         if bytes.is_empty() {
             return None;
         }
@@ -306,11 +388,13 @@ fn pieces(list: &str, at: &url::Url) -> Option<Vec<url::Url>> {
             let name = map.split_once("URI=\"")?.1.split_once('"')?.0;
             out.push(at.join(name).ok()?)
         } else if !l.starts_with('#') {
+            if out.len() >= MAX_PIECES {
+                return None;
+            }
             out.push(at.join(l).ok()?)
         }
     }
-    let safe = |u: &url::Url| u.scheme() == "https" || cfg!(test);
-    (!out.is_empty() && out.iter().all(safe)).then_some(out)
+    (!out.is_empty() && out.iter().all(|u| safe_url(u, Some(at)))).then_some(out)
 }
 
 impl App {
@@ -319,12 +403,12 @@ impl App {
         if !self.cfg.borrow().keep_songs || !may(t) || t.service == 5 {
             return None;
         }
-        let (song, file) = self.services.songs.find(t.service, &t.id)?;
+        let (song, file) = self.services.songs.find(t.service, &t.id, t.exact_video)?;
         if song.id == t.id {
             return Some((t.clone(), file));
         }
         // (the video itself is wanted, not its song)
-        (!ytm::itself(&t.id)).then_some((song, file))
+        (!t.exact_video && !ytm::itself(&t.id)).then_some((song, file))
     }
     /// Keeps the song that has begun, and after it the one that comes next.
     pub(super) fn keep_songs(self: &Rc<Self>, t: &Track) {
@@ -336,7 +420,7 @@ impl App {
         // (what plays is the sound of its video)
         let video = self.now.movie.borrow().is_some();
         glib::timeout_add_local_once(HEARD, move || {
-            if a.play_id.get() != id {
+            if a.play_id.get() != id || a.yt_recovery.get().is_some() {
                 return;
             }
             let next = {
@@ -350,9 +434,10 @@ impl App {
             let next = next.filter(|n| !a.wants_video() && a.kept_song(n).is_none());
             let s = a.services.clone();
             a.services.rt.spawn(async move {
-                let itself = |t: &Track| t.service == YT && ytm::itself(&t.id);
+                let itself = |t: &Track| t.service == YT && !t.exact_video && ytm::itself(&t.id);
                 if may(&t) && t.uri.scheme() != "file" && !video && !itself(&t) {
-                    s.songs.keep(ytm::asked_as(&t.id), &t, &t.uri).await;
+                    let aliases = if t.exact_video { vec![] } else { ytm::asked_as(&t.id) };
+                    s.songs.keep(aliases, &t, &t.uri).await;
                 }
                 if let Some(mut n) = next.filter(|n| !itself(n)) {
                     let asked = n.id.clone();
@@ -420,6 +505,7 @@ mod tests {
             "#EXTM3U\n#EXT-X-MAP:URI=\"init\"\n#EXTINF:9,\none\n#EXTINF:9,\ntwo\n#EXT-X-ENDLIST\n";
         let at = serve(vec![
             ("song", sound.clone()),
+            ("cover", b"cover".to_vec()),
             ("a.m3u8", list.into()),
             ("init", b"<ID3 0".to_vec()),
             ("one", b"1".to_vec()),
@@ -435,20 +521,66 @@ mod tests {
         );
         assert!(songs.keep(vec![], &song(5, "1"), &from("a.m3u8")).await);
         assert!(!songs.keep(vec![], &song(5, "2"), &from("nothing")).await);
+        assert!(songs.find(YT, "video", true).is_none());
+        let mut cover = song(YT, "video");
+        cover.exact_video = true;
+        assert!(songs.keep(vec![], &cover, &from("cover")).await);
         // The next start finds them, the video's song too.
         let songs = Songs::new(dir.path().join("songs"));
         songs.start();
         let read = |s: usize, id: &str| {
-            let (t, file) = songs.find(s, id)?;
+            let (t, file) = songs.find(s, id, false)?;
             Some((t.id, std::fs::read(file.to_file_path().unwrap()).unwrap()))
         };
+        let (kept, file) = songs.find(YT, "video", true).unwrap();
+        assert!(kept.exact_video && kept.id == "video");
+        assert_eq!(std::fs::read(file.to_file_path().unwrap()).unwrap(), b"cover");
+        songs.forget(YT, "video", true);
+        assert!(songs.find(YT, "video", true).is_none());
         assert_eq!(read(YT, "video"), Some(("a".into(), sound)));
         assert_eq!(read(5, "1"), Some(("1".into(), b"<ID3 012".to_vec())));
         assert_eq!((read(5, "2"), read(YT, "1")), (None, None));
-        songs.forget(5, "1");
+        songs.forget(5, "1", false);
         assert_eq!(read(5, "1"), None);
         songs.clear();
         assert_eq!((read(YT, "a"), songs.files().len()), (None, 0));
+    }
+
+    #[tokio::test]
+    async fn clearing_the_cache_discards_a_song_still_downloading() {
+        async fn request(server: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut header = vec![];
+                while !header.ends_with(b"\r\n\r\n") {
+                    header.push(stream.read_u8().await.unwrap());
+                }
+                stream
+            }).await.unwrap()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let songs = Arc::new(Songs::new(dir.path().to_owned()));
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fetch = || {
+            let songs = songs.clone();
+            let at = format!("http://{}/song", server.local_addr().unwrap()).parse().unwrap();
+            tokio::spawn(async move { songs.keep(vec![], &song(YT, "slow"), &at).await })
+        };
+        let old = fetch();
+        let mut old_response = request(&server).await;
+
+        songs.clear();
+        let fresh = fetch();
+        let mut fresh_response = request(&server).await;
+        old_response.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nold").await.unwrap();
+        assert!(!tokio::time::timeout(Duration::from_secs(5), old).await.unwrap().unwrap());
+        assert!(songs.find(YT, "slow", false).is_none());
+
+        fresh_response.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfresh").await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(5), fresh).await.unwrap().unwrap());
+        let (_, file) = songs.find(YT, "slow", false).unwrap();
+        assert_eq!(std::fs::read(file.to_file_path().unwrap()).unwrap(), b"fresh");
     }
     #[tokio::test]
     async fn what_was_not_heard_for_long_goes_first() {
@@ -464,11 +596,30 @@ mod tests {
         }
         // (a stranger's file is never touched)
         std::fs::write(dir.path().join("mine.mp3"), "x").unwrap();
-        assert!(songs.find(5, "a").is_some());
+        assert!(songs.find(5, "a", false).is_some());
         songs.tidy_to(2500);
-        let left = ["a", "b", "c"].map(|id| songs.find(5, id).is_some());
+        let left = ["a", "b", "c"].map(|id| songs.find(5, id, false).is_some());
         assert_eq!(left, [true, false, true]);
         assert!(dir.path().join("mine.mp3").is_file());
+    }
+    #[test]
+    fn trimming_the_cache_leaves_downloads_in_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let songs = Songs::new(dir.path().to_owned());
+        let finished = songs.file(YT, "finished");
+        let part = dir.path()
+            .join(cache::name("download 0 pending"))
+            .with_extension("part");
+        std::fs::write(&finished, vec![1; 1000]).unwrap();
+        std::fs::write(&part, vec![2; 3000]).unwrap();
+
+        songs.tidy_to(2500);
+        assert!(part.is_file());
+        assert!(finished.is_file());
+
+        // Startup still cleans up partial files left by an earlier run.
+        songs.start();
+        assert!(!part.exists());
     }
     #[test]
     fn one_index_for_all_pieces() {
@@ -522,12 +673,106 @@ mod tests {
                 "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"\n#EXTINF",
             ),
             good.replace("#EXTINF", "#EXT-X-STREAM-INF:X\n#EXTINF"),
+            good.replace("b.mp3?s=2", "http://a.example/b.mp3"),
+            good.replace("b.mp3?s=2", "https://127.0.0.1:8889/status"),
+            good.replace("b.mp3?s=2", "https://localhost/secret"),
+            good.replace("b.mp3?s=2", "https://192.168.1.1/admin"),
+            good.replace("b.mp3?s=2", "https://[::1]/secret"),
+            good.replace("b.mp3?s=2", "https://user:pass@a.example/b.mp3"),
+            "#EXTM3U\n#EXT-X-MAP:URI=\"https://127.0.0.1/init\"\n#EXTINF:9,\nb.mp3\n#EXT-X-ENDLIST"
+                .to_owned(),
+            format!(
+                "#EXTM3U\n{}#EXT-X-ENDLIST",
+                "seg.mp3\n".repeat(MAX_PIECES + 1)
+            ),
         ] {
-            assert_eq!(pieces(&bad, &at), None)
+            assert_eq!(pieces(&bad, &at), None, "{bad}")
         }
         let mut long = song(5, "1");
         assert!(may(&long));
         long.dur = 3_600_000;
         assert!(!may(&long) && !may(&song(8, "1")) && !may(&song(0, "1")));
+    }
+    #[tokio::test]
+    async fn m3u8_segments_never_contact_other_local_hosts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trap_addr = trap.local_addr().unwrap();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        let trap_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = trap.accept().await {
+                hits_c.fetch_add(1, Ordering::SeqCst);
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
+                    .await;
+            }
+        });
+        let evil = format!(
+            "#EXTM3U\n#EXTINF:9,\nhttp://{trap_addr}/secret\n#EXT-X-ENDLIST\n"
+        );
+        let at = serve(vec![("evil.m3u8", evil.into_bytes())]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let songs = Songs::new(dir.path().to_owned());
+        assert!(
+            !songs
+                .keep(vec![], &song(5, "evil"), &at.join("evil.m3u8").unwrap())
+                .await
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        trap_task.abort();
+    }
+    #[tokio::test]
+    async fn redirect_to_another_local_host_is_never_followed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trap_addr = trap.local_addr().unwrap();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        let trap_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = trap.accept().await {
+                hits_c.fetch_add(1, Ordering::SeqCst);
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
+                    .await;
+            }
+        });
+        let hop = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hop_base: url::Url = format!("http://{}/", hop.local_addr().unwrap()).parse().unwrap();
+        let hop_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = hop.accept().await {
+                let mut text = vec![0; 4096];
+                let n = s.read(&mut text).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&text[..n]);
+                let first = req.lines().next().unwrap_or("");
+                let resp = if first.contains(" /evil ") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else if first.contains(" /ok ") {
+                    "HTTP/1.1 302 Found\r\nLocation: /song\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        .to_string()
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let songs = Songs::new(dir.path().to_owned());
+        assert!(
+            !songs
+                .keep(vec![], &song(YT, "evil-redir"), &hop_base.join("evil").unwrap())
+                .await
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert!(
+            songs
+                .keep(vec![], &song(YT, "ok-redir"), &hop_base.join("ok").unwrap())
+                .await
+        );
+        trap_task.abort();
+        hop_task.abort();
     }
 }

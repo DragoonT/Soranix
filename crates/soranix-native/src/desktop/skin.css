@@ -29,9 +29,9 @@
 #native treeview#playlist:selected {background:@plSel@; color:@plSelText@;}
 #native #list-scroll {background:@plBg@; border:0;}
 #native #sidebar button {background:@itemBg@; color:@itemFg@; border:0;}
-#native #sidebar button:hover {background:@hovBg@; color:@itemFg@;}
+#native #sidebar button:hover {background:@hovBg@; color:@hovText@;}
 #native #sidebar button#active {background:@selBg@; color:@selText@;}
-#native #sidebar #section {color:@headText@;}
+#native #sidebar #section {color:@itemDim@;}
 #native #service {background:@lcdBg@; color:@lcdText@;}
 #native #service label {color:@lcdText@;}
 /* the lines over and under a list are displays, like the player's */
@@ -45,6 +45,8 @@
  background:@itemBg@; color:@itemFg@; caret-color:@itemFg@; border:1px solid;
  border-color:@edgeDark@ @edgeLight@ @edgeLight@ @edgeDark@;
 }
+/* GTK 3 reads this named colour. Use the entry's own ink, including in separately themed windows. */
+@define-color placeholder_text_color currentColor;
 #native entry selection, #native label selection {background:@selBg@; color:@selText@;}
 #native checkbutton {background:@winBg@; color:@winText@; border-color:@edgeDark@;}
 #native checkbutton:checked {background:@selBg@; color:@selText@;}
@@ -53,9 +55,12 @@
 #native #covers #card:hover {background:@hovBg@;}
 #native #card-title {color:@itemFg@;}
 #native #card-sub {color:@itemDim@;}
+#native #card:hover #card-title {color:@hovText@;}
+#native #card:hover #card-sub {color:@hovDim@;}
 #native #lyrics {background:@lcdBg@; color:@lcdText@; border-radius:0; text-shadow:none;}
 #native #Skin {background:@lcdBg@; color:@lcdText@;}
-#native #timer {background:@lcdBg@; color:@lcdOn@;}
+#native #Player {background:@lcdBg@; color:@lcdText@;}
+#native #timer {background:@lcdBg@; color:@timerText@; font-weight:bold; text-shadow:none;}
 /* signing in */
 #native #sp-login-scroll, #native #sp-login-scroll viewport, #native #sp-login {background:@itemBg@; color:@itemFg@;}
 #native #sp-login-title {color:@itemFg@;}
@@ -72,8 +77,10 @@
 /* choosing a file */
 #native placessidebar, #native placessidebar list, #native placessidebar viewport {background:@itemBg@; color:@itemFg@;}
 #native placessidebar row, #native placessidebar row label, #native placessidebar row image {color:@itemFg@;}
-#native placessidebar row:hover {background:@hovBg@;}
+#native placessidebar row:hover {background:@hovBg@; color:@hovText@;}
+#native placessidebar row:hover label, #native placessidebar row:hover image {color:@hovText@;}
 #native placessidebar row:selected, #native placessidebar row:selected label {background:@selBg@; color:@selText@;}
+#native placessidebar row:selected image {color:@selText@;}
 #native filechooser actionbar > revealer > box, #native filechooser .search-bar {background:@winBg@; color:@winText@;}
 /* scrollbars: `skin::paint::scrollbar` draws them */
 #native scrollbar {
@@ -99,7 +106,7 @@
 }
 #classic-popup menuitem {background:@winBg@; color:@winText@;}
 #classic-popup menuitem:hover {background:@selBg@; color:@selText@;}
-#classic-popup menuitem:disabled {color:mix(@winText@,@winBg@,0.5); text-shadow:none;}
+#classic-popup menuitem:disabled {color:@winDim@; text-shadow:none;}
 #classic-popup separator {border-top:1px solid @edgeDark@; border-bottom:1px solid @edgeLight@;}
 /* the playlist's small buttons */
 #skin-strip, #skin-strip menuitem, #skin-strip menuitem:hover {
@@ -131,10 +138,14 @@
 #native #lyr-write scrollbar.horizontal slider {min-width:28px;}
 #native #skin-note {color:inherit;opacity:0.8;}
 #native #set-nav, #native #set-list, #native #set-nav row, #native #set-row, #native #set-still, #native #set-many {background:@itemBg@; color:@itemFg@;}
-#native #set-nav row:hover, #native #set-row:hover, #native #set-row:focus, #native #set-open, #native #set-many flowboxchild:hover {background:@hovBg@; color:@itemFg@;}
+#native #set-nav row:hover, #native #set-row:hover, #native #set-row:focus, #native #set-open, #native #set-many flowboxchild:hover {background:@hovBg@; color:@hovText@;}
 #native #set-nav row:selected {background:@selBg@; color:@selText@;}
 #native #set-row:disabled label {color:@itemFg@;}
 #native #set-head, #native #set-value {color:@itemFg@;}
+#native #set-row:hover label, #native #set-row:focus label, #native #set-open label,
+#native #set-many flowboxchild:hover label {color:@hovText@;}
+#native #set-row:hover #set-note, #native #set-row:focus #set-note, #native #set-open #set-note,
+#native #set-many flowboxchild:hover #set-note {color:@hovDim@; opacity:1;}
 #native #set-on {background:@itemFg@; border-color:@itemFg@; box-shadow:none;}
 #native #set-off {background:none; border-color:@itemDim@;}
 #native #set-line {background:@itemDim@; opacity:0.4;}

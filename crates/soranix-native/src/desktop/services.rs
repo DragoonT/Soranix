@@ -66,6 +66,8 @@ pub fn explain(e: &CoreError) -> String {
     match e {
         CoreError::Validation(m)
         | CoreError::Auth(m)
+        | CoreError::Permission(m)
+        | CoreError::Unsupported(m)
         | CoreError::NotFound(m)
         | CoreError::Upstream(m)
         | CoreError::Internal(m) => m.clone(),
@@ -234,6 +236,15 @@ impl Services {
             _ => Err(CoreError::validation("Select a music service")),
         }
     }
+    /// What to show on Discover and whether the Subsonic server lacks an album list.
+    pub async fn discover(&self, service: usize) -> Result<(Value, bool), CoreError> {
+        if service == 1 {
+            let (shelves, missing_albums) = self.nd.home_with_availability().await?;
+            return Ok((serde_json::to_value(shelves)?, missing_albums));
+        }
+        self.dispatch(service, "home", vec![]).await.map(|value| (value, false))
+    }
+
     /// The address to play a song from, or why there is none.
     pub async fn resolve(&self, track: &mut Track) -> Result<url::Url, String> {
         const GONE: &str = "Stream unavailable. Check your connection or sign in again.";
@@ -243,6 +254,9 @@ impl Services {
             }
             if super::ytm::told_to_wait() {
                 return Err(super::ytm::ROBOT.into());
+            }
+            if track.exact_video {
+                return Err("This YouTube video is unavailable.".into());
             }
             // Not available here: another version of the same song often is.
             if track.title.is_empty() || super::ytm::missing_artist(track) {
@@ -325,7 +339,18 @@ impl Services {
     }
     /// The picture of somebody who wrote a comment. It is not kept.
     pub async fn face(&self, address: &str) -> Option<Vec<u8>> {
-        self.fetch(super::YT, address).await
+        let uri = url::Url::parse(address).ok()?;
+        let client = no_redirect_client();
+        fetch_checked(
+            &client,
+            uri,
+            Some("image/jpeg, image/png, image/*;q=0.5"),
+            None,
+            8 * 1024 * 1024,
+            std::time::Duration::from_secs(15),
+            |u| super::ytm::trusted_image_url(u.as_str()),
+        )
+        .await
     }
     async fn picture(&self, service: usize, address: &str) -> Option<Arc<Vec<u8>>> {
         if address.is_empty() {
@@ -382,9 +407,7 @@ impl Services {
     }
     async fn fetch(&self, service: usize, address: &str) -> Option<Vec<u8>> {
         if service == 1 {
-            if let Some(bytes) = self.nd.fetch_cover(address).await {
-                return Some(bytes);
-            }
+            return self.nd.fetch_cover(address).await;
         }
         let signed = if service == 2 {
             self.px.sign_cover(address)?
@@ -392,14 +415,27 @@ impl Services {
             address.to_owned()
         };
         let uri = self.media_uri(service, &signed).await?;
+        const ACCEPT: &str = "image/jpeg, image/png, image/*;q=0.5";
+        const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+        const MAX: usize = 8 * 1024 * 1024;
+        if service == JF {
+            let base = url::Url::parse(&self.jf.base()).ok()?;
+            let client = no_redirect_client();
+            return fetch_checked(&client, uri, Some(ACCEPT), None, MAX, TIMEOUT, |u| {
+                u.origin() == base.origin()
+            })
+            .await;
+        }
+        if service != 2 {
+            let client = no_redirect_client();
+            return fetch_checked(&client, uri, Some(ACCEPT), None, MAX, TIMEOUT, is_public_url)
+                .await;
+        }
         let mut resp = self
             .client
             .get(uri)
-            .header(
-                reqwest::header::ACCEPT,
-                "image/jpeg, image/png, image/*;q=0.5",
-            )
-            .timeout(std::time::Duration::from_secs(15))
+            .header(reqwest::header::ACCEPT, ACCEPT)
+            .timeout(TIMEOUT)
             .send()
             .await
             .ok()?
@@ -407,7 +443,7 @@ impl Services {
             .ok()?;
         let mut bytes = vec![];
         while let Some(chunk) = resp.chunk().await.ok()? {
-            if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+            if bytes.len().saturating_add(chunk.len()) > MAX {
                 return None;
             }
             bytes.extend_from_slice(&chunk)
@@ -483,6 +519,116 @@ impl Services {
         });
     }
 }
+pub(super) fn no_redirect_client() -> reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            let builder = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .read_timeout(std::time::Duration::from_secs(30));
+            #[cfg(test)]
+            let builder = builder.no_proxy();
+            builder.build().unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
+}
+pub(super) async fn fetch_checked(
+    client: &reqwest::Client,
+    mut uri: url::Url,
+    accept: Option<&str>,
+    user_agent: Option<&str>,
+    max: usize,
+    timeout: std::time::Duration,
+    allow: impl Fn(&url::Url) -> bool,
+) -> Option<Vec<u8>> {
+    for _ in 0..=5 {
+        if !matches!(uri.scheme(), "http" | "https")
+            || !uri.username().is_empty()
+            || uri.password().is_some()
+            || !allow(&uri)
+        {
+            return None;
+        }
+        let mut req = client.get(uri.clone()).timeout(timeout);
+        if let Some(a) = accept {
+            req = req.header(reqwest::header::ACCEPT, a);
+        }
+        if let Some(ua) = user_agent {
+            req = req.header(reqwest::header::USER_AGENT, ua);
+        }
+        let mut resp = req.send().await.ok()?;
+        if resp.status().is_redirection() {
+            let loc = resp.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+            uri = uri.join(loc).ok()?;
+            continue;
+        }
+        resp = resp.error_for_status().ok()?;
+        let mut bytes = vec![];
+        while let Some(chunk) = resp.chunk().await.ok()? {
+            if bytes.len().saturating_add(chunk.len()) > max {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        return Some(bytes);
+    }
+    None
+}
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        || o[0] == 0
+        || o[0] >= 240)
+}
+fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let segs = ip.segments();
+    if segs[..6] == [0; 6] {
+        return false;
+    }
+    let seg0 = segs[0];
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (seg0 & 0xfe00) == 0xfc00
+        || (seg0 & 0xffc0) == 0xfe80
+        || (seg0 & 0xffc0) == 0xfec0)
+}
+pub(super) fn is_public_url(uri: &url::Url) -> bool {
+    match uri.host() {
+        Some(url::Host::Ipv4(ip)) => is_public_ipv4(ip),
+        Some(url::Host::Ipv6(ip)) => is_public_ipv6(ip),
+        Some(url::Host::Domain(host)) => {
+            let host = host.trim_end_matches('.');
+            if host.is_empty() || host.starts_with('.') {
+                return false;
+            }
+            if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                return match ip {
+                    std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
+                    std::net::IpAddr::V6(v6) => is_public_ipv6(v6),
+                };
+            }
+            let lower = host.to_ascii_lowercase();
+            !(lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+                || lower.ends_with(".home.arpa"))
+        }
+        None => false,
+    }
+}
 /// A song's name as a file name every system accepts.
 pub fn file_name(label: &str) -> String {
     let name: String = label
@@ -496,8 +642,15 @@ pub fn file_name(label: &str) -> String {
             }
         })
         .collect();
-    let name = name.trim().trim_end_matches('.');
-    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let name = name
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
@@ -587,8 +740,266 @@ mod tests {
         assert_eq!(file_name("CON"), "_CON");
         assert_eq!(file_name("com1.live"), "_com1.live");
         assert_eq!(file_name("Wait..."), "Wait");
+        assert_eq!(file_name("Wait. ."), "Wait");
+        assert_eq!(file_name("CON .live"), "_CON .live");
         assert_eq!(file_name("..."), "_");
         assert_eq!(file_name(&"x".repeat(300)).len(), 120);
+    }
+    #[test]
+    fn missing_navidrome_cover_is_only_requested_once() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let cover_hits = Arc::new(AtomicUsize::new(0));
+        let hits = cover_hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                let (status, body) = if first.contains("/rest/ping") {
+                    ("200 OK", r#"{"subsonic-response":{"status":"ok"}}"#)
+                } else if first.contains("/rest/getCoverArt") {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    ("404 Not Found", "")
+                } else {
+                    ("404 Not Found", "")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let c = reqwest::Client::builder().no_proxy().build().unwrap();
+        let reg = StreamProxyRegistry::new();
+        let locker: Arc<dyn soranix_core::storage::SecretLocker> =
+            Arc::new(soranix_core::storage::NoopLocker);
+        let services = Services {
+            nd: NavidromeClient::new(root.clone(), locker.clone(), c.clone(), reg.clone()),
+            px: PlexClient::new(root.clone(), locker.clone(), c.clone(), "1.0", Arc::new(|_| {})),
+            rb: RadioClient::new(root.clone(), c.clone(), "1.0", Arc::new(|| {}), None),
+            ti: TuneInClient::new(root.clone(), c.clone(), "1.0", Arc::new(|| {}), None),
+            sc: SoundCloudClient::locked(root.clone(), c.clone(), locker.clone()),
+            jf: JellyfinClient::new(root.clone(), locker.clone(), c.clone(), "1.0"),
+            pd: PandoraClient::new(root.clone(), locker.clone(), c.clone(), Arc::new(|| {}), None),
+            ym: YandexClient::new(root.clone(), root, Some(locker), c.clone()),
+            registry: reg,
+            client: c,
+            rt,
+            server: Default::default(),
+            session: Mutex::new(None),
+            covers: Arc::new(Covers::new(dir.path().join("covers"))),
+            songs: Arc::new(Songs::new(dir.path().join("songs"))),
+            lists: Lists::default(),
+        };
+        let cover_url = format!("{base}/rest/getCoverArt?id=missing");
+        services.rt.block_on(async {
+            services
+                .dispatch(1, "setLogin", vec![json!(base), json!("u"), json!("p"), json!("")])
+                .await
+                .unwrap();
+            assert!(services.fetch(1, &cover_url).await.is_none());
+        });
+        assert_eq!(cover_hits.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    fn untrusted_comment_face_url_is_never_fetched() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        std::thread::spawn(move || {
+            for _ in listener.incoming().flatten() {
+                hits_c.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let c = reqwest::Client::builder().no_proxy().build().unwrap();
+        let reg = StreamProxyRegistry::new();
+        let locker: Arc<dyn soranix_core::storage::SecretLocker> =
+            Arc::new(soranix_core::storage::NoopLocker);
+        let services = Services {
+            nd: NavidromeClient::new(root.clone(), locker.clone(), c.clone(), reg.clone()),
+            px: PlexClient::new(root.clone(), locker.clone(), c.clone(), "1.0", Arc::new(|_| {})),
+            rb: RadioClient::new(root.clone(), c.clone(), "1.0", Arc::new(|| {}), None),
+            ti: TuneInClient::new(root.clone(), c.clone(), "1.0", Arc::new(|| {}), None),
+            sc: SoundCloudClient::locked(root.clone(), c.clone(), locker.clone()),
+            jf: JellyfinClient::new(root.clone(), locker.clone(), c.clone(), "1.0"),
+            pd: PandoraClient::new(root.clone(), locker.clone(), c.clone(), Arc::new(|| {}), None),
+            ym: YandexClient::new(root.clone(), root, Some(locker), c.clone()),
+            registry: reg,
+            client: c,
+            rt,
+            server: Default::default(),
+            session: Mutex::new(None),
+            covers: Arc::new(Covers::new(dir.path().join("covers"))),
+            songs: Arc::new(Songs::new(dir.path().join("songs"))),
+            lists: Lists::default(),
+        };
+        assert!(super::super::ytm::trusted_image_url("https://yt3.ggpht.com/avatar"));
+        services.rt.block_on(async {
+            for bad in [
+                format!("http://{addr}/face.png"),
+                format!("https://{addr}/face.png"),
+                "https://evil.example/face.png".to_string(),
+                "https://user@yt3.ggpht.com/avatar".to_string(),
+                "https://yt3.ggpht.com:8443/avatar".to_string(),
+                "https://.ggpht.com/avatar".to_string(),
+            ] {
+                assert!(services.face(&bad).await.is_none(), "{bad}");
+            }
+        });
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+    #[test]
+    fn local_network_cover_urls_are_refused_for_public_services_and_wrong_jellyfin_origins() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        std::thread::spawn(move || {
+            for _ in listener.incoming().flatten() {
+                hits_c.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let c = reqwest::Client::builder().no_proxy().build().unwrap();
+        let reg = StreamProxyRegistry::new();
+        let locker: Arc<dyn soranix_core::storage::SecretLocker> =
+            Arc::new(soranix_core::storage::NoopLocker);
+        let services = Services {
+            nd: NavidromeClient::new(root.clone(), locker.clone(), c.clone(), reg.clone()),
+            px: PlexClient::new(root.clone(), locker.clone(), c.clone(), "1.0", Arc::new(|_| {})),
+            rb: RadioClient::new(root.clone(), c.clone(), "1.0", Arc::new(|| {}), None),
+            ti: TuneInClient::new(root.clone(), c.clone(), "1.0", Arc::new(|| {}), None),
+            sc: SoundCloudClient::locked(root.clone(), c.clone(), locker.clone()),
+            jf: JellyfinClient::new(root.clone(), locker.clone(), c.clone(), "1.0"),
+            pd: PandoraClient::new(root.clone(), locker.clone(), c.clone(), Arc::new(|| {}), None),
+            ym: YandexClient::new(root.clone(), root, Some(locker), c.clone()),
+            registry: reg,
+            client: c,
+            rt,
+            server: Default::default(),
+            session: Mutex::new(None),
+            covers: Arc::new(Covers::new(dir.path().join("covers"))),
+            songs: Arc::new(Songs::new(dir.path().join("songs"))),
+            lists: Lists::default(),
+        };
+        assert!(is_public_url(&url::Url::parse("https://i.scdn.co/image/1").unwrap()));
+        for bad in [
+            "http://127.0.0.1:8889/cover.png",
+            "http://localhost:8889/cover.png",
+            "http://foo.localhost/cover.png",
+            "http://router.local/cover.png",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/cover.png",
+            "http://192.168.1.1/cover.png",
+            "http://100.64.0.1/cover.png",
+            "http://[::1]:8889/cover.png",
+            "http://[::ffff:127.0.0.1]/cover.png",
+            "http://[fe80::1]/cover.png",
+            "http://[fc00::1]/cover.png",
+        ] {
+            assert!(!is_public_url(&url::Url::parse(bad).unwrap()), "{bad}");
+        }
+        let local_cover = format!("http://{addr}/cover.png");
+        services.rt.block_on(async {
+            for svc in [3, 4, 5, 6, super::super::YT, super::super::SP, JF, YM] {
+                assert!(services.fetch(svc, &local_cover).await.is_none(), "svc {svc}");
+            }
+        });
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+    #[test]
+    fn redirect_to_local_network_is_never_followed() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let trap_addr = trap.local_addr().unwrap();
+        let trap_hits = Arc::new(AtomicUsize::new(0));
+        let hits = trap_hits.clone();
+        std::thread::spawn(move || {
+            for _ in trap.incoming().flatten() {
+                hits.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let hop = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let hop_base = url::Url::parse(&format!("http://{}", hop.local_addr().unwrap())).unwrap();
+        std::thread::spawn(move || {
+            for mut stream in hop.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                let resp = if first.contains(" /to-trap ") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/secret.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else if first.contains(" /to-ok ") {
+                    "HTTP/1.1 302 Found\r\nLocation: /ok.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        .to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let hop_origin = hop_base.origin();
+        let client = no_redirect_client();
+        rt.block_on(async {
+            let allow = |u: &url::Url| u.origin() == hop_origin || is_public_url(u);
+            let bad = fetch_checked(
+                &client,
+                hop_base.join("/to-trap").unwrap(),
+                None,
+                None,
+                1024,
+                std::time::Duration::from_secs(5),
+                &allow,
+            )
+            .await;
+            assert!(bad.is_none());
+            let good = fetch_checked(
+                &client,
+                hop_base.join("/to-ok").unwrap(),
+                None,
+                None,
+                1024,
+                std::time::Duration::from_secs(5),
+                &allow,
+            )
+            .await;
+            assert_eq!(good.as_deref(), Some(&b"ok"[..]));
+        });
+        assert_eq!(trap_hits.load(Ordering::SeqCst), 0);
     }
     #[test]
     fn errors_are_told_without_addresses() {

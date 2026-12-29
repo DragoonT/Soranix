@@ -13,7 +13,7 @@ use librespot_playback::{
     mixer::NoOpVolume,
     player::{Player, PlayerEvent},
 };
-use std::path::Path;
+use std::{collections::VecDeque, path::Path};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
@@ -69,6 +69,41 @@ pub(super) enum LibrespotUiEvent {
     Unavailable(u64),
     Playing(u64),
     Paused(u64),
+}
+
+fn player_event(c: &mut LibrespotClock, ev: PlayerEvent, play_id: u64) -> Option<LibrespotUiEvent> {
+    match ev {
+        PlayerEvent::Playing { position_ms, .. }
+        | PlayerEvent::PositionCorrection { position_ms, .. }
+        | PlayerEvent::PositionChanged { position_ms, .. } => {
+            let was_playing = c.playing;
+            c.playing = true;
+            c.position_ms = position_ms as u64;
+            c.updated_at = Instant::now();
+            (!was_playing).then_some(LibrespotUiEvent::Playing(play_id))
+        }
+        PlayerEvent::Seeked { position_ms, .. } => {
+            c.position_ms = position_ms as u64;
+            c.updated_at = Instant::now();
+            None
+        }
+        PlayerEvent::Paused { position_ms, .. } => {
+            c.playing = false;
+            c.position_ms = position_ms as u64;
+            c.updated_at = Instant::now();
+            Some(LibrespotUiEvent::Paused(play_id))
+        }
+        PlayerEvent::EndOfTrack { .. } => {
+            c.playing = false;
+            Some(LibrespotUiEvent::EndOfTrack(play_id))
+        }
+        PlayerEvent::Unavailable { .. } => {
+            c.active = false;
+            c.playing = false;
+            Some(LibrespotUiEvent::Unavailable(play_id))
+        }
+        _ => None,
+    }
 }
 
 struct GstPcmSink {
@@ -146,14 +181,57 @@ impl Sink for GstPcmSink {
 
 type UiCallback = Box<dyn Fn(LibrespotUiEvent) + Send + Sync>;
 
+#[derive(Default)]
+struct PlayRequests {
+    pending: VecDeque<Option<u64>>,
+    current: Option<(u64, u64)>,
+}
+
+impl PlayRequests {
+    fn load(&mut self, play_id: u64) {
+        self.current = None;
+        self.pending.push_back(Some(play_id));
+    }
+
+    fn stop(&mut self) {
+        self.current = None;
+        // Keep the slot so its acknowledgement can't be mistaken for a later load's.
+        if let Some(last) = self.pending.back_mut() {
+            *last = None;
+        }
+    }
+
+    fn for_event(&mut self, ev: &PlayerEvent) -> Option<u64> {
+        let backend_id = match ev {
+            // Librespot acknowledges every load in command order, including a repeated URI.
+            PlayerEvent::PlayRequestIdChanged { play_request_id } => {
+                let play_id = self.pending.pop_front().flatten();
+                if self.pending.is_empty() {
+                    self.current = play_id.map(|id| (*play_request_id, id));
+                }
+                return None;
+            }
+            PlayerEvent::PositionChanged { play_request_id, .. } => *play_request_id,
+            _ => ev.get_play_request_id()?,
+        };
+        let (current, play_id) = self.current?;
+        (backend_id == current).then_some(play_id)
+    }
+}
+
+struct NativePlayer {
+    player: Arc<Player>,
+    requests: Arc<Mutex<PlayRequests>>,
+}
+
 pub(super) struct LibrespotEngine {
     appsrc_slot: Arc<Mutex<Option<gst::Element>>>,
     stop_flag: Arc<AtomicBool>,
+    epoch: AtomicU64,
     pub clock: Arc<Mutex<LibrespotClock>>,
-    active_play_id: Arc<AtomicU64>,
     connect_lock: tokio::sync::Mutex<()>,
     session: Mutex<Option<Session>>,
-    player: Mutex<Option<Arc<Player>>>,
+    player: Mutex<Option<NativePlayer>>,
     ui_cb: Arc<Mutex<Option<UiCallback>>>,
 }
 
@@ -162,13 +240,17 @@ impl LibrespotEngine {
         Self {
             appsrc_slot,
             stop_flag: Arc::new(AtomicBool::new(false)),
+            epoch: AtomicU64::new(0),
             clock: Arc::new(Mutex::new(LibrespotClock::default())),
-            active_play_id: Arc::new(AtomicU64::new(0)),
             connect_lock: tokio::sync::Mutex::new(()),
             session: Mutex::new(None),
             player: Mutex::new(None),
             ui_cb: Arc::new(Mutex::new(None)),
         }
+    }
+
+    fn is_current_epoch(&self, epoch: u64) -> bool {
+        self.epoch.load(Ordering::SeqCst) == epoch
     }
 
     pub fn is_active(&self) -> bool {
@@ -208,7 +290,11 @@ impl LibrespotEngine {
         access_token: &str,
         cache_dir: &Path,
     ) -> std::result::Result<bool, String> {
+        let epoch = self.epoch.load(Ordering::SeqCst);
         let _guard = self.connect_lock.lock().await;
+        if !self.is_current_epoch(epoch) {
+            return Err("Spotify disconnected".into());
+        }
         if let Some(existing) = self.session.lock().unwrap().clone() {
             if !existing.is_invalid() && self.player.lock().unwrap().is_some() {
                 return Ok(existing
@@ -273,6 +359,11 @@ impl LibrespotEngine {
             session.shutdown();
             return Ok(false);
         }
+        if !self.is_current_epoch(epoch) {
+            session.shutdown();
+            let _ = std::fs::remove_file(cache_dir.join("credentials.json"));
+            return Err("Spotify disconnected".into());
+        }
 
         let player_config = PlayerConfig {
             bitrate: Bitrate::Bitrate320,
@@ -290,7 +381,8 @@ impl LibrespotEngine {
 
         let mut events = player.get_player_event_channel();
         let clock = self.clock.clone();
-        let active_pid = self.active_play_id.clone();
+        let requests = Arc::new(Mutex::new(PlayRequests::default()));
+        let event_requests = requests.clone();
         let ui_cb = self.ui_cb.clone();
         tokio::spawn(async move {
             let emit = |ev: LibrespotUiEvent| {
@@ -299,58 +391,35 @@ impl LibrespotEngine {
                 }
             };
             while let Some(ev) = events.recv().await {
-                match ev {
-                    PlayerEvent::Playing { position_ms, .. }
-                    | PlayerEvent::PositionCorrection { position_ms, .. }
-                    | PlayerEvent::PositionChanged { position_ms, .. }
-                    | PlayerEvent::Seeked { position_ms, .. } => {
-                        let was_playing = {
-                            let mut c = clock.lock().unwrap();
-                            let prev = c.playing;
-                            c.playing = true;
-                            c.position_ms = position_ms as u64;
-                            c.updated_at = Instant::now();
-                            prev
-                        };
-                        if !was_playing {
-                            emit(LibrespotUiEvent::Playing(active_pid.load(Ordering::SeqCst)));
-                        }
-                    }
-                    PlayerEvent::Paused { position_ms, .. } => {
-                        {
-                            let mut c = clock.lock().unwrap();
-                            c.playing = false;
-                            c.position_ms = position_ms as u64;
-                            c.updated_at = Instant::now();
-                        }
-                        emit(LibrespotUiEvent::Paused(active_pid.load(Ordering::SeqCst)));
-                    }
-                    PlayerEvent::EndOfTrack { .. } => {
-                        {
-                            let mut c = clock.lock().unwrap();
-                            c.playing = false;
-                        }
-                        emit(LibrespotUiEvent::EndOfTrack(
-                            active_pid.load(Ordering::SeqCst),
-                        ));
-                    }
-                    PlayerEvent::Unavailable { .. } => {
-                        {
-                            let mut c = clock.lock().unwrap();
-                            c.active = false;
-                            c.playing = false;
-                        }
-                        emit(LibrespotUiEvent::Unavailable(
-                            active_pid.load(Ordering::SeqCst),
-                        ));
-                    }
-                    _ => {}
+                let event = {
+                    let mut requests = event_requests.lock().unwrap();
+                    let Some(id) = requests.for_event(&ev) else { continue };
+                    player_event(&mut clock.lock().unwrap(), ev, id)
+                };
+                if let Some(event) = event {
+                    emit(event);
                 }
             }
         });
 
-        *self.session.lock().unwrap() = Some(session);
-        *self.player.lock().unwrap() = Some(player);
+        let previous = {
+            let mut slot = self.player.lock().unwrap();
+            let mut sess = self.session.lock().unwrap();
+            if !self.is_current_epoch(epoch) {
+                drop(sess);
+                drop(slot);
+                player.stop();
+                session.shutdown();
+                let _ = std::fs::remove_file(cache_dir.join("credentials.json"));
+                return Err("Spotify disconnected".into());
+            }
+            if let Some(old) = slot.as_ref() {
+                old.requests.lock().unwrap().stop();
+            }
+            *sess = Some(session);
+            slot.replace(NativePlayer { player, requests })
+        };
+        drop(previous);
         Ok(true)
     }
 
@@ -361,14 +430,13 @@ impl LibrespotEngine {
         play_id: u64,
     ) -> std::result::Result<(), String> {
         let uri = SpotifyUri::from_uri(uri_str).map_err(|e| format!("Invalid Spotify URI: {e}"))?;
-        let player = self
-            .player
-            .lock()
-            .unwrap()
-            .clone()
+        let slot = self.player.lock().unwrap();
+        let player = slot
+            .as_ref()
             .ok_or_else(|| "librespot player not initialized".to_string())?;
+        let mut requests = player.requests.lock().unwrap();
+        requests.load(play_id);
         self.stop_flag.store(false, Ordering::SeqCst);
-        self.active_play_id.store(play_id, Ordering::SeqCst);
         {
             let mut c = self.clock.lock().unwrap();
             c.active = true;
@@ -377,13 +445,13 @@ impl LibrespotEngine {
             c.duration_ms = duration_ms;
             c.updated_at = Instant::now();
         }
-        player.load(uri, true, 0);
+        player.player.load(uri, true, 0);
         Ok(())
     }
 
     pub fn pause(&self) {
-        if let Some(p) = self.player.lock().unwrap().clone() {
-            p.pause();
+        if let Some(p) = self.player.lock().unwrap().as_ref() {
+            p.player.pause();
         }
         let mut c = self.clock.lock().unwrap();
         if c.playing {
@@ -397,8 +465,8 @@ impl LibrespotEngine {
 
     pub fn resume(&self) {
         self.stop_flag.store(false, Ordering::SeqCst);
-        if let Some(p) = self.player.lock().unwrap().clone() {
-            p.play();
+        if let Some(p) = self.player.lock().unwrap().as_ref() {
+            p.player.play();
         }
         let mut c = self.clock.lock().unwrap();
         c.playing = true;
@@ -406,8 +474,8 @@ impl LibrespotEngine {
     }
 
     pub fn seek(&self, pos_ms: u32) {
-        if let Some(p) = self.player.lock().unwrap().clone() {
-            p.seek(pos_ms);
+        if let Some(p) = self.player.lock().unwrap().as_ref() {
+            p.player.seek(pos_ms);
         }
         let mut c = self.clock.lock().unwrap();
         c.position_ms = pos_ms as u64;
@@ -416,8 +484,10 @@ impl LibrespotEngine {
 
     pub fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
-        if let Some(p) = self.player.lock().unwrap().clone() {
-            p.stop();
+        let slot = self.player.lock().unwrap();
+        if let Some(p) = slot.as_ref() {
+            p.requests.lock().unwrap().stop();
+            p.player.stop();
         }
         let mut c = self.clock.lock().unwrap();
         c.active = false;
@@ -427,9 +497,13 @@ impl LibrespotEngine {
     }
 
     pub fn disconnect(&self, cache_dir: &Path) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         self.stop();
-        self.player.lock().unwrap().take();
-        if let Some(s) = self.session.lock().unwrap().take() {
+        let old_session = {
+            let _old_player = self.player.lock().unwrap().take();
+            self.session.lock().unwrap().take()
+        };
+        if let Some(s) = old_session {
             s.shutdown();
         }
         let _ = std::fs::remove_file(cache_dir.join("credentials.json"));
@@ -439,6 +513,50 @@ impl LibrespotEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paused_seek_moves_the_position_without_starting_the_clock() {
+        let mut clock = LibrespotClock {
+            active: true,
+            ..Default::default()
+        };
+        let track_id = SpotifyUri::from_uri("spotify:track:4iV5W9uYEdYUVa79Axb7Rh").unwrap();
+        let event = PlayerEvent::Seeked {
+            play_request_id: 1,
+            track_id,
+            position_ms: 9000,
+        };
+        assert!(player_event(&mut clock, event, 7).is_none());
+        assert!(!clock.playing);
+        assert_eq!(clock.position_ms, 9000);
+    }
+
+    #[test]
+    fn old_native_events_cannot_end_a_new_request_for_the_same_track() {
+        let uri = SpotifyUri::from_uri("spotify:track:4iV5W9uYEdYUVa79Axb7Rh").unwrap();
+        let changed = |play_request_id| PlayerEvent::PlayRequestIdChanged { play_request_id };
+        let end = |play_request_id| PlayerEvent::EndOfTrack {
+            play_request_id,
+            track_id: uri.clone(),
+        };
+        let mut requests = PlayRequests::default();
+        requests.load(7);
+        requests.for_event(&changed(0));
+        assert_eq!(requests.for_event(&end(0)), Some(7));
+
+        requests.load(8);
+        assert_eq!(requests.for_event(&end(0)), None);
+        requests.stop();
+        requests.load(9);
+        requests.for_event(&changed(1));
+        assert_eq!(requests.for_event(&end(1)), None);
+        requests.for_event(&changed(2));
+        assert_eq!(requests.for_event(&end(0)), None);
+        assert_eq!(requests.for_event(&end(2)), Some(9));
+
+        requests.stop();
+        assert_eq!(requests.for_event(&end(2)), None);
+    }
 
     #[test]
     fn clock_interpolates_and_clamps_to_duration() {
@@ -465,5 +583,24 @@ mod tests {
         assert!(SpotifyUri::from_uri("spotify:track:4iV5W9uYEdYUVa79Axb7Rh").is_ok());
         assert!(SpotifyUri::from_uri("spotify:episode:512ojhOuo1ktJprKbVcKyQ").is_ok());
         assert!(SpotifyUri::from_uri("https://example.com/bad").is_err());
+    }
+
+    #[tokio::test]
+    async fn disconnect_cancels_an_in_flight_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = LibrespotEngine::new(Arc::new(Mutex::new(None)));
+        let hold = engine.connect_lock.lock().await;
+        let fut = engine.ensure_connected("", dir.path());
+        tokio::pin!(fut);
+        tokio::select! {
+            biased;
+            res = &mut fut => panic!("connect should wait for lock: {res:?}"),
+            () = std::future::ready(()) => {}
+        }
+        engine.disconnect(dir.path());
+        drop(hold);
+        let err = fut.await.unwrap_err();
+        assert_eq!(err, "Spotify disconnected");
+        assert!(!engine.is_active());
     }
 }

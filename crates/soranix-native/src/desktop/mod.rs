@@ -109,6 +109,8 @@ pub(super) struct SavedTrack {
     pub station: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact_video: bool,
 }
 impl SavedTrack {
     pub fn from_track(t: &Track) -> Self {
@@ -129,6 +131,7 @@ impl SavedTrack {
             },
             station: t.station.clone(),
             artists: t.artists.clone(),
+            exact_video: t.exact_video,
         }
     }
     pub fn to_track(&self) -> Option<Track> {
@@ -149,6 +152,7 @@ impl SavedTrack {
             cover: self.cover.clone(),
             station: self.station.clone(),
             artists: self.artists.clone(),
+            exact_video: self.exact_video,
             uri,
             ..Track::empty()
         })
@@ -165,16 +169,34 @@ pub(super) struct MixedPlaylist {
 #[serde(default)]
 struct SavedQueue {
     tracks: Vec<SavedTrack>,
-    /// The list from the library that plays instead of the playlist.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    apart: Vec<SavedTrack>,
+    /// The active Library list. It can be empty after Clear playlist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apart: Option<Vec<SavedTrack>>,
 }
 
-#[derive(Serialize, Deserialize)]
+impl SavedQueue {
+    fn from_queues(queue: &Queue, own: Option<&Queue>) -> Self {
+        let kept = |q: &Queue| q.tracks.iter().map(SavedTrack::from_track).collect();
+        Self {
+            tracks: kept(own.unwrap_or(queue)),
+            apart: own.map(|_| kept(queue)),
+        }
+    }
+
+    fn restore(self, queue: &mut Queue) -> Option<Queue> {
+        let songs = |list: &[SavedTrack]| list.iter().filter_map(SavedTrack::to_track).collect();
+        queue.replace(songs(&self.tracks));
+        let apart = Queue::beside(queue, songs(&self.apart?));
+        Some(std::mem::replace(queue, apart))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
     /// Where the playlist was: the row and, with "resume" on, the position in milliseconds.
     place: Option<(usize, u64)>,
+    playlist_up_next: bool,
     repeat_one: bool,
     /// The version whose news were shown.
     seen_version: String,
@@ -260,6 +282,8 @@ struct Settings {
     repeat: bool,
     service: usize,
     spotify_client_id: String,
+    #[cfg(windows)]
+    spotify_setup: Option<soloist::SetupProgress>,
     spotify_refused_builtin: String,
     spotify_free: bool,
     /// Where downloads go, as MP3 or as they come, and whether a playlist file is made.
@@ -303,6 +327,7 @@ impl Default for Settings {
             small_hidden: false,
             small_place: None,
             place: None,
+            playlist_up_next: false,
             repeat_one: false,
             seen_version: String::new(),
             update_later: None,
@@ -371,6 +396,8 @@ impl Default for Settings {
             repeat: false,
             service: 0,
             spotify_client_id: String::new(),
+            #[cfg(windows)]
+            spotify_setup: None,
             spotify_refused_builtin: String::new(),
             spotify_free: true,
             folders: vec![],
@@ -570,10 +597,10 @@ impl Player {
             return;
         };
         own.like(&self.queue);
-        if self.state() != State::Null {
-            if let Some(now) = self.queue.current() {
-                own.hold(now.clone())
-            }
+        if let Some(now) = self.queue.current().filter(|_| self.state() != State::Null) {
+            own.hold(now.clone());
+        } else {
+            own.settle();
         }
         self.queue = own
     }
@@ -602,7 +629,7 @@ impl Player {
     fn shown_time(&self) -> (u64, u64) {
         let (pos, len) = match (self.state(), self.queue.current()) {
             // Stopped: the song is known already.
-            (State::Null, Some(t)) => (0, (t.dur * 1_000_000).max(1)),
+            (State::Null, Some(t)) => (0, t.dur.saturating_mul(1_000_000).max(1)),
             _ => self.time(),
         };
         match self.seek {
@@ -623,6 +650,37 @@ fn ended_early(heard: (u64, u64), known: u64) -> Option<u64> {
     };
     (at > 0 && len > 20_000 && at + 10_000 < len).then_some(at)
 }
+
+/// Whether an EOS arrived before a pending YouTube seek reached the end of the song.
+fn seek_cut_short(to: u64, len: u64, known: u64, position: Option<u64>) -> bool {
+    // An end near the requested time only counts if playback was also near the end.
+    let at = position.map_or(to, |pos| pos.min(to)) / 1_000_000;
+    let len = len / 1_000_000;
+    let len = match (len, known) {
+        (0, known) => known,
+        (len, 0) => len,
+        (len, known) => len.min(known),
+    };
+    len > 20_000 && at + 10_000 < len
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveryPhase {
+    Resolving,
+    Preroll,
+    Seeking,
+}
+
+#[derive(Clone, Copy)]
+struct Recovery {
+    to: u64,
+    len: u64,
+    phase: RecoveryPhase,
+}
+
+fn reached_seek(pos: Option<u64>, to: u64) -> bool {
+    pos.is_some_and(|pos| pos.abs_diff(to) <= 250_000_000)
+}
 #[test]
 fn an_end_in_the_middle_is_none() {
     let s = |at: u64, len: u64| (at * 1_000_000_000, len * 1_000_000_000);
@@ -638,6 +696,29 @@ fn an_end_in_the_middle_is_none() {
     // Jingles, and what never played.
     assert_eq!(ended_early(s(2, 15), 15_000), None);
     assert_eq!(ended_early((0, 0), 200_000), None);
+}
+#[test]
+fn the_stopped_player_can_show_an_extreme_track_duration() {
+    let mut player = Player::for_tests();
+    player.queue.replace(vec![
+        Track { dur: u64::MAX, ..Track::empty() },
+        Track { dur: 1_000, ..Track::empty() },
+    ]);
+    assert_eq!(player.shown_time(), (0, u64::MAX));
+    assert_eq!(player.queue.duration(), u64::MAX);
+}
+
+#[test]
+fn a_youtube_seek_cut_short_by_eos_still_recovers() {
+    let ns = |secs: u64| secs * 1_000_000_000;
+    assert!(seek_cut_short(0, ns(200), 200_000, None));
+    assert!(seek_cut_short(ns(60), ns(200), 200_000, None));
+    assert!(seek_cut_short(ns(60), 0, 200_000, None));
+    assert!(!seek_cut_short(ns(195), ns(200), 200_000, None));
+    assert!(!seek_cut_short(ns(195), ns(200), 200_000, Some(ns(200))));
+    assert!(!seek_cut_short(ns(5), ns(15), 15_000, Some(ns(1))));
+    assert!(!seek_cut_short(ns(60), 0, 0, None));
+    assert!(seek_cut_short(ns(195), ns(200), 200_000, Some(ns(60))));
 }
 struct App {
     crash_session: Option<Rc<crash::Session>>,
@@ -729,12 +810,17 @@ struct App {
     css: gtk::CssProvider,
     lib: library::Library,
     playlist: Table,
+    playlist_view: gtk::Stack,
+    up_next: std::cell::OnceCell<lists::Upcoming>,
     media_serial: Cell<u64>,
     media_asked: Cell<Option<media::Asked>>,
     limit_says: RefCell<Option<String>>,
     limit_saved: Cell<bool>,
     play_id: Cell<u64>,
     play_retry: Cell<u8>,
+    yt_recovery: Cell<Option<Recovery>>,
+    yt_seek: Cell<Option<(u64, u64, std::time::Instant)>>,
+    yt_resolve: RefCell<Option<tokio::task::AbortHandle>>,
     /// The last place of the song that was heard, and the song's length, in nanoseconds.
     heard: Cell<(u64, u64)>,
     /// What plays is a song that was kept.
@@ -744,8 +830,7 @@ struct App {
     failures: Cell<u32>,
     /// Where the next song has to start, in milliseconds.
     resume_at: Cell<Option<u64>>,
-    /// What was last written to disk: the settings' digest and the playlist's version.
-    saved: Cell<(u64, u64)>,
+    saved: RefCell<saved::Writer>,
     progress: RefCell<Option<glib::SourceId>>,
 }
 impl App {
@@ -780,6 +865,7 @@ impl App {
         if let Some(i) = now.filter(|_| follow && now != before) {
             self.playlist.select(i)
         }
+        self.refresh_up_next(&p.queue);
         drop(p);
         self.redraw()
     }
@@ -808,7 +894,11 @@ impl App {
             let next = Queue::beside(&p.queue, vec![]);
             let was = std::mem::replace(&mut p.queue, next);
             if p.own.is_none() {
-                p.own.insert(was).settle()
+                let own = p.own.insert(was);
+                // Keep the next slot while the Library list can still play over it.
+                if own.place().is_none() {
+                    own.settle();
+                }
             }
         }
         self.play_list(tracks, index)
@@ -893,6 +983,11 @@ impl App {
         });
     }
     fn stop(self: &Rc<Self>) {
+        self.yt_recovery.take();
+        self.yt_seek.take();
+        if let Some(job) = self.yt_resolve.take() {
+            job.abort();
+        }
         let flow = self.catalog.sp_flow.get();
         if flow != Flow::Song {
             self.stop_librespot();
@@ -936,11 +1031,28 @@ impl App {
     }
     /// Once a song really plays: go to where it was left, and forget earlier failures.
     fn settle(self: &Rc<Self>) {
+        if self.yt_recovery.get().is_some() {
+            return;
+        }
         #[cfg(windows)]
         self.soloist_line_up();
         let (pos, len) = self.p.borrow().time();
-        if pos > 0 {
-            self.heard.set((pos, len))
+        if self.youtube_active() {
+            let (actual, duration, ready) = {
+                let p = self.p.borrow();
+                let (actual, duration) = p.a.confirmed_time();
+                (actual, duration, self.yt_seek.get().is_none() || p.a.prerolled())
+            };
+            if let Some(actual) = actual.filter(|_| {
+                ready && self.yt_seek.get().is_none_or(|(to, _, _)| reached_seek(actual, to))
+            }) {
+                self.yt_seek.take();
+                if actual > 0 {
+                    self.heard.set((actual, duration.unwrap_or(len)));
+                }
+            }
+        } else if pos > 0 {
+            self.heard.set((pos, len));
         }
         if pos > 1_000_000_000 && self.live_from.get().is_none() {
             self.live_from.set(Some(std::time::Instant::now()));
@@ -977,22 +1089,29 @@ impl App {
         self.failures.set(n);
         let more = self.p.borrow().queue.goes_on();
         self.stop();
+        let text = popup::tr(self.language(), why);
         // (after YouTube's check every other song would fail as well)
         if !more || n >= 5 || why == ytm::ROBOT {
             self.failures.set(0);
-            self.status(why);
+            self.status(&text);
             return;
         }
         self.p.borrow_mut().starting = Some(std::time::Instant::now());
-        self.status(&format!("{why} Going on with the next song…"));
+        let next = popup::tr(self.language(), "Going on with the next song…");
+        self.status(&format!("{text} {next}"));
         let id = self.play_id.get();
         let a = self.clone();
         glib::timeout_add_local_once(Duration::from_millis(1500), move || {
             if a.play_id.get() == id {
                 // (not `advance`: the user didn't skip it)
                 a.resume_at.set(None);
-                a.p.borrow_mut().queue.advance(false, false);
-                a.play()
+                if a.p.borrow_mut().queue.skip_broken() {
+                    a.play()
+                } else {
+                    a.failures.set(0);
+                    a.p.borrow_mut().starting = None;
+                    a.recolor();
+                }
             }
         });
     }
@@ -1003,7 +1122,7 @@ impl App {
             return false;
         };
         let _ = self.p.borrow_mut().a.set(State::Null);
-        self.services.songs.forget(t.service, &t.id);
+        self.services.songs.forget(t.service, &t.id, t.exact_video);
         if at > 2000 && self.resume_at.get().is_none() {
             self.resume_at.set(Some(at))
         }
@@ -1013,18 +1132,51 @@ impl App {
     /// The sound ended. When that was in the middle of the song, the connection was cut: it goes
     /// on from there. (A server that doesn't tell the size of a song gives a plain end then.)
     fn broke_off(self: &Rc<Self>) -> bool {
-        let (service, at) = {
+        if let Some(recovery) = self.yt_recovery.get() {
+            if recovery.phase != RecoveryPhase::Resolving {
+                self.recover_youtube(recovery.to, recovery.len);
+            }
+            return true;
+        }
+        if let Some((to, len, _)) = self.yt_seek.get() {
+            let playback = {
+                let p = self.p.borrow();
+                (p.external.is_none() && p.librespot_clock.is_none() && !p.a.is_live())
+                    .then(|| p.queue.current().filter(|t| t.service == YT && !t.live()).map(|t| t.dur))
+                    .flatten()
+                    .map(|known| (known, p.a.confirmed_time().0))
+            };
+            if let Some((known, position)) = playback {
+                if seek_cut_short(to, len, known, position) {
+                    self.recover_youtube(to, len);
+                    return true;
+                }
+                return false;
+            }
+        }
+        let (service, at, len) = {
             let p = self.p.borrow();
             if p.external.is_some() || p.librespot_clock.is_some() || p.a.is_live() {
                 return false;
             }
             // (the length that a file on this computer tells is often wrong)
             let song = p.queue.current().filter(|t| t.service != 0 && !t.live());
-            let Some(at) = song.and_then(|t| ended_early(self.heard.get(), t.dur)) else {
+            let time = if song.is_some_and(|t| t.service == YT) {
+                let (pos, len) = p.a.confirmed_time();
+                (pos.filter(|&pos| pos > 0).unwrap_or(self.heard.get().0), len.unwrap_or(self.heard.get().1))
+            } else {
+                self.heard.get()
+            };
+            let Some(at) = song.and_then(|t| ended_early(time, t.dur)) else {
                 return false;
             };
-            (song.map_or(0, |t| t.service), at)
+            (song.map_or(0, |t| t.service), at, time.1)
         };
+        if service == YT {
+            let (to, len) = self.yt_seek.get().map_or((at * 1_000_000, len), |(to, len, _)| (to, len));
+            self.recover_youtube(to, len);
+            return true;
+        }
         let again = if self.from_disk.take() {
             self.not_from_disk(at)
         } else {
@@ -1035,6 +1187,143 @@ impl App {
         diary(&format!("a song of service {service} was over after {} of {len} s: {then}", at / 1000));
         again
     }
+    fn youtube_active(&self) -> bool {
+        let p = self.p.borrow();
+        p.a.state != State::Null && p.queue.current().is_some_and(|t| t.service == YT)
+    }
+    fn seek_youtube(self: &Rc<Self>, f: f64) {
+        let len = self.yt_recovery.get().map_or_else(
+            || self.p.borrow().time().1,
+            |r| r.len,
+        );
+        if len <= 1 {
+            return;
+        }
+        let to = (len as f64 * f) as u64;
+        if let Some(mut r) = self.yt_recovery.get() {
+            r.to = to;
+            if r.phase == RecoveryPhase::Seeking {
+                r.phase = RecoveryPhase::Preroll;
+            }
+            self.yt_recovery.set(Some(r));
+            self.p.borrow().a.show_jump(to, len);
+            return;
+        }
+        let since = std::time::Instant::now();
+        self.yt_seek.set(Some((to, len, since)));
+        if !self.p.borrow().a.seek(f) {
+            self.recover_youtube(to, len);
+            return;
+        }
+        let (a, id) = (Rc::downgrade(self), self.play_id.get());
+        glib::timeout_add_local(Duration::from_millis(200), move || {
+            if let Some(a) = a.upgrade().filter(|a| a.play_id.get() == id
+                && a.yt_seek.get().is_some_and(|(_, _, asked)| asked == since))
+            {
+                let arrived = {
+                    let p = a.p.borrow();
+                    p.a.prerolled() && reached_seek(p.a.confirmed_time().0, to)
+                };
+                if arrived {
+                    a.yt_seek.take();
+                    let actual = a.p.borrow().a.confirmed_time().0.unwrap_or(to);
+                    a.heard.set((actual, len));
+                } else if since.elapsed() >= Duration::from_secs(12) {
+                    a.recover_youtube(to, len);
+                } else {
+                    return glib::ControlFlow::Continue;
+                }
+            }
+            glib::ControlFlow::Break
+        });
+    }
+    fn recover_youtube(self: &Rc<Self>, to: u64, len: u64) {
+        if self.yt_recovery.get().is_some_and(|r| r.phase == RecoveryPhase::Resolving) {
+            return;
+        }
+        let Some(track) = self.p.borrow().queue.current().cloned().filter(|t| t.service == YT) else {
+            return;
+        };
+        let len = if len > 1 { len } else { track.dur.saturating_mul(1_000_000) };
+        let attempt = self.play_retry.get() + 1;
+        if attempt > 2 {
+            self.song_failed("Playback failed.");
+            return;
+        }
+        self.play_retry.set(attempt);
+        self.yt_seek.take();
+        self.now.cancel_swap();
+        let video = self.now.movie.borrow().clone().unwrap_or_else(|| track.id.clone());
+        if self.from_disk.take() {
+            self.services.songs.forget(track.service, &track.id, track.exact_video);
+        }
+        self.yt_recovery.set(Some(Recovery { to, len, phase: RecoveryPhase::Resolving }));
+        self.p.borrow_mut().a.wait_for_stream(to, len);
+        self.status(&popup::tr(self.language(), "Retrying stream…"));
+        let (a, id) = (Rc::downgrade(self), self.play_id.get());
+        let job = self.services.rt.spawn(async move { ytm::stream_fallback(&video, attempt).await });
+        self.yt_resolve.replace(Some(job.abort_handle()));
+        glib::MainContext::default().spawn_local(async move {
+            let Ok(uri) = job.await else { return };
+            let Some(a) = a.upgrade().filter(|a| a.play_id.get() == id) else { return };
+            a.yt_resolve.take();
+            let Some(mut r) = a.yt_recovery.get() else {
+                return;
+            };
+            r.phase = RecoveryPhase::Preroll;
+            a.yt_recovery.set(Some(r));
+            let loaded = uri.is_some_and(|uri| a.p.borrow_mut().a.load_at(uri.as_str(), r.to, r.len).is_ok());
+            if !loaded {
+                a.recover_youtube(r.to, r.len);
+                return;
+            }
+            a.await_recovery(id, attempt);
+        });
+    }
+    fn await_recovery(self: &Rc<Self>, id: u64, attempt: u8) {
+        let a = Rc::downgrade(self);
+        let since = std::time::Instant::now();
+        glib::timeout_add_local(Duration::from_millis(40), move || {
+            let Some(a) = a.upgrade().filter(|a| a.play_id.get() == id && a.play_retry.get() == attempt) else {
+                return glib::ControlFlow::Break;
+            };
+            let Some(mut r) = a.yt_recovery.get() else {
+                return glib::ControlFlow::Break;
+            };
+            if since.elapsed() >= Duration::from_secs(15) {
+                a.recover_youtube(r.to, r.len);
+                return glib::ControlFlow::Break;
+            }
+            if !a.p.borrow().a.prerolled() {
+                return glib::ControlFlow::Continue;
+            }
+            if r.phase == RecoveryPhase::Preroll {
+                if a.p.borrow().a.seek_replacement(r.to) {
+                    r.phase = RecoveryPhase::Seeking;
+                    a.yt_recovery.set(Some(r));
+                    return glib::ControlFlow::Continue;
+                }
+            } else {
+                let (pos, len) = a.p.borrow().a.confirmed_time();
+                if !reached_seek(pos, r.to) {
+                    return glib::ControlFlow::Continue;
+                }
+                let resumed = {
+                    let mut p = a.p.borrow_mut();
+                    let want = p.a.state;
+                    p.a.set(want).is_ok()
+                };
+                if resumed {
+                    a.yt_recovery.take();
+                    a.heard.set((pos.unwrap_or(r.to), len.unwrap_or(r.len)));
+                    a.update_timer();
+                    return glib::ControlFlow::Break;
+                }
+            }
+            a.recover_youtube(r.to, r.len);
+            glib::ControlFlow::Break
+        });
+    }
     /// Gets the sound of this song anew and goes on at `at` (milliseconds). At most twice for a
     /// song; false when there is no use in it.
     fn get_again(self: &Rc<Self>, at: u64) -> bool {
@@ -1044,10 +1333,6 @@ impl App {
             // (one that never made a sound isn't there: asking again only takes time)
             let played = at > 2000 || p.a.player.current_state() >= State::Paused;
             p.queue.current().filter(|_| attempt <= 2).and_then(|t| match t.service {
-                YT => {
-                    let movie = self.now.movie.borrow().clone();
-                    Some((t.clone(), Some(movie.unwrap_or_else(|| t.id.clone()))))
-                }
                 SP => self.catalog.ytm_id(&t.id).map(|vid| (t.clone(), Some(vid))),
                 1 | 2 | 4 | 5 | JF | YM if played && !t.live() => Some((t.clone(), None)),
                 _ => None,
@@ -1172,7 +1457,13 @@ impl App {
             State::Paused => State::Playing,
             _ => return,
         };
-        if p.a.set(next).is_err() {
+        if self.yt_recovery.get().is_some() {
+            p.a.state = next;
+            drop(p);
+            self.update_timer();
+            return;
+        }
+        if p.a.play_state(next).is_err() {
             self.status("Cannot change playback state")
         }
         drop(p);
@@ -1217,15 +1508,19 @@ impl App {
             return;
         }
         self.status("Loading stream…");
+        self.resolve_playback(t);
+    }
+    fn resolve_playback(self: &Rc<Self>, t: Track) {
         let id = self.play_id.get();
         let app = self.clone();
         let s = self.services.clone();
         let video = t.service == YT && self.wants_video();
+        let other_version = (t.service == YT && !t.exact_video).then(|| t.clone());
         let asked = t.id.clone();
         let kept = self.kept_song(&t);
         self.services.task(
             async move {
-                if video {
+                if video && !t.exact_video {
                     if let Some((movie, url)) = ytm::movie_sound(&t).await {
                         return (t, Ok(url), Some(movie));
                     }
@@ -1241,6 +1536,13 @@ impl App {
                 if app.play_id.get() != id {
                     return;
                 }
+                if let Some(original) = other_version.filter(|_| app.wants_video() != video) {
+                    // The picture setting changed while the URI was being fetched. Choose it
+                    // before the sink gets any audio from the earlier choice.
+                    app.resolve_playback(original);
+                    return;
+                }
+                let show_movie = movie.is_some() || t.exact_video;
                 app.now.movie.replace(movie);
                 if matches!(t.service, 1 | JF) || t.service == YT && t.id != asked {
                     if let Some(now) = app.p.borrow_mut().queue.current_mut() {
@@ -1256,8 +1558,10 @@ impl App {
                         t.uri = url;
                         let yt = t.service == YT;
                         app.start(t);
-                        if yt {
+                        if yt && show_movie {
                             app.right_version()
+                        } else if yt && video {
+                            app.flash("NO MUSIC VIDEO FOUND FOR THIS SONG", 2500);
                         }
                     }
                     Err(why) if why == services::EXPIRED => app.pandora_fresh(&t),
@@ -1480,26 +1784,25 @@ impl App {
             },
         );
     }
-    /// Write the settings and the playlist when they differ from what is on disk.
     fn save(&self) {
-        {
-            let p = self.p.borrow();
-            let (digest, version) = self.saved.get();
-            if version != p.lists_version() {
-                let kept = |q: &Queue| q.tracks.iter().map(SavedTrack::from_track).collect();
-                let list = SavedQueue {
-                    tracks: kept(p.own.as_ref().unwrap_or(&p.queue)),
-                    apart: p.own.as_ref().map_or(vec![], |_| kept(&p.queue)),
-                };
-                match serde_json::to_vec(&list)
-                    .map_err(Into::into)
-                    .and_then(|d| soranix_core::storage::write_private_file(&queue_file(), &d))
-                {
-                    Ok(()) => self.saved.set((digest, p.lists_version())),
-                    Err(e) => eprintln!("Playlist: {e}"),
-                }
-            }
+        self.save_state(false);
+    }
+
+    fn save_state(&self, exiting: bool) {
+        let mut saved = self.saved.borrow_mut();
+        if !saved.collect(exiting) {
+            return;
         }
+        let list = {
+            let p = self.p.borrow();
+            let version = p.lists_version();
+            (saved.list_version() != version)
+                .then(|| (SavedQueue::from_queues(&p.queue, p.own.as_ref()), version))
+        };
+        saved.save(&self.services.rt, self.settings_to_save(), list, exiting);
+    }
+
+    fn settings_to_save(&self) -> Settings {
         let mut cfg = self.cfg.borrow_mut();
         let p = self.p.borrow();
         cfg.mini_vis = p.mini_vis;
@@ -1584,27 +1887,14 @@ impl App {
                 }
             }
         }
-        if let Ok(data) = serde_json::to_vec(&*cfg) {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            data.hash(&mut h);
-            let digest = h.finish();
-            let (before, version) = self.saved.get();
-            if digest == before {
-                return;
-            }
-            match soranix_core::storage::write_private_file(&config(), &data) {
-                Ok(()) => self.saved.set((digest, version)),
-                Err(e) => eprintln!("Settings: {e}"),
-            }
-        }
+        cfg.clone()
     }
     fn exit(self: &Rc<Self>) {
         if self.exiting.replace(true) {
             return;
         }
         self.desktop.api.stop_server();
-        self.save();
+        self.save_state(true);
         self.stop();
         if let Some(session) = &self.crash_session {
             session.finish();
@@ -1697,7 +1987,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
     // Another copy may run in another folder.
     for a in &mut args {
-        if let Some(path) = std::path::absolute(&*a).ok().filter(|p| p.is_file()) {
+        if let Some(path) = std::path::absolute(&*a).ok().filter(|p| p.is_file() || p.is_dir()) {
             if let Some(path) = path.to_str() {
                 *a = path.into()
             }
@@ -1745,13 +2035,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     queue.repeat = cfg.repeat;
     queue.one = cfg.repeat_one;
     let (kept, list_hurt) = saved::read::<SavedQueue>(&queue_file());
-    let songs = |list: &[SavedTrack]| list.iter().filter_map(SavedTrack::to_track).collect();
-    queue.replace(songs(&kept.tracks));
-    let mut own = None;
-    if !kept.apart.is_empty() {
-        let apart = Queue::beside(&queue, songs(&kept.apart));
-        own = Some(std::mem::replace(&mut queue, apart))
-    }
+    let own = kept.restore(&mut queue);
     let mut resume_at = None;
     if let Some((row, ms)) = cfg.place {
         queue.select(row);
@@ -1925,17 +2209,22 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         views,
         lib: library::Library::new(),
         playlist: Table::new(false),
+        playlist_view: gtk::Stack::new(),
+        up_next: Default::default(),
         media_serial: Cell::new(0),
         media_asked: Cell::new(None),
         limit_says: RefCell::new(None),
         limit_saved: Cell::new(false),
         play_id: Cell::new(0),
         play_retry: Cell::new(0),
+        yt_recovery: Cell::new(None),
+        yt_seek: Cell::new(None),
+        yt_resolve: Default::default(),
         heard: Default::default(),
         from_disk: Default::default(),
         failures: Cell::new(0),
         resume_at: Cell::new(resume_at),
-        saved: Cell::new((0, list_version)),
+        saved: RefCell::new(saved::Writer::new(list_version)),
         progress: RefCell::new(None),
     });
     bars::known(&app);
@@ -1993,14 +2282,31 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     a.p.borrow_mut().kbps = rate / 1000;
                 }
             }
+            gst::MessageView::Eos(_) if a.p.borrow().a.state == State::Null => {}
             gst::MessageView::Eos(_) if a.station_again() => {}
             gst::MessageView::Eos(_) if a.broke_off() => {}
             gst::MessageView::Eos(_) => a.advance(false, true),
             gst::MessageView::Error(err) => {
-                eprintln!("GStreamer playback error: {}", err.error());
+                if a.p.borrow().a.state == State::Null {
+                    return glib::ControlFlow::Continue;
+                }
                 if a.station_again() {
                     return glib::ControlFlow::Continue;
                 }
+                if a.youtube_active() {
+                    let (to, len) = if let Some(r) = a.yt_recovery.get() {
+                        (r.to, r.len)
+                    } else if let Some((to, len, _)) = a.yt_seek.get() {
+                        (to, len)
+                    } else {
+                        let (pos, len) = a.p.borrow().a.confirmed_time();
+                        let (last, last_len) = a.heard.get();
+                        (pos.filter(|&pos| pos > 0).unwrap_or(last), len.unwrap_or(last_len))
+                    };
+                    a.recover_youtube(to, len);
+                    return glib::ControlFlow::Continue;
+                }
+                eprintln!("GStreamer playback error: {}", err.error());
                 let clock = a.p.borrow().time().0;
                 // An error can make the pipeline drop its position before the bus reports it.
                 let at = (if clock > 0 { clock } else { a.heard.get().0 }) / 1_000_000;

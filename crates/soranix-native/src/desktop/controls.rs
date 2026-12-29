@@ -4,6 +4,30 @@ use super::popup::{popup, sep, show, sub};
 use super::*;
 use std::time::Instant;
 
+fn song_menu_rows<'a>(q: &Queue, version: u64, rows: &'a [usize]) -> &'a [usize] {
+    // The menu can stay open while the playlist is edited or replaced.
+    if q.version == version {
+        rows
+    } else {
+        &[]
+    }
+}
+
+#[test]
+fn song_menu_cannot_use_old_row_numbers_after_a_playlist_edit() {
+    let song = |title: &str| Track { title: title.into(), ..Track::empty() };
+    let mut q = Queue::default();
+    q.replace(vec![song("First"), song("Second"), song("Third")]);
+    let version = q.version;
+    let rows = [1];
+    assert_eq!(song_menu_rows(&q, version, &rows), &[1]);
+    assert!(q.advance(false, true));
+    assert_eq!(song_menu_rows(&q, version, &rows), &[1]);
+    q.remove(&[0]);
+    assert_eq!(q.tracks[1].title, "Third");
+    assert!(song_menu_rows(&q, version, &rows).is_empty());
+}
+
 /// A message shown in place of the song's name, and when it goes away.
 pub(super) type Message = Rc<RefCell<Option<(String, Instant)>>>;
 
@@ -161,16 +185,28 @@ fn name_of(t: &Track) -> String {
 pub(super) fn page_of(t: &Track) -> Option<String> {
     items::link_of("", t)
 }
-/// The address Spotify's own apps use for a song.
-fn spotify_uri(t: &Track) -> Option<String> {
-    let kind = if t.episode() { "episode" } else { "track" };
-    (t.service == SP && t.kind == "track" && !t.id.is_empty()).then(|| format!("spotify:{kind}:{}", t.id))
+/// The address Spotify's own apps use for a shareable row.
+pub(super) fn spotify_uri(t: &Track) -> Option<String> {
+    let shareable = match t.kind.as_str() {
+        "track" => !t.id.is_empty(),
+        "album" | "artist" | "playlist" | "show" => catalog::valid_id(SP, &t.id),
+        _ => false,
+    };
+    (t.service == SP && shareable).then(|| spotify::address(t))
 }
 #[test]
 fn spotify_uris() {
     let song = |service, id: &str| Track { service, id: id.into(), ..Track::empty() };
     assert_eq!(spotify_uri(&song(SP, "4uLU6")).as_deref(), Some("spotify:track:4uLU6"));
     assert_eq!(spotify_uri(&song(YT, "4uLU6")), None);
+    let id = "a".repeat(22);
+    for kind in ["album", "artist", "playlist", "show"] {
+        let item = Track { kind: kind.into(), ..song(SP, &id) };
+        let uri = spotify_uri(&item).unwrap();
+        assert_eq!(uri, format!("spotify:{kind}:{id}"));
+        assert!(links::parse(&uri).is_some());
+        assert!(spotify_uri(&Track { id: "a:b".into(), ..item }).is_none());
+    }
 }
 /// The letter on a key, also on a keyboard set to Russian, say, or with Caps Lock on.
 fn letter(e: &gtk::gdk::EventKey) -> Option<char> {
@@ -329,11 +365,10 @@ impl App {
             Button::Shade => self.shade(down.window),
             Button::Mini => self.mini_mode(),
             Button::Key(n) if self.p.borrow().mini_bar() => self.transport(n),
-            Button::Minimize if self.p.borrow().classic => self.minimize_group(),
+            Button::Minimize => self.minimize_group(),
             Button::Letter(n) => self.player_option(n),
             Button::Menu => self.menu(),
             Button::Logo => self.logo_switch(down.since),
-            Button::Minimize => self.mini_mode(),
             Button::Close => self.close_player(),
             _ => self.press(down.window, down.at.0, down.at.1),
         }
@@ -403,6 +438,22 @@ impl App {
     pub(super) fn seek_says(&self, f: f64, len: u64) {
         let to = clock((len as f64 * f) as u64);
         self.flash(&format!("SEEK TO: {to}/{} ({:.0}%)", clock(len), f * 100.), 1200)
+    }
+    pub(super) fn seek_by(self: &Rc<Self>, steps: f64) {
+        let p = self.p.borrow();
+        if p.queue.current().is_some_and(Track::live) {
+            return;
+        }
+        let (pos, len) = self.yt_recovery.get().map_or_else(|| p.time(), |r| (r.to, r.len));
+        drop(p);
+        if let Some(to) = seek_step(pos, len, steps) {
+            self.seek_to(to as f64 / len as f64);
+            self.flash(&format!("SEEK: {}", clock(to)), 1200)
+        }
+    }
+    pub(super) fn volume_by(self: &Rc<Self>, steps: f64) {
+        let now = self.p.borrow().vol;
+        self.set_volume(now + steps * 0.05)
     }
     /// The mouse button is up: only now does the song jump.
     pub(super) fn slide_end(self: &Rc<Self>) {
@@ -599,6 +650,9 @@ impl App {
         }
     }
     pub(super) fn misc_menu(self: &Rc<Self>) {
+        if self.up_next_on() {
+            return self.queue_window();
+        }
         let m = popup();
         self.item(&m, "Clear playlist", |a| a.clear_playlist());
         self.item(&m, "Remove duplicates", |a| {
@@ -626,7 +680,9 @@ impl App {
             a.arrange(|q| q.sort_by(|t| (t.album.is_empty(), natural(&t.album))))
         });
         self.item(&m, "Sort by time", |a| a.arrange(|q| q.sort_by(|t| t.dur)));
-        self.item(&m, "Sort by service", |a| a.arrange(|q| q.sort_by(|t| NAMES[t.service])));
+        self.item(&m, "Sort by service", |a| {
+            a.arrange(|q| q.sort_by(|t| NAMES.get(t.service).copied().unwrap_or("")))
+        });
         self.item(&m, "Sort by file name", |a| {
             a.arrange(|q| {
                 q.sort_by(|t| {
@@ -644,6 +700,17 @@ impl App {
     }
     pub(super) fn list_menu(self: &Rc<Self>) {
         let m = popup();
+        let up_next = self.up_next_on();
+        self.tick(&m, "Show Up Next", up_next, |a| a.set_playlist_view(!a.up_next_on()));
+        if self.p.borrow().queue.index().is_some() {
+            self.item(&m, "Show current song", App::show_current_song);
+        }
+        if up_next {
+            self.item(&m, "Queue window", |a| a.queue_window());
+            self.item(&m, "Select none", |a| a.playlist_table().tree.selection().unselect_all());
+            return self.show_menu(m);
+        }
+        sep(&m);
         let own = self.p.borrow().own.as_ref().map_or(0, |q| q.tracks.len());
         if own > 0 {
             let s = if own == 1 { "" } else { "s" };
@@ -697,20 +764,29 @@ impl App {
     /// The menu on a song: `rows` are places in the playlist. With `next` (in the queue window and
     /// on the player's title) the songs that come after it stay in their order.
     pub(super) fn song_menu(self: &Rc<Self>, rows: Vec<usize>, next: bool) {
-        let (playing, songs) = {
+        let (version, playing, has_current, songs) = {
             let p = self.p.borrow();
             let playing = next && rows.len() == 1 && p.queue.index() == rows.first().copied();
             let songs = rows.iter().filter_map(|&i| p.queue.tracks.get(i).cloned());
-            (playing, songs.collect::<Vec<Track>>())
+            (p.queue.version, playing, p.queue.current().is_some(), songs.collect::<Vec<Track>>())
         };
         let Some(first) = songs.first().cloned() else {
             return;
         };
         let m = popup();
-        let row = rows[0];
-        self.item(&m, "Play", move |a| a.play_row(row, next));
+        let play = rows[0];
+        self.item(&m, "Play", move |a| {
+            let row = song_menu_rows(&a.p.borrow().queue, version, &[play]).first().copied();
+            if let Some(row) = row {
+                a.play_row(row, next)
+            }
+        });
         let list = songs.clone();
         self.item(&m, "Add to queue", move |a| a.queue_tracks(list.clone()));
+        if has_current {
+            let list = songs.clone();
+            self.item(&m, "Add to front of queue", move |a| a.queue_tracks_first(list.clone()));
+        }
         let list = songs.clone();
         self.item(&m, "Add to mixed playlist…", move |a| {
             a.add_to_mixed_playlist(list.clone())
@@ -723,7 +799,15 @@ impl App {
         {
             self.item(&m, "Show in folder", move |a| a.show_in_folder(&path));
         }
-        self.item(&m, "Remove from playlist   (Del)", move |a| a.remove_rows(&rows));
+        self.item(&m, "Remove from playlist   (Del)", move |a| {
+            let current = {
+                let p = a.p.borrow();
+                !song_menu_rows(&p.queue, version, &rows).is_empty()
+            };
+            if current {
+                a.remove_rows(&rows)
+            }
+        });
         let mut more: Actions = vec![];
         self.download_item(&mut more, &songs);
         self.keep_items(&mut more, &songs);
@@ -743,12 +827,22 @@ impl App {
         }
         let one = first.clone();
         self.item(&m, "Song info...", move |a| a.song_info(&one));
+        self.selection_length_item(&m, &songs, true);
         sep(&m);
         sub(&m, "Sleep timer", self.sleep_items());
-        self.share_items(&m, &songs);
+        self.share_items(&m, &songs, true);
+        self.song_mnemonics(&m);
         self.show_menu(m);
     }
-    pub(super) fn share_items(self: &Rc<Self>, m: &gtk::Menu, songs: &[Track]) {
+    pub(super) fn selection_length_item(self: &Rc<Self>, m: &gtk::Menu, songs: &[Track], only_songs: bool) {
+        let language = self.language();
+        if let Some(text) = selection_length(songs, only_songs, language) {
+            let label = popup::tr(language, "Selection length");
+            let title = label.clone();
+            self.item(m, &label, move |a| a.info(&title, &text));
+        }
+    }
+    pub(super) fn share_items(self: &Rc<Self>, m: &gtk::Menu, songs: &[Track], only_songs: bool) {
         let share = popup();
         // A SoundCloud song kept from another day has to be asked for its page.
         let known = |t: &&Track| page_of(t).is_some() || t.service == 5;
@@ -772,6 +866,13 @@ impl App {
             copy(&names.join("\n"));
             a.flash("TITLE COPIED", 1500)
         });
+        if let Some(path) = file_path_to_copy(songs, only_songs) {
+            let label = popup::tr(self.language(), "Copy file path");
+            self.item(&share, &label, move |a| {
+                copy(&path);
+                a.flash("File path copied", 1500)
+            });
+        }
         sub(m, "Share", share);
     }
     fn copy_links(self: &Rc<Self>, songs: Vec<Track>) {
@@ -807,14 +908,14 @@ impl App {
     }
     pub(super) fn show_in_folder(&self, path: &Path) {
         #[cfg(windows)]
-        let shown = {
+        let shown = explorer_select_arg(path).is_some_and(|arg| {
             use std::os::windows::process::CommandExt;
             // Explorer reads its own command line: the comma belongs to the switch.
             std::process::Command::new("explorer.exe")
-                .raw_arg(format!("/select,\"{}\"", path.display()))
+                .raw_arg(arg)
                 .spawn()
                 .is_ok()
-        };
+        });
         #[cfg(not(windows))]
         let shown = path
             .parent()
@@ -870,6 +971,12 @@ impl App {
             }
         }
         let focus = gtk::prelude::GtkWindowExt::focused_widget(&self.windows[i]);
+        if i == 3 && self.lib.sp_login.visible.get()
+            && matches!(code, key::space | key::Return | key::KP_Enter)
+            && focus.as_ref().is_some_and(|w| w.is::<gtk::Button>())
+        {
+            return Proceed;
+        }
         // Typing in a box: every other key belongs to the box.
         if focus
             .as_ref()
@@ -878,17 +985,13 @@ impl App {
             return Proceed;
         }
         let in_list = focus.as_ref().is_some_and(|w| w.is::<gtk::TreeView>());
-        let by = |sign: f64| {
-            let vol = self.p.borrow().vol;
-            self.set_volume(vol + sign * 0.05)
-        };
         if ctrl && !alt {
             match code {
                 key::Right if !shift => self.transport(4),
                 key::Left if !shift => self.transport(0),
-                key::Up if !shift => by(1.),
+                key::Up if !shift => self.volume_by(1.),
                 key::Down if shift => self.toggle_mute(),
-                key::Down => by(-1.),
+                key::Down => self.volume_by(-1.),
                 _ if shift => return Proceed,
                 _ => match c {
                     Some('s') => {
@@ -906,7 +1009,7 @@ impl App {
                     Some('m') => self.mini_mode(),
                     Some('e') => self.toggle(4),
                     Some('v') => self.paste_link(),
-                    Some('a') if i == 2 => self.playlist.tree.selection().select_all(),
+                    Some('a') if i == 2 => self.playlist_table().tree.selection().select_all(),
                     _ => return Proceed,
                 },
             }
@@ -940,18 +1043,12 @@ impl App {
                 self.toggle(i);
                 return Stop;
             }
-            key::Up | key::Down if !(in_list && i != 2) => {
-                by(if code == key::Up { 1. } else { -1. });
+            key::Up | key::Down if !in_list => {
+                self.volume_by(if code == key::Up { 1. } else { -1. });
                 return Stop;
             }
-            key::Left | key::Right => {
-                let (pos, len) = self.p.borrow().time();
-                if len > 1 {
-                    let step = if code == key::Right { 5e9 } else { -5e9 };
-                    let to = (pos as f64 + step).clamp(0., len as f64);
-                    self.seek_to(to / len as f64);
-                    self.flash(&format!("SEEK: {}", clock(to as u64)), 1200)
-                }
+            key::Left | key::Right if !in_list || shift => {
+                self.seek_by(if code == key::Right { 1. } else { -1. });
                 return Stop;
             }
             _ => {}
@@ -974,14 +1071,109 @@ impl App {
     }
     pub(super) fn paste_link(self: &Rc<Self>) {
         let text = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).wait_for_text();
-        match text.as_deref().and_then(links::parse) {
+        match text.as_deref().and_then(links::pasted) {
             Some(t) => self.play_link(t),
             None => self.flash("NO LINK TO PLAY WAS COPIED", 2000),
         }
     }
 }
+
+fn seek_step(pos: u64, len: u64, steps: f64) -> Option<u64> {
+    if len <= 1 || !steps.is_finite() {
+        return None;
+    }
+    let to = (pos as f64 + steps * 5e9).clamp(0., len as f64) as u64;
+    (to != pos).then_some(to)
+}
+
+#[test]
+fn relative_seek_clamps_to_the_track_and_needs_a_known_length() {
+    let s = 1_000_000_000;
+    assert_eq!(seek_step(12 * s, 20 * s, 1.), Some(17 * s));
+    assert_eq!(seek_step(2 * s, 20 * s, -1.), Some(0));
+    assert_eq!(seek_step(18 * s, 20 * s, 1.), Some(20 * s));
+    assert_eq!(seek_step(20 * s, 20 * s, 1.), None);
+    assert_eq!(seek_step(0, 1, 1.), None);
+}
+
+fn selection_length(songs: &[Track], only_songs: bool, language: usize) -> Option<String> {
+    if !only_songs || songs.len() < 2 {
+        return None;
+    }
+    let mut total: u64 = 0;
+    let mut complete = true;
+    for song in songs {
+        if song.dur == 0 || song.live() {
+            complete = false;
+        } else {
+            total = total.saturating_add(song.dur);
+        }
+    }
+    let message = match (total, complete) {
+        (0, _) => "None of the selected songs has a known length.",
+        (_, false) => "The songs with a known length add up to {time}.",
+        (_, true) => "Total length is {time}.",
+    };
+    Some(popup::tr(language, message).replace("{time}", &duration(total)))
+}
+
+#[test]
+fn selection_length_counts_occurrences_and_reports_missing_durations() {
+    let song = Track { dur: 1_832_750, ..Track::empty() };
+    let missing = Track::empty();
+    let station = Track { service: 3, dur: 30_000, ..Track::empty() };
+    let two = [song.clone(), song.clone()];
+    assert_eq!(selection_length(&two, true, 0).unwrap(), "Total length is 1:01:05.");
+    assert_eq!(
+        selection_length(&[song.clone(), missing.clone()], true, 0).unwrap(),
+        "The songs with a known length add up to 30:32."
+    );
+    assert_eq!(
+        selection_length(&[missing, station], true, 0).unwrap(),
+        "None of the selected songs has a known length."
+    );
+    assert!(selection_length(&two, false, 0).is_none());
+    assert!(selection_length(&[song], true, 0).is_none());
+    assert!(selection_length(&[], true, 0).is_none());
+}
+
+#[test]
+fn selection_length_translates_each_duration_message() {
+    let song = Track { dur: 30_000, ..Track::empty() };
+    let missing = Track::empty();
+    for (songs, time) in [
+        ([song.clone(), song.clone()], "1:00"),
+        ([song, missing.clone()], "0:30"),
+        ([missing.clone(), missing], ""),
+    ] {
+        let english = selection_length(&songs, true, 0).unwrap();
+        for language in 1..5 {
+            let message = selection_length(&songs, true, language).unwrap();
+            assert_ne!(message, english);
+            assert!(message.contains(time) && !message.contains("{time}"), "{message}");
+        }
+    }
+}
+
 thread_local! {
     static COPIED: RefCell<String> = const { RefCell::new(String::new()) };
+}
+fn file_path_to_copy(songs: &[Track], only_songs: bool) -> Option<String> {
+    let [song] = songs else { return None };
+    if !only_songs || song.service != 0 {
+        return None;
+    }
+    let path = song.uri.to_file_path().ok()?.into_os_string().into_string().ok()?;
+    (!path.contains('\0')).then_some(path)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn explorer_select_arg(path: &Path) -> Option<String> {
+    let s = path.to_str()?;
+    if s.is_empty() || !path.is_absolute() || s.contains(['"', '\0', '\r', '\n']) {
+        return None;
+    }
+    Some(format!("/select,\"{s}\""))
 }
 /// Soranix's own "Copy link" is not a link to ask about.
 pub(super) fn copied_here(text: &str) -> bool {
@@ -1037,6 +1229,62 @@ fn songs_have_links_only_where_there_is_a_page() {
     let page = page_of(&song).unwrap();
     assert_eq!(catalog::link(&page).unwrap().id, song.id);
     assert!(page_of(&Track::empty()).is_none());
+}
+#[test]
+fn only_a_single_local_song_offers_its_file_path() {
+    let path = if cfg!(windows) {
+        r"C:\Music\Café #1 50%.wav"
+    } else {
+        "/music/Café #1 50%.wav"
+    };
+    let mut song = Track { uri: url::Url::from_file_path(path).unwrap(), ..Track::empty() };
+    assert_eq!(file_path_to_copy(std::slice::from_ref(&song), true).as_deref(), Some(path));
+    assert_eq!(file_path_to_copy(std::slice::from_ref(&song), false), None);
+    assert_eq!(file_path_to_copy(&[song.clone(), song.clone()], true), None);
+    assert_eq!(file_path_to_copy(&[], true), None);
+
+    song.service = SP;
+    assert_eq!(file_path_to_copy(std::slice::from_ref(&song), true), None);
+    song.service = 0;
+    song.uri = url::Url::parse("https://example.invalid/radio").unwrap();
+    assert_eq!(file_path_to_copy(std::slice::from_ref(&song), true), None);
+    let invalid = if cfg!(windows) { "file:///C:/a%00b.wav" } else { "file:///a%00b.wav" };
+    song.uri = url::Url::parse(invalid).unwrap();
+    assert_eq!(file_path_to_copy(&[song], true), None);
+}
+
+#[test]
+fn explorer_select_rejects_quotes_newlines_and_relative_paths() {
+    let abs = if cfg!(windows) {
+        r"C:\Music\Song.mp3"
+    } else {
+        "/music/song.mp3"
+    };
+    assert_eq!(
+        explorer_select_arg(Path::new(abs)),
+        Some(format!("/select,\"{abs}\""))
+    );
+    for bad in [
+        "",
+        "relative/song.mp3",
+        if cfg!(windows) {
+            r#"C:\Music\" calc.exe"#
+        } else {
+            "/music/\" calc"
+        },
+        if cfg!(windows) {
+            "C:\\Music\\a\nb.mp3"
+        } else {
+            "/music/a\nb.mp3"
+        },
+        if cfg!(windows) {
+            "C:\\Music\\a\0b.mp3"
+        } else {
+            "/music/a\0b.mp3"
+        },
+    ] {
+        assert!(explorer_select_arg(Path::new(bad)).is_none(), "{bad:?}");
+    }
 }
 #[test]
 fn every_drawn_button_answers_where_it_is_drawn() {

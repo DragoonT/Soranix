@@ -270,6 +270,9 @@ fn fm_error(error: &Value) -> Option<&'static str> {
         _ => return None,
     })
 }
+fn same_fm_session(current_sk: Option<&str>, sent_sk: &str) -> bool {
+    !sent_sk.is_empty() && current_sk == Some(sent_sk)
+}
 impl App {
     fn fm_on(&self) -> bool {
         let fm = self.fm.borrow();
@@ -450,12 +453,13 @@ impl App {
         if !self.fm_now.replace(true) {
             self.fm_start.set(now_ms() / 1000);
             let mut data = self.fm.borrow().clone();
+            let sent_sk = data["sk"].as_str().unwrap_or("").to_owned();
             data["song"] = song;
             let (a, client) = (self.clone(), self.fm_client());
             self.services.task(
                 async move { client.handle("nowplaying", &data).await },
                 move |v| {
-                    a.fm_answer(&v);
+                    a.fm_answer(&v, &sent_sk);
                 },
             );
             return;
@@ -485,11 +489,16 @@ impl App {
         };
     }
     /// Say what is wrong, once; and forget a login that Last.fm no longer takes.
-    fn fm_answer(&self, v: &Value) -> bool {
+    fn fm_answer(&self, v: &Value, sent_sk: &str) -> bool {
         let error = &v["error"];
         if error.is_null() {
-            self.fm_warned.borrow_mut().clear();
+            if same_fm_session(self.fm.borrow()["sk"].as_str(), sent_sk) {
+                self.fm_warned.borrow_mut().clear();
+            }
             return true;
+        }
+        if !same_fm_session(self.fm.borrow()["sk"].as_str(), sent_sk) {
+            return false;
         }
         if error.as_i64() == Some(9) {
             self.fm.replace(Value::Null);
@@ -510,6 +519,7 @@ impl App {
         }
         self.fm_busy.set(true);
         let mut data = self.fm.borrow().clone();
+        let sent_sk = data["sk"].as_str().unwrap_or("").to_owned();
         let batch: Vec<Value> = self.fm_left.borrow().iter().take(BATCH).cloned().collect();
         data["items"] = json!(batch);
         let (a, client) = (self.clone(), self.fm_client());
@@ -517,9 +527,11 @@ impl App {
             async move { client.handle("scrobble", &data).await },
             move |v| {
                 a.fm_busy.set(false);
-                if !a.fm_answer(&v) {
-                    a.fm_retry
-                        .set(Some(Instant::now() + pause_after(&v["error"])));
+                if !a.fm_answer(&v, &sent_sk) {
+                    if same_fm_session(a.fm.borrow()["sk"].as_str(), &sent_sk) {
+                        a.fm_retry
+                            .set(Some(Instant::now() + pause_after(&v["error"])));
+                    }
                     return;
                 }
                 // (songs may have come in meanwhile, or the oldest have gone)
@@ -586,5 +598,9 @@ mod tests {
         );
         assert_eq!(pause_after(&json!("net")).as_secs(), 120);
         assert_eq!(pause_after(&json!(9)).as_secs(), 900);
+        assert!(same_fm_session(Some("new-sk"), "new-sk"));
+        assert!(!same_fm_session(Some("new-sk"), "old-sk"));
+        assert!(!same_fm_session(None, "old-sk"));
+        assert!(!same_fm_session(Some(""), ""));
     }
 }

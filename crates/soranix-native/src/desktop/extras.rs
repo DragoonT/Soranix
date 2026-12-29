@@ -690,20 +690,12 @@ impl App {
                 let kept = lyrics::kept(&t);
                 if let Ok(file) = t.uri.to_file_path() {
                     if kept.picked {
-                        return (kept.text.into(), None);
+                        return (kept.text.into(), None, None);
                     }
-                    let (own, tags) = tokio::task::spawn_blocking(move || {
-                        let tags = soranix_core::local_tags::read_tags(&file, false).ok();
-                        let own = std::fs::read(file.with_extension("lrc"))
-                            .ok()
-                            .map(|b| local::text_of(&b))
-                            .filter(|s| !s.trim().is_empty())
-                            .or_else(|| tags.as_ref().map(|m| m.lyrics.clone()))
+                    let (own, tags) =
+                        tokio::task::spawn_blocking(move || local_file_lyrics(&file))
+                            .await
                             .unwrap_or_default();
-                        (own, tags)
-                    })
-                    .await
-                    .unwrap_or_default();
                     // None with the file: look for it by its tags.
                     let known = tags.filter(|m| !m.title.is_empty() && !m.artist.is_empty());
                     return match known.filter(|_| own.trim().is_empty()) {
@@ -711,15 +703,15 @@ impl App {
                             t.title = tags.title;
                             t.artist = tags.artist;
                             t.album = tags.album;
-                            (lyrics::public_lyrics(&s.client, &t, smart).await, None)
+                            (lyrics::public_lyrics(&s.client, &t, smart).await, None, None)
                         }
-                        None => (own.into(), None),
+                        None => (own.into(), None, None),
                     };
                 }
                 if !kept.text.is_empty()
                     && !(t.service == YT && (ytm::missing_artist(&t) || t.dur == 0))
                 {
-                    return (kept.text.into(), None);
+                    return (kept.text.into(), None, None);
                 }
                 if matches!(t.service, YT | SP | 5) {
                     // Older bookmarks may have a play count instead of the artist.
@@ -730,16 +722,18 @@ impl App {
                         None
                     };
                     let text = lyrics::public_lyrics(&s.client, &t, smart).await;
-                    return (text, repaired);
+                    return (text, repaired, None);
                 }
                 if matches!(t.service, 1 | 2 | 6 | JF | YM) {
                     // The server's own timed lyrics, then the public ones, then its plain text.
-                    let own = if t.service == 6 {
-                        None
+                    let (own, note) = if t.service == 6 {
+                        (None, None)
                     } else {
-                        s.dispatch(t.service, "lyrics", vec![json!(t.id)])
-                            .await
-                            .ok()
+                        match s.dispatch(t.service, "lyrics", vec![json!(t.id)]).await {
+                            Ok(own) => (Some(own), None),
+                            Err(err) if t.service == 1 => (None, Some(services::explain(&err))),
+                            Err(_) => (None, None),
+                        }
                     };
                     let own = |k: &str| {
                         let text = own.as_ref().and_then(|v| v[k].as_str());
@@ -757,11 +751,11 @@ impl App {
                             }
                         }
                     };
-                    return (text, None);
+                    return (text, None, note);
                 }
-                (lyrics::Found::default(), None)
+                (lyrics::Found::default(), None, None)
             },
-            move |(lyrics, repaired)| {
+            move |(lyrics, repaired, note)| {
                 if weak.upgrade().is_none_or(|a| a.play_id.get() != id) {
                     return;
                 }
@@ -793,9 +787,63 @@ impl App {
                     }
                     if a.timing.revision.get() == revision {
                         a.song_lyrics(&whose, &lyrics, None);
+                        if lyrics.text.is_empty() {
+                            if let Some(note) = note {
+                                a.lyrics_text.set_text(&popup::tr(a.language(), &note));
+                            }
+                        }
                     }
                 }
             },
         )
+    }
+}
+
+/// Lyrics next to a local music file (`.lrc`) or embedded inside its tags.
+fn local_file_lyrics(file: &Path) -> (String, Option<soranix_core::local_tags::AudioTags>) {
+    if let Some(lrc) = std::fs::read(file.with_extension("lrc"))
+        .ok()
+        .map(|b| local::text_of(&b))
+        .filter(|s| !s.trim().is_empty())
+    {
+        return (lrc, None);
+    }
+    let tags = soranix_core::local_tags::read_tags(file, true).ok();
+    let own = tags.as_ref().map(|m| m.lyrics.clone()).unwrap_or_default();
+    (own, tags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_mp3_lyrics_are_read_without_a_sidecar_lrc() {
+        let dir = tempfile::tempdir().unwrap();
+        let mp3 = dir.path().join("track.mp3");
+        let mut uslt_body = vec![3u8, b'e', b'n', b'g', 0];
+        uslt_body.extend_from_slice(b"Line one\nLine two");
+        let mut frame = Vec::new();
+        frame.extend_from_slice(b"USLT");
+        frame.extend_from_slice(&(uslt_body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&[0, 0]);
+        frame.extend_from_slice(&uslt_body);
+        let n = frame.len();
+        let syncsafe = [
+            ((n >> 21) & 0x7f) as u8,
+            ((n >> 14) & 0x7f) as u8,
+            ((n >> 7) & 0x7f) as u8,
+            (n & 0x7f) as u8,
+        ];
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"ID3");
+        bytes.extend_from_slice(&[3, 0, 0]);
+        bytes.extend_from_slice(&syncsafe);
+        bytes.extend_from_slice(&frame);
+        std::fs::write(&mp3, &bytes).unwrap();
+
+        let (own, tags) = local_file_lyrics(&mp3);
+        assert_eq!(own, "Line one\nLine two");
+        assert!(tags.is_some());
     }
 }

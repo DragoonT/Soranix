@@ -38,7 +38,8 @@ impl Asked {
     fn over(&self, state: State, pos: u64, now: std::time::Instant) -> Option<(State, u64)> {
         let since = now.saturating_duration_since(self.at);
         let here = if self.state == State::Playing {
-            self.pos + since.as_nanos() as u64
+            let delta = u64::try_from(since.as_nanos()).unwrap_or(u64::MAX);
+            self.pos.saturating_add(delta)
         } else {
             self.pos
         };
@@ -68,6 +69,8 @@ fn a_button_shows_at_once_and_an_old_report_does_not_undo_it() {
     assert_eq!(held, Some((State::Playing, 51_000_000_000)));
     assert_eq!(seek.over(State::Playing, 51_100_000_000, after(1100)), None);
     assert_eq!(Asked::new("Next", None, &now, start), None);
+    let extreme = Asked { state: State::Playing, pos: u64::MAX, at: start };
+    assert_eq!(extreme.over(State::Paused, 0, after(500)), Some((State::Playing, u64::MAX)));
 }
 impl Player {
     pub fn time(&self) -> (u64, u64) {
@@ -471,8 +474,8 @@ impl App {
             a.status("Connected to external player");
             {
                 let mut p = a.p.borrow_mut();
-                if let Some(index) = p.queue.index() {
-                    p.queue.tracks[index] = current.track.clone();
+                if let Some(cur) = p.queue.current_mut() {
+                    *cur = current.track.clone();
                 }
             }
             a.lib.replace_link_metadata(&current.track);

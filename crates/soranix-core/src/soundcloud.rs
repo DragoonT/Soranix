@@ -372,6 +372,7 @@ impl SoundCloudClient {
 
     pub fn clear_session(&self) {
         *self.cookies.lock().unwrap() = ScCookies::default();
+        self.pl_meta.lock().unwrap().clear();
         let _ = fs::remove_file(&self.cookies_path);
     }
 
@@ -1035,28 +1036,62 @@ impl SoundCloudClient {
         }
     }
 
+    fn is_download_host(u: &Url) -> bool {
+        u.scheme() == "https"
+            && u.port().is_none()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.host_str().is_some_and(|h| {
+                h.eq_ignore_ascii_case("soundcloud.com")
+                    || h.eq_ignore_ascii_case("www.soundcloud.com")
+                    || h.eq_ignore_ascii_case("m.soundcloud.com")
+            })
+    }
+
+    async fn resolve_short_link(u: &Url) -> CoreResult<Url> {
+        let bad = || CoreError::validation("that isn't a SoundCloud link");
+        let builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15));
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        let no_redirect = builder
+            .build()
+            .map_err(|_| CoreError::upstream("Could not connect to SoundCloud. Please retry."))?;
+        let resp = no_redirect
+            .get(u.as_str())
+            .header(USER_AGENT, SC_UA)
+            .send()
+            .await
+            .map_err(|_| CoreError::upstream("Could not connect to SoundCloud. Please retry."))?;
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(bad)?;
+        let target = u.join(location).map_err(|_| bad())?;
+        if !Self::is_download_host(&target) {
+            return Err(bad());
+        }
+        Ok(target)
+    }
+
     pub async fn dl_link(&self, raw_url: &str) -> CoreResult<Value> {
         let mut u = Url::parse(raw_url.trim())
             .map_err(|_| CoreError::validation("that isn't a SoundCloud link"))?;
+        if u.scheme() != "https"
+            || u.port().is_some()
+            || !u.username().is_empty()
+            || u.password().is_some()
+        {
+            return Err(CoreError::validation("that isn't a SoundCloud link"));
+        }
         if u.host_str()
             .is_some_and(|h| h.eq_ignore_ascii_case("on.soundcloud.com"))
         {
-            let resp = self
-                .client
-                .get(u.as_str())
-                .header(USER_AGENT, SC_UA)
-                .timeout(Duration::from_secs(15))
-                .send()
-                .await?;
-            u = resp.url().clone();
+            u = Self::resolve_short_link(&u).await?;
         }
-        let host = u.host_str().unwrap_or("").to_ascii_lowercase();
-        if u.scheme() != "https"
-            || !matches!(
-                host.as_str(),
-                "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com"
-            )
-        {
+        if !Self::is_download_host(&u) {
             return Err(CoreError::validation("that isn't a SoundCloud link"));
         }
         let parts: Vec<&str> = u.path().split('/').filter(|s| !s.is_empty()).collect();
@@ -1160,8 +1195,12 @@ impl SoundCloudClient {
                     format!("/users/{uid}/tracks?limit=50")
                 });
                 let mut out = Vec::new();
+                let mut seen_pages = HashSet::new();
                 for _ in 0..25 {
                     let Some(url) = next.take() else { break };
+                    if !seen_pages.insert(url.clone()) {
+                        break;
+                    }
                     let j = sc_get_anon_fb(url).await?;
                     for item in sc_list(&j) {
                         let raw = if is_likes {
@@ -1249,8 +1288,12 @@ impl SoundCloudClient {
                 let uid = val_str(x.get("id"));
                 let mut next = Some(format!("/users/{uid}/tracks?limit=50"));
                 let mut out = Vec::new();
+                let mut seen_pages = HashSet::new();
                 for _ in 0..25 {
                     let Some(url) = next.take() else { break };
+                    if !seen_pages.insert(url.clone()) {
+                        break;
+                    }
                     let j = sc_get_anon_fb(url).await?;
                     for item in sc_list(&j) {
                         if let Some(s) = map_dl_song(item) {
@@ -1301,8 +1344,12 @@ impl SoundCloudClient {
     pub async fn playlists(&self) -> CoreResult<Vec<Value>> {
         let mut out = Vec::new();
         let mut next = Some("/me/library/all?limit=50".to_string());
+        let mut seen_pages = HashSet::new();
         for _ in 0..10 {
             let Some(url) = next.take() else { break };
+            if !seen_pages.insert(url.clone()) {
+                break;
+            }
             let j = self.get(&url).await?;
             for x in sc_list(&j) {
                 let raw = x.get("playlist").or_else(|| x.get("system_playlist"));
@@ -1710,9 +1757,10 @@ impl SoundCloudClient {
             "/tracks/{sid}/comments?limit=200&linked_partitioning=1&threaded=0"
         ));
         let mut guest = false;
+        let mut seen_pages = HashSet::new();
         for _page in 0..4 {
             let Some(url) = next.take() else { break };
-            if items.len() >= 500 {
+            if !seen_pages.insert(url.clone()) || items.len() >= 500 {
                 break;
             }
             let j = match self.req("GET", &url, None, false, guest).await {
@@ -1905,5 +1953,114 @@ pub(crate) fn val_to_string(v: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{http::StatusCode, response::IntoResponse, routing::get, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn short_link_redirect_never_fetches_a_local_or_foreign_host() {
+        let secret_hits = Arc::new(AtomicUsize::new(0));
+        let hits = secret_hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let secret_url = format!("{base}/secret");
+        let app = Router::new()
+            .route(
+                "/short-local",
+                get({
+                    let secret_url = secret_url.clone();
+                    move || {
+                        let secret_url = secret_url.clone();
+                        async move { (StatusCode::FOUND, [("location", secret_url)]).into_response() }
+                    }
+                }),
+            )
+            .route(
+                "/short-good",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [("location", "https://soundcloud.com/artist/song")],
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/secret",
+                get(move || {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    async { "internal" }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let local_redirect = Url::parse(&format!("{base}/short-local")).unwrap();
+        assert!(SoundCloudClient::resolve_short_link(&local_redirect)
+            .await
+            .is_err());
+        assert_eq!(secret_hits.load(Ordering::SeqCst), 0);
+
+        let good_redirect = Url::parse(&format!("{base}/short-good")).unwrap();
+        assert_eq!(
+            SoundCloudClient::resolve_short_link(&good_redirect)
+                .await
+                .unwrap()
+                .as_str(),
+            "https://soundcloud.com/artist/song"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let sc = SoundCloudClient::with_bases(dir.path().into(), http, &base, &base);
+        assert!(sc.dl_link("http://on.soundcloud.com/abc").await.is_err());
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn playlists_stop_on_a_repeated_next_href() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hits = calls.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let next_url = format!("{base}/me/library/all?page=2");
+        let app = Router::new().route(
+            "/me/library/all",
+            get(move || {
+                let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                let next_url = next_url.clone();
+                async move {
+                    axum::Json(json!({
+                        "collection": [{
+                            "type": "playlist",
+                            "playlist": {
+                                "kind": "playlist",
+                                "id": n,
+                                "title": format!("List {n}"),
+                                "permalink_url": format!("https://soundcloud.com/u/sets/list-{n}")
+                            }
+                        }],
+                        "next_href": next_url
+                    }))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let sc = SoundCloudClient::with_bases(dir.path().into(), http, &base, &base);
+        *sc.client_id.lock().await = Some("test-client-id".into());
+
+        let lists = sc.playlists().await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(lists.len(), 2);
+
+        server.abort();
     }
 }

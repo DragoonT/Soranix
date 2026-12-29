@@ -72,6 +72,27 @@ fn acts(a: &[Act]) -> Vec<String> {
     a.iter().map(one).collect()
 }
 #[test]
+fn wheel_seeks_in_wmz_and_still_scrolls_its_playlist() {
+    let mut skin = open(
+        r#"<theme><view id="v" width="100" height="60">
+        <seekslider id="time" width="100" height="10"/>
+        <slider id="linked" top="10" width="100" height="10" value="wmpprop:player.controls.currentPosition"/>
+        <playlist id="list" top="20" width="100" height="40"/>
+        </view></theme>"#,
+        "",
+    );
+    skin.w.put_in(skin.v, Place::Main);
+    skin.w.acts.clear();
+    assert!(skin.w.wheel(Place::Main, 8., 5., false));
+    assert!(skin.w.wheel(Place::Main, 8., 15., true));
+    assert_eq!(skin.w.acts, [Act::SeekBy(-1.), Act::SeekBy(1.)]);
+    skin.w.acts.clear();
+    assert!(skin.w.wheel(Place::Main, 8., 25., false));
+    let list = skin.id("list");
+    assert_eq!(skin.w.things[list].first, 3);
+    assert!(skin.w.acts.is_empty());
+}
+#[test]
 fn parts_and_values_worked_out_by_a_script() {
     let mut k = open(
         r#"<THEME><VIEW id="v" width="300" height="100" scriptFile="a.js;res://x" onload="start()">

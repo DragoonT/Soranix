@@ -338,7 +338,9 @@ impl Wal {
             "getleftvumeter" | "getrightvumeter" => round(now.loud * 255.).into(),
             "geteqband" => {
                 let i = at(0).n();
-                let band = (i >= 0. && i.fract() == 0.).then(|| now.eq.get(i as usize + 1)).flatten();
+                let band = (i >= 0. && i.fract() == 0.)
+                    .then(|| (i as usize).checked_add(1).and_then(|idx| now.eq.get(idx)))
+                    .flatten();
                 round(band.copied().unwrap_or(0.) / 12. * 127.).into()
             }
             "geteqpreamp" => round(now.eq[0] / 12. * 127.).into(),

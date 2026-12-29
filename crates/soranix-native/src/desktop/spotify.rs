@@ -101,6 +101,33 @@ fn first_page(api: &str, tok: &Token, item: &Track) -> String {
         _ => format!("{api}/playlists/{id}/items?limit=50"),
     }
 }
+/// Keeps only pagination links that stay on the active Spotify API origin.
+pub(super) fn trusted_next_url(raw: &str, api_base: &str) -> Option<String> {
+    let base = Url::parse(api_base).ok()?;
+    let next = Url::parse(raw).ok()?;
+    if !next.username().is_empty() || next.password().is_some() {
+        return None;
+    }
+    if next.scheme() != base.scheme()
+        || next.host_str().map(str::to_ascii_lowercase)
+            != base.host_str().map(str::to_ascii_lowercase)
+        || next.port_or_known_default() != base.port_or_known_default()
+    {
+        return None;
+    }
+    let prefix = base.path().trim_end_matches('/');
+    let path = next.path();
+    if !prefix.is_empty()
+        && path != prefix
+        && !path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return None;
+    }
+    Some(next.into())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn page_with(
     tok: &Token,
@@ -114,7 +141,10 @@ pub(super) async fn page_with(
 ) -> Result<(Vec<Track>, Option<String>, Fresh), &'static str> {
     let api = endpoints.api_base.trim_end_matches('/');
     let id = &item.id;
-    let url = next.map_or_else(|| first_page(api, tok, item), String::from);
+    let url = match next {
+        Some(u) => trusted_next_url(u, api).ok_or("Spotify doesn't share this list")?,
+        None => first_page(api, tok, item),
+    };
     // Asked for the albums of many artists lately: a search finds them, too.
     if next.is_none()
         && item.kind == "artist"
@@ -154,10 +184,13 @@ pub(super) async fn page_with(
         };
         // Where each song is, so it can be moved: a free account's entries have names.
         let list = !matches!(item.kind.as_str(), "album" | "artist" | "show");
-        let from = v["offset"].as_u64().unwrap_or(0) as usize;
+        let from = v["offset"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0);
         let spot = |i: usize, row: &Value| match row["uid"].as_str() {
             Some(uid) => reorder::Spot::Name(uid.into()),
-            None => reorder::Spot::At(from + i),
+            None => reorder::Spot::At(from.saturating_add(i)),
         };
         let all = items.iter().enumerate();
         all.filter_map(|(i, x)| {
@@ -168,7 +201,8 @@ pub(super) async fn page_with(
         })
         .collect()
     };
-    Ok((rows, v["next"].as_str().map(String::from), fresh))
+    let next = v["next"].as_str().and_then(|u| trusted_next_url(u, api));
+    Ok((rows, next, fresh))
 }
 /// Every page of a list, for the side bar and for whole playlists.
 pub(super) async fn all(
@@ -202,6 +236,7 @@ pub(super) async fn all_with(
 ) -> Result<(Vec<Value>, Fresh), &'static str> {
     let (mut tok, mut fresh) = (tok.clone(), None);
     let (mut out, mut url) = (vec![], url.to_owned());
+    let mut seen = std::collections::HashSet::from([url.clone()]);
     for n in 0..40 {
         let ask = catalog::spotify_get_with(
             &tok,
@@ -225,8 +260,12 @@ pub(super) async fn all_with(
         }
         let v = section.map_or(&v, |s| &v[s]);
         out.extend(v["items"].as_array().into_iter().flatten().cloned());
-        match v["next"].as_str() {
-            Some(next) => url = next.into(),
+        match v["next"]
+            .as_str()
+            .and_then(|next| trusted_next_url(next, &endpoints.api_base))
+            .filter(|next| seen.insert(next.clone()))
+        {
+            Some(next) => url = next,
             None => break,
         }
     }
@@ -295,9 +334,10 @@ pub(super) async fn search_with(
     // (signed in with an app, Spotify gives ten at a time)
     let step = if tok.is_web() { SEARCH_PAGE } else { 10 };
     let (mut tok, mut fresh) = (tok.clone(), None);
-    let (mut out, mut at, mut more) = (vec![], from, true);
-    while more && at < from + want {
-        let n = step.min(from + want - at);
+    let end = from.saturating_add(want);
+    let (mut out, mut at, mut more) = (vec![], from, from < end);
+    while more && at < end {
+        let n = step.min(end - at);
         let (limit, offset) = (n.to_string(), at.to_string());
         let mut ask = vec![
             ("q", q),
@@ -328,13 +368,13 @@ pub(super) async fn search_with(
                 let part = &v[&section];
                 out.extend(part["items"].as_array().into_iter().flatten().cloned());
                 more = part["next"].is_string();
-                at += n;
+                at = at.saturating_add(n);
             }
             Err(e) if out.is_empty() => return Err(e),
             Err(_) => break,
         }
     }
-    let next = more.then(|| at.to_string());
+    let next = (more && at < usize::MAX).then(|| at.to_string());
     Ok((json!({"items": out, "next": next}), fresh))
 }
 /// What Spotify shows everyone on its public page: a song, an album, an artist's top songs or
@@ -348,6 +388,7 @@ async fn public_at(
 ) -> Result<(Track, Vec<Track>), &'static str> {
     const FAILED: &str = "Spotify didn't share this";
     let base = embed_base.trim_end_matches('/');
+    let session = kept.session();
     let url = format!("{base}/embed/{kind}/{id}");
     let key = limit::key(&url, &[("view", "item")]).ok_or(FAILED)?;
     let fetch = async {
@@ -367,7 +408,7 @@ async fn public_at(
         let (item, rows) = read_public(&String::from_utf8_lossy(&bytes)).ok_or(FAILED)?;
         let rows: Vec<_> = rows.iter().map(SavedTrack::from_track).collect();
         let v = json!((SavedTrack::from_track(&item), rows));
-        kept.put(&key, &v);
+        kept.put_if(&key, &v, session);
         Ok((v, None))
     };
     let (v, _) = in_flight.run("public", &key, fetch).await?;
@@ -555,6 +596,7 @@ pub(super) async fn open_item_page_with(
     endpoints: &spotify_auth::SpotifyEndpoints,
     persist: &(dyn Fn(&Token) + Send + Sync),
 ) -> Result<(Vec<Track>, Option<String>, Fresh, bool), &'static str> {
+    let session = kept.session();
     let append = next.is_some();
     let pub_key = (!append).then(|| public_fallback_key(embed_base, &ask.kind, &ask.id)).flatten();
     if let Some(cached) = pub_key.as_deref().and_then(|k| kept.fresh(k)) {
@@ -568,7 +610,7 @@ pub(super) async fn open_item_page_with(
     let keep_public = |rows: &[Track]| {
         let saved: Vec<SavedTrack> = rows.iter().map(SavedTrack::from_track).collect();
         if let (Some(k), Ok(v)) = (pub_key.as_deref(), serde_json::to_value(&saved)) {
-            kept.put(k, &v);
+            kept.put_if(k, &v, session);
         }
     };
     // Many playlists were opened lately: this one comes from its public page, if it has one.
@@ -603,18 +645,31 @@ pub(super) async fn open_item_page_with(
 }
 /// All songs of an album, a playlist, a podcast or an artist, to add them unopened.
 pub(super) async fn songs(tok: Option<Token>, item: &Track) -> Result<Vec<Track>, &'static str> {
+    songs_with(tok, item, page).await
+}
+
+async fn songs_with(
+    tok: Option<Token>,
+    item: &Track,
+    mut fetch: impl AsyncFnMut(
+        &Token,
+        &Track,
+        Option<&str>,
+    ) -> Result<(Vec<Track>, Option<String>, Fresh), &'static str>,
+) -> Result<Vec<Track>, &'static str> {
     let Some(mut tok) = tok.filter(|_| item.kind != "artist") else {
         return open(None, &item.kind, &item.id)
             .await
             .map(|(_, rows, _)| rows);
     };
     let (mut out, mut next) = (vec![], None::<String>);
+    let mut seen = std::collections::HashSet::new();
     loop {
-        match limit::bulk(next.is_some(), page(&tok, item, next.as_deref())).await {
+        match limit::bulk(next.is_some(), fetch(&tok, item, next.as_deref())).await {
             Ok((rows, n, t)) => {
                 out.extend(rows);
                 tok = t.unwrap_or(tok);
-                next = n;
+                next = n.filter(|cursor| seen.insert(cursor.clone()));
             }
             Err(_) if out.is_empty() => {
                 return open(None, &item.kind, &item.id)
@@ -848,8 +903,8 @@ async fn change(tok: Token, user: &str, what: Change) -> Result<(String, Fresh),
         Change::Remove(id, uris) if web => {
             // The web player removes songs by their place in the playlist.
             let list = format!("spotify:playlist:{id}");
-            let (mut left, mut uids, mut from) = (uris, vec![], 0);
-            while !left.is_empty() {
+            let (mut left, mut uids, mut from) = (uris, vec![], 0usize);
+            while !left.is_empty() && from < 10_000 {
                 let vars = json!({"uri": list, "offset": from, "limit": 100,
                     "enableWatchFeedEntrypoint": false});
                 let (v, t) = catalog::pathfinder_query(&tok, "fetchPlaylist", vars).await?;
@@ -1088,7 +1143,7 @@ impl App {
                             app.status(&format!("{n} items"))
                         }
                         if grew {
-                            app.fill_window(serial)
+                            app.fill_window(app.lib.look())
                         }
                     }
                     Err(e) => {
@@ -1111,15 +1166,25 @@ impl App {
         let next = self.lib.next.borrow().clone();
         let stamp = self.p.borrow().queue.stamp();
         match (from, next) {
-            (Some(item), Some(next)) => self.load_rest(item, next, stamp),
+            (Some(item), Some(next)) => {
+                let seen = std::collections::HashSet::from([next.clone()]);
+                self.load_rest(item, next, stamp, seen)
+            }
             (None, Some(next)) if self.lib.shows_all_songs() => {
-                self.load_all_songs(self.svc(), next, stamp)
+                let seen = std::collections::HashSet::from([next.clone()]);
+                self.load_all_songs(self.svc(), next, stamp, seen)
             }
             _ => {}
         }
     }
     /// "All songs" of the user's own server come in pages as well.
-    fn load_all_songs(self: &Rc<Self>, svc: usize, next: String, stamp: u64) {
+    fn load_all_songs(
+        self: &Rc<Self>,
+        svc: usize,
+        next: String,
+        stamp: u64,
+        mut seen: std::collections::HashSet<String>,
+    ) {
         let (a, s) = (self.clone(), self.services.clone());
         self.services.task(
             async move { s.dispatch(svc, "allSongs", vec![json!(next)]).await },
@@ -1133,8 +1198,11 @@ impl App {
                         a.p.borrow_mut().queue.append(services::items(svc, &v));
                         a.refresh_queue();
                         let full = a.p.borrow().queue.tracks.len() >= 10_000;
-                        if let Some(next) = v["next"].as_str().filter(|_| !full) {
-                            a.load_all_songs(svc, next.into(), stamp)
+                        if let Some(next) = v["next"]
+                            .as_str()
+                            .filter(|n| !full && seen.insert((*n).to_owned()))
+                        {
+                            a.load_all_songs(svc, next.into(), stamp, seen)
                         }
                     }
                     Err(e) => a.status(&services::explain(&e)),
@@ -1142,8 +1210,19 @@ impl App {
             },
         );
     }
-    fn load_rest(self: &Rc<Self>, item: Track, next: String, stamp: u64) {
-        let (a, tok, ask) = (self.clone(), self.sp_creds(), item.clone());
+    fn load_rest(
+        self: &Rc<Self>,
+        item: Track,
+        next: String,
+        stamp: u64,
+        mut seen: std::collections::HashSet<String>,
+    ) {
+        let (a, tok, ask, login) = (
+            self.clone(),
+            self.sp_creds(),
+            item.clone(),
+            self.catalog.login.get(),
+        );
         self.services.task(
             async move {
                 if ask.service == YT {
@@ -1159,9 +1238,14 @@ impl App {
                 if a.p.borrow().queue.stamp() != stamp {
                     return;
                 }
+                if item.service == SP && a.catalog.login.get() != login {
+                    return;
+                }
                 match res {
                     Ok((mut rows, next, fresh)) => {
-                        a.fresh_token(fresh);
+                        if a.catalog.login.get() == login {
+                            a.fresh_token(fresh);
+                        }
                         rows.retain(|t| t.kind == "track");
                         for t in &mut rows {
                             if t.album.is_empty() && item.kind == "album" {
@@ -1174,8 +1258,8 @@ impl App {
                         a.p.borrow_mut().queue.append(rows);
                         a.refresh_queue();
                         let full = a.p.borrow().queue.tracks.len() >= 10_000;
-                        if let Some(next) = next.filter(|_| !full) {
-                            a.load_rest(item, next, stamp)
+                        if let Some(next) = next.filter(|n| !full && seen.insert(n.clone())) {
+                            a.load_rest(item, next, stamp, seen)
                         }
                     }
                     Err(e) => a.status(&format!("Not the whole list plays: {e}")),
@@ -1199,11 +1283,15 @@ impl App {
             return then(false);
         };
         let user = self.lib.sp_user.borrow().clone().unwrap_or_default();
-        let (a, ask) = (self.clone(), what.clone());
+        let (a, ask, login) = (self.clone(), what.clone(), self.catalog.login.get());
         self.status("Saving…");
         self.services.task(
             async move { change(tok, &user, ask).await },
-            move |res| match res {
+            move |res| {
+                if a.catalog.login.get() != login {
+                    return then(false);
+                }
+                match res {
                 Ok((_, fresh)) => {
                     a.fresh_token(fresh);
                     a.status(&popup::tr(a.language(), &done));
@@ -1250,6 +1338,7 @@ impl App {
                 Err(e) => {
                     a.status(e);
                     then(false)
+                }
                 }
             },
         );
@@ -1442,7 +1531,13 @@ impl App {
             "New playlist…".into(),
             Box::new(move || a.new_spotify_playlist(vec![])),
         ));
-        menu(items)
+        self.item_links(&mut items, p);
+        self.show_spotify_playlist_menu(items)
+    }
+    pub(super) fn show_spotify_playlist_menu(&self, items: Actions) {
+        let m = built(items);
+        self.menu_mnemonics(&m, |label| label == "Share");
+        popup::show(m)
     }
     /// Open the album or the artist of a song in the library.
     pub(super) fn go_to(self: &Rc<Self>, t: &Track, album: bool) {
@@ -1514,6 +1609,39 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_repeated_playlist_cursor_adds_only_the_pages_already_seen() {
+        let tok = Token::new_oauth(String::new(), String::new(), String::new(), 3600);
+        let item = Track { kind: "playlist".into(), ..Track::empty() };
+        let mut asks = Vec::new();
+        let rows = songs_with(Some(tok), &item, async |_, _, next| {
+            asks.push(next.map(str::to_owned));
+            let id = asks.len().to_string();
+            let row = Track { id, ..Track::empty() };
+            // Stop the pretend server after three replies even if the caller keeps asking.
+            let cursor = (asks.len() < 3).then(|| "second page".to_owned());
+            Ok((vec![row], cursor, None))
+        }).await.unwrap();
+        assert_eq!(asks, [None, Some("second page".into())]);
+        assert_eq!(rows.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["1", "2"]);
+    }
+
+    #[tokio::test]
+    async fn a_large_playlist_keeps_all_five_thousand_songs_in_order() {
+        let tok = Token::new_oauth(String::new(), String::new(), String::new(), 3600);
+        let item = Track { kind: "playlist".into(), ..Track::empty() };
+        let mut asks = 0;
+        let rows = songs_with(Some(tok), &item, async |_, _, next| {
+            asks += 1;
+            let first = next.map_or(0, |cursor| cursor.parse::<usize>().unwrap());
+            let end = first + 50;
+            let rows = (first..end).map(|i| Track { id: i.to_string(), ..Track::empty() }).collect();
+            Ok((rows, (end < 5000).then(|| end.to_string()), None))
+        }).await.unwrap();
+        assert_eq!(asks, 100);
+        assert!(rows.iter().map(|t| t.id.parse::<usize>().unwrap()).eq(0..5000));
+    }
     #[test]
     fn every_artist_of_a_song_can_be_picked() {
         let ids = ["4uLU6hMCjMI75M1A2tKUQC", "0TnOYISbd1XYRBk9myaseg"];
@@ -1589,5 +1717,173 @@ mod tests {
             ("track", true)
         );
         assert!(read_public("<html></html>").is_none());
+    }
+
+    #[test]
+    fn trusted_next_url_stays_on_the_api_origin() {
+        let prod = "https://api.spotify.com/v1";
+        assert_eq!(
+            trusted_next_url("https://api.spotify.com/v1/me/tracks?offset=50", prod).as_deref(),
+            Some("https://api.spotify.com/v1/me/tracks?offset=50")
+        );
+        assert_eq!(
+            trusted_next_url("https://API.SPOTIFY.COM:443/v1/me/albums?offset=50", prod).as_deref(),
+            Some("https://api.spotify.com/v1/me/albums?offset=50")
+        );
+        for bad in [
+            "http://127.0.0.1:8080/v1/me/tracks",
+            "https://evil.example/v1/me/tracks",
+            "https://api.spotify.com:8443/v1/me/tracks",
+            "https://user@api.spotify.com/v1/me/tracks",
+            "https://api.spotify.com/v1evil/me/tracks",
+            "http://api.spotify.com/v1/me/tracks",
+            "not-a-url",
+        ] {
+            assert!(trusted_next_url(bad, prod).is_none(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn all_with_stops_on_repeated_or_untrusted_next_and_handles_large_offsets() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let api_door = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let trap_door = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let api_port = api_door.local_addr().unwrap().port();
+        let trap_port = trap_door.local_addr().unwrap().port();
+        let api_origin = format!("http://127.0.0.1:{api_port}");
+        let trap_url = format!("http://127.0.0.1:{trap_port}/v1/steal");
+
+        let playlist_hits = Arc::new(AtomicUsize::new(0));
+        let trap_hits = Arc::new(AtomicUsize::new(0));
+        let pl_hits_bg = playlist_hits.clone();
+        let trap_hits_bg = trap_hits.clone();
+        let api_origin_bg = api_origin.clone();
+        let trap_url_bg = trap_url.clone();
+
+        let api_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = api_door.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let body = if path.starts_with("/v1/me/playlists") {
+                    pl_hits_bg.fetch_add(1, Ordering::SeqCst);
+                    json!({
+                        "items": [{"id": "4444444444444444444444"}],
+                        "next": format!("{api_origin_bg}/v1/me/playlists?limit=50")
+                    })
+                } else if path.starts_with("/v1/me/albums") {
+                    json!({
+                        "items": [{"id": "2222222222222222222222"}],
+                        "next": trap_url_bg
+                    })
+                } else {
+                    json!({
+                        "offset": u64::MAX,
+                        "items": [
+                            {"track": {"id": "5555555555555555555551", "name": "One", "artists": [{"name": "A"}], "duration_ms": 1000}},
+                            {"track": {"id": "5555555555555555555552", "name": "Two", "artists": [{"name": "A"}], "duration_ms": 1000}}
+                        ],
+                        "next": trap_url_bg
+                    })
+                }
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let trap_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = trap_door.accept().await {
+                trap_hits_bg.fetch_add(1, Ordering::SeqCst);
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    .await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let endpoints = spotify_auth::SpotifyEndpoints::local(&api_origin);
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = limit::Answers::new(tmp.path().join("cache"));
+        let gate = spotify_auth::RefreshGate::new();
+        let in_flight = spotify_auth::InFlightGets::new();
+        let noop = |_: &Token| {};
+        let tok = Token::new_oauth("tok-test".into(), "1".repeat(32), String::new(), 3600);
+
+        let pl_url = format!("{}/me/playlists?limit=50", endpoints.api_base);
+        let (lists, _) =
+            all_with(&tok, &pl_url, None, &kept, &gate, &in_flight, &endpoints, &noop)
+                .await
+                .unwrap();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(playlist_hits.load(Ordering::SeqCst), 1);
+
+        let al_url = format!("{}/me/albums?limit=50", endpoints.api_base);
+        let (albums, _) =
+            all_with(&tok, &al_url, None, &kept, &gate, &in_flight, &endpoints, &noop)
+                .await
+                .unwrap();
+        assert_eq!(albums.len(), 1);
+
+        let item = Track {
+            service: SP,
+            kind: "playlist".into(),
+            id: "4444444444444444444444".into(),
+            ..Track::empty()
+        };
+        let (rows, next, _) =
+            page_with(&tok, &item, None, &kept, &gate, &in_flight, &endpoints, &noop)
+                .await
+                .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(next, None);
+        assert!(page_with(
+            &tok,
+            &item,
+            Some(&trap_url),
+            &kept,
+            &gate,
+            &in_flight,
+            &endpoints,
+            &noop,
+        )
+        .await
+        .is_err());
+
+        let max_offset = usize::MAX.to_string();
+        let (found, _) = search_with(
+            &tok,
+            "song",
+            "track",
+            Some(&max_offset),
+            10,
+            &kept,
+            &gate,
+            &in_flight,
+            &endpoints,
+            &noop,
+        )
+        .await
+        .unwrap();
+        assert_eq!(found["items"], json!([]));
+        assert!(found["next"].is_null());
+        assert_eq!(trap_hits.load(Ordering::SeqCst), 0);
+
+        api_task.abort();
+        trap_task.abort();
     }
 }

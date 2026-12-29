@@ -252,7 +252,7 @@ impl OfficialSoundCloud {
     fn change(&self, next: Option<Tokens>) {
         let mut user = self.user.lock().unwrap();
         self.keep(&mut user, next);
-        self.era.fetch_add(1, Ordering::Relaxed);
+        self.era.fetch_add(1, Ordering::SeqCst);
         self.forget();
     }
     /// Asks anew from now on.
@@ -451,8 +451,11 @@ impl OfficialSoundCloud {
         let all = self.answers.lock().unwrap();
         all.get(key).filter(|(at, _)| at.elapsed() < good).map(|(_, v)| v.clone())
     }
-    fn remember_answer(&self, key: String, v: &Value) {
+    fn remember_answer(&self, era: u64, key: String, v: &Value) {
         let mut all = self.answers.lock().unwrap();
+        if self.era.load(Ordering::SeqCst) != era {
+            return;
+        }
         if all.len() >= 400 {
             all.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(600));
             if all.len() >= 400 {
@@ -463,7 +466,8 @@ impl OfficialSoundCloud {
     }
     /// A question that needs no login. `more` in the answer: there is another page.
     async fn ask(&self, what: &str, b: Value) -> CoreResult<Value> {
-        let key = format!("{} {what} {b}", self.era.load(Ordering::Relaxed));
+        let era = self.era.load(Ordering::SeqCst);
+        let key = format!("{era} {what} {b}");
         if let Some(v) = self.answer(&key, good_for(what)) {
             return Ok(v);
         }
@@ -479,7 +483,7 @@ impl OfficialSoundCloud {
             let group = if what.starts_with("search") { "k-search" } else { "k-api" };
             self.keeper("/ask", Some(b), group).await?
         };
-        self.remember_answer(key, &v);
+        self.remember_answer(era, key, &v);
         Ok(v)
     }
     /// One of the user's own lists, with its next pages.
@@ -487,18 +491,23 @@ impl OfficialSoundCloud {
         if !self.signed_in() {
             return Err(CoreError::auth(SIGN_IN));
         }
-        let key = format!("{} mine {first}", self.era.load(Ordering::Relaxed));
+        let era = self.era.load(Ordering::SeqCst);
+        let key = format!("{era} mine {first}");
         if let Some(v) = self.answer(&key, good_for("")) {
             return Ok(rows(&v));
         }
         let (mut out, mut next) = (vec![], Some(first));
+        let mut seen = HashSet::new();
         for _ in 0..most {
             let Some(at) = next.take() else { break };
+            if !seen.insert(at.clone()) {
+                break;
+            }
             let v = self.mine("GET", &at, None).await?;
             out.extend(rows(&v));
             next = next_of(&v);
         }
-        self.remember_answer(key, &json!(out));
+        self.remember_answer(era, key, &json!(out));
         Ok(out)
     }
     /// The songs of a playlist, blocked ones too, and whether these are all of them.
@@ -518,7 +527,8 @@ impl OfficialSoundCloud {
     }
     /// What a SoundCloud address stands for: its kind and number.
     async fn resolve(&self, address: &str) -> CoreResult<(String, String)> {
-        let key = format!("{} link {address}", self.era.load(Ordering::Relaxed));
+        let era = self.era.load(Ordering::SeqCst);
+        let key = format!("{era} link {address}");
         let v = match self.answer(&key, good_for("link")) {
             Some(v) => v,
             None => {
@@ -529,7 +539,7 @@ impl OfficialSoundCloud {
                     self.keeper("/ask", Some(json!({"what": "link", "url": address})), "k-api").await?
                 };
                 let v = json!({"kind": v["kind"], "id": val_str(v.get("id"))});
-                self.remember_answer(key, &v);
+                self.remember_answer(era, key, &v);
                 v
             }
         };
@@ -568,12 +578,13 @@ impl OfficialSoundCloud {
         Ok(Some(account_of(&self.me().await?)))
     }
     async fn me(&self) -> CoreResult<Value> {
-        let key = format!("{} me", self.era.load(Ordering::Relaxed));
+        let era = self.era.load(Ordering::SeqCst);
+        let key = format!("{era} me");
         if let Some(v) = self.answer(&key, good_for("")) {
             return Ok(v);
         }
         let v = same_names(&self.mine("GET", "/me", None).await?);
-        self.remember_answer(key, &v);
+        self.remember_answer(era, key, &v);
         Ok(v)
     }
     async fn find_page(&self, q: &str, filter: &str, next: Option<&str>) -> CoreResult<PageResult> {
@@ -594,11 +605,18 @@ impl OfficialSoundCloud {
             if what == "search-playlists" {
                 items.retain(|c| is_album(c) == (filter == "albums"))
             }
-            offset += 50;
-            let more = v["more"] == true;
+            let next_offset = offset.checked_add(50);
+            let more = v["more"] == true && next_offset.is_some();
             if !more || !items.is_empty() || n == 2 {
-                return Ok(PageResult { items, next: more.then(|| offset.to_string()) });
+                return Ok(PageResult {
+                    items,
+                    next: next_offset.filter(|_| more).map(|o| o.to_string()),
+                });
             }
+            let Some(next_offset) = next_offset else {
+                return Ok(PageResult { items, next: None });
+            };
+            offset = next_offset;
         }
         unreachable!()
     }

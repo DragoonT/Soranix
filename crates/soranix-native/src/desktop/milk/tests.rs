@@ -535,6 +535,7 @@ fn broken_shaders_are_refused() {
     assert!(made(format!("{bomb}shader_body {{ ret = a59; }}")).is_err());
     let twice: String = (0..90).map(|_| "sincos(uv.x, ret.x, ret.y); ").collect();
     assert!(made(around(&twice)).is_ok());
+    assert!(made(around("ret = -(-0x7fffffffffffffff - 1);")).is_ok());
     assert!(made("#define a a + b\n#define b a\nfloat a = 1, b;\nshader_body { }".into()).is_err());
 }
 const FIRST: &str = "[preset00]\r\nfRating=3.0\r\nfGammaAdj=1.5\r\nfDecay=0.9\r\nfVideoEchoZoom=1.2\r\nnWaveMode=6\r\nbAdditiveWaves=1\r\nbTexWrap=0\r\nzoom=1.01abc\r\nwave_r=0.25\r\nnMotionVectorsX=7\r\nfShader=0.5\r\n\

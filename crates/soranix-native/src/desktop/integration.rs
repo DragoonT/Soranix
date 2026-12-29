@@ -1,4 +1,21 @@
 use super::*;
+
+fn file_action(args: &[String]) -> Option<local::Take> {
+    args.iter().rev().find_map(|arg| match arg.as_str() {
+        "--play" => Some(local::Take::Play),
+        "--enqueue" => Some(local::Take::Append),
+        _ => None,
+    })
+}
+
+#[test]
+fn file_manager_commands_choose_between_enqueue_and_play() {
+    let action = |args: &[&str]| file_action(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>());
+    assert!(action(&["--enqueue", "a folder", "ü ñ.flac"]) == Some(local::Take::Append));
+    assert!(action(&["--play", "a folder"]) == Some(local::Take::Play));
+    assert!(action(&["--play", "--enqueue", "a folder"]) == Some(local::Take::Append));
+    assert!(action(&["music.flac", "--cmd=next"]) == None);
+}
 use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -157,8 +174,7 @@ impl App {
             self.set_keys(true, true)
         }
     }
-    /// Files, links and `--cmd=toggle|next|prev`, from the command line of this copy or of a
-    /// later one. Gives false when there was nothing to play or press.
+    /// Files, links and commands, from this copy's command line or from a later one.
     pub(super) fn open_args(self: &Rc<Self>, args: &[String]) -> bool {
         if let Some(link) = args.iter().find(|a| a.starts_with(sc_login::LINKS)) {
             self.sc_came_back(link);
@@ -170,9 +186,12 @@ impl App {
                 return true;
             }
         }
-        if let Some(t) = args.iter().find_map(|a| links::parse(a)) {
-            self.play_link(t);
-            return true;
+        let action = file_action(args);
+        if action.is_none() {
+            if let Some(t) = args.iter().find_map(|a| links::parse(a)) {
+                self.play_link(t);
+                return true;
+            }
         }
         let files: Vec<PathBuf> = args
             .iter()
@@ -181,15 +200,17 @@ impl App {
             .filter(|p| p.exists())
             .collect();
         if files.is_empty() {
-            return false;
-        }
-        if let [one] = &files[..] {
-            if import::is_list(one) {
-                self.import_list(Some(one));
+            if action.is_some() {
+                self.status(&popup::tr(self.language(), "No supported audio files selected"));
                 return true;
             }
+            return false;
         }
-        self.take_local(files, local::Take::Play);
+        if action.is_none() && matches!(&files[..], [one] if import::is_list(one)) {
+            self.import_list(files.first().map(PathBuf::as_path));
+            return true;
+        }
+        self.take_local(files, action.unwrap_or(local::Take::Play));
         true
     }
     /// Offer to play a music link that was copied in another program.
@@ -334,7 +355,10 @@ impl App {
                     State::Paused => "paused",
                     _ => "stopped",
                 },
-                "service": SHORT_NAMES[q.current().map_or(self.svc(), |t| t.service)],
+                "service": SHORT_NAMES
+                    .get(q.current().map_or(self.svc(), |t| t.service))
+                    .copied()
+                    .unwrap_or("local"),
                 "track": p.shown().map(|t| self.describe(t)),
                 "position_ms": pos / 1_000_000,
                 "duration_ms": len / 1_000_000,
@@ -356,7 +380,9 @@ impl App {
                 let args = value
                     .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
                     .unwrap_or_default();
-                if !args.iter().any(|a| a.starts_with("--cmd=")) {
+                if file_action(&args) != Some(local::Take::Append)
+                    && !args.iter().any(|a| a.starts_with("--cmd="))
+                {
                     self.restore_group();
                 }
                 self.open_args(&args);

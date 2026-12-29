@@ -26,12 +26,14 @@ pub(super) struct Modern {
     clock: std::time::Instant,
     /// Counts the clocks: only the last one goes on.
     turn: Cell<u32>,
+    running: Cell<bool>,
+    waking: Cell<bool>,
     pub(super) click: Cell<u32>,
     /// The visualizer's place in the player.
     vis: Cell<Option<(Place, [i32; 4])>>,
     /// The Visualizer's picture in a .wmz, and the playlist as such a skin shows it.
     fx: RefCell<visual::Visual>,
-    rows: RefCell<(u64, Rc<Vec<wmz::Row>>)>,
+    rows: RefCell<((u64, Option<usize>, usize), Rc<Vec<wmz::Row>>)>,
 }
 impl Default for Modern {
     fn default() -> Self {
@@ -42,12 +44,36 @@ impl Default for Modern {
             small: Default::default(),
             clock: std::time::Instant::now(),
             turn: Cell::new(0),
+            running: Cell::new(false),
+            waking: Cell::new(false),
             click: Cell::new(0),
             vis: Cell::new(None),
             fx: RefCell::default(),
             rows: RefCell::default(),
         }
     }
+}
+fn scaled_size(w: f64, h: f64, z: f64) -> (i32, i32) {
+    let dim = |v: f64| {
+        let px = v * z;
+        if px.is_finite() {
+            px.round().clamp(1., 16_384.) as i32
+        } else {
+            1
+        }
+    };
+    (dim(w), dim(h))
+}
+fn modern_wait_ms(busy: bool, rolls: bool, due: f64) -> u64 {
+    let due = if due.is_finite() { due } else { 200. };
+    let wait = if busy {
+        33.
+    } else if rolls {
+        due.min(70.)
+    } else {
+        due.min(200.)
+    };
+    wait.clamp(15., 200.) as u64
 }
 fn window_of(name: &str) -> Option<usize> {
     Some(match name {
@@ -204,7 +230,6 @@ impl App {
     }
     /// The same for a .wmz.
     fn wmz_now(&self) -> wmz::Now {
-        use std::hash::{DefaultHasher, Hash, Hasher};
         let moves = self.visual_plays() || !self.modern.fx.borrow().still();
         let p = self.p.borrow();
         let (pos, dur) = p.shown_time();
@@ -217,19 +242,16 @@ impl App {
         };
         let row = p.queue.index();
         let tracks = &p.queue.tracks;
-        let mut sig = DefaultHasher::new();
-        row.hash(&mut sig);
-        tracks.iter().for_each(|t| (&t.title, &t.artist, t.dur).hash(&mut sig));
-        let sig = sig.finish();
+        let key = (p.queue.version, row, tracks.len());
         let mut rows = self.modern.rows.borrow_mut();
-        if rows.0 != sig {
+        if rows.0 != key {
             let one = |(i, t): (usize, &Track)| wmz::Row {
                 name: t.title.clone(),
                 artist: t.artist.clone(),
                 len: t.dur as f64 / 1000.,
                 on: Some(i) == row,
             };
-            *rows = (sig, Rc::new(tracks.iter().enumerate().map(one).collect()))
+            *rows = (key, Rc::new(tracks.iter().enumerate().map(one).collect()))
         }
         let mut eq = [0.; 10];
         eq.copy_from_slice(&p.gains[1..]);
@@ -277,6 +299,8 @@ impl App {
             self.modern.base.set(self.views[0].width_request())
         }
         self.modern.turn.set(self.modern.turn.get().wrapping_add(1));
+        self.modern.running.set(false);
+        self.modern.waking.set(false);
         self.modern.pics.borrow_mut().clear();
         self.modern.vis.set(None);
         if let Some(mut new) = new {
@@ -303,7 +327,7 @@ impl App {
                 self.show_small(true)
             }
             self.modern_acts(None);
-            self.modern_run(self.modern.turn.get())
+            self.wake_modern()
         } else if had {
             self.fit_modern()
         }
@@ -385,21 +409,13 @@ impl App {
         if !window.is_mapped() {
             return;
         }
-        let ((x, y), w, h) = (window.position(), view.width_request(), view.height_request());
-        let r = area_at(x, y, w, h);
-        let to = (
-            x.min(r.x() + r.width() - w).max(r.x()),
-            y.min(r.y() + r.height() - h).max(r.y()),
-        );
-        if to != (x, y) {
-            window.move_(to.0, to.1)
-        }
+        fit_window(window, window.position(), (view.width_request(), view.height_request()));
     }
     fn modern_size(&self, place: Place) -> Option<(i32, i32)> {
         let skin = self.modern.skin.try_borrow().ok()?;
         let (w, h, k) = skin.as_ref()?.win(place)?;
         let z = k * self.modern.base.get() as f64 / 275.;
-        Some(((w * z).round() as i32, (h * z).round() as i32))
+        Some(scaled_size(w, h, z))
     }
     /// The shape of the skin's own window in place of window `i`. `None`: it isn't the skin's.
     pub(super) fn modern_shape(&self, i: usize) -> Option<Option<cairo::Region>> {
@@ -424,6 +440,9 @@ impl App {
             if let Some(w) = self.small_window() {
                 w.hide()
             }
+            return;
+        }
+        if self.group.visible.borrow().is_some() {
             return;
         }
         let (w, _) = self.modern.small.get_or_init(|| {
@@ -487,11 +506,8 @@ impl App {
             let (x, y) = self.windows[i].position();
             (x, y + self.views[i].height_request())
         });
-        let r = area_at(x, y, wide, high);
-        let x = x.clamp(r.x(), r.x() + (r.width() - wide).max(0));
-        let y = y.clamp(r.y(), r.y() + (r.height() - high).max(0));
         w.show();
-        w.move_(x, y);
+        fit_window(w, (x, y), (wide, high));
         self.fit_modern();
         self.small_shape()
     }
@@ -519,7 +535,7 @@ impl App {
     // ---- drawing
 
     /// Window `i` as the skin has it. False: the skin has none in its place.
-    pub(super) fn draw_modern(&self, i: usize, c: &cairo::Context) -> bool {
+    pub(super) fn draw_modern(self: &Rc<Self>, i: usize, c: &cairo::Context) -> bool {
         let Some(place) = self.modern_place(i) else { return false };
         if !self.modern.pics.borrow().contains_key(&place) {
             self.paint_modern(place, None)
@@ -532,7 +548,10 @@ impl App {
         c.set_source_rgb(0., 0., 0.);
         let _ = c.paint();
         let _ = c.save();
-        let (x, y) = (w as f64 / pic.width() as f64, h as f64 / pic.height() as f64);
+        let (x, y) = (
+            w as f64 / pic.width().max(1) as f64,
+            h as f64 / pic.height().max(1) as f64,
+        );
         c.scale(x, y);
         let _ = c.set_source_surface(pic, 0., 0.);
         // (a picture made smaller, or not quite twice as big, is smoothed)
@@ -540,6 +559,7 @@ impl App {
         c.source().set_filter(if even { cairo::Filter::Nearest } else { cairo::Filter::Good });
         let _ = c.paint();
         let _ = c.restore();
+        self.schedule_modern_wake();
         true
     }
     /// Paint the window, or only a piece of it, again.
@@ -555,7 +575,7 @@ impl App {
                 (z - 0.05).ceil().clamp(1., 3.)
             }
         };
-        let (w, h) = ((w * z) as i32, (h * z) as i32);
+        let (w, h) = scaled_size(w, h, z);
         let mut pics = self.modern.pics.borrow_mut();
         let old = pics.remove(&place).filter(|p| (p.width(), p.height()) == (w, h));
         let Some(pic) = old.or_else(|| cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()) else { return };
@@ -606,25 +626,57 @@ impl App {
 
     // ---- time goes on
 
+    fn modern_shown(&self) -> bool {
+        let small = self.modern_place(SMALL).is_some()
+            && self.small_window().is_some_and(|w| {
+                w.is_mapped()
+                    && w.window()
+                        .is_none_or(|win| !win.state().contains(gdk::WindowState::ICONIFIED))
+            });
+        (self.modern_place(0).is_some() && self.on_show(0))
+            || (self.modern_place(4).is_some() && self.on_show(4))
+            || small
+    }
+    pub(super) fn wake_modern(self: &Rc<Self>) {
+        self.modern.waking.set(false);
+        if !self.is_modern() || !self.modern_shown() || self.modern.running.get() {
+            return;
+        }
+        self.modern.running.set(true);
+        self.modern_run(self.modern.turn.get());
+    }
+    fn schedule_modern_wake(self: &Rc<Self>) {
+        if !self.is_modern() || self.modern.running.get() || self.modern.waking.replace(true) {
+            return;
+        }
+        let a = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(a) = a.upgrade() {
+                a.wake_modern();
+            }
+        });
+    }
     fn modern_run(self: &Rc<Self>, turn: u32) {
         if self.modern.turn.get() != turn {
+            return;
+        }
+        if !self.modern_shown() {
+            self.modern.running.set(false);
             return;
         }
         let busy = self.modern_tick();
         let wait = {
             let skin = self.modern.skin.borrow();
-            let Some(skin) = skin.as_ref() else { return };
+            let Some(skin) = skin.as_ref() else {
+                self.modern.running.set(false);
+                return;
+            };
             let (due, rolls) = either!(skin, s => s.next());
             let due = due.map_or(200., |d| d - self.modern_clock());
-            match () {
-                _ if !self.windows[0].is_mapped() => 500.,
-                _ if busy => 33.,
-                _ if rolls => due.min(70.),
-                _ => due.min(200.),
-            }
+            modern_wait_ms(busy, rolls, due)
         };
         let a = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_millis(wait.max(15.) as u64), move || {
+        glib::timeout_add_local_once(Duration::from_millis(wait), move || {
             if let Some(a) = a.upgrade() {
                 a.modern_run(turn)
             }
@@ -740,18 +792,28 @@ impl App {
         let up = match e.direction() {
             gdk::ScrollDirection::Up => true,
             gdk::ScrollDirection::Down => false,
-            _ => return true,
+            _ => return false,
         };
         let (x, y) = self.modern_at(place, e.position());
         if self.with_modern(|s| either!(s, s => s.wheel(place, x, y, up))) == Some(false) {
-            let now = self.p.borrow().vol;
-            self.set_volume(now + if up { 0.05 } else { -0.05 })
+            let step = if up { 1. } else { -1. };
+            if place != Place::Eq && e.state().contains(gdk::ModifierType::SHIFT_MASK) {
+                self.seek_by(step)
+            } else {
+                self.volume_by(step)
+            }
         }
         self.modern_acts(None);
         self.modern_tick();
         true
     }
     pub(super) fn modern_listen(self: &Rc<Self>, i: usize, v: &gtk::DrawingArea) {
+        let a = Rc::downgrade(self);
+        v.connect_map(move |_| {
+            if let Some(a) = a.upgrade() {
+                a.wake_modern();
+            }
+        });
         v.add_events(
             gdk::EventMask::POINTER_MOTION_MASK | gdk::EventMask::LEAVE_NOTIFY_MASK | gdk::EventMask::SCROLL_MASK,
         );
@@ -780,10 +842,11 @@ impl App {
         if i == SMALL {
             let a = Rc::downgrade(self);
             v.connect_scroll_event(move |_, e| {
-                if let Some(a) = a.upgrade() {
-                    a.modern_wheel(SMALL, e);
+                if a.upgrade().is_some_and(|a| a.modern_wheel(SMALL, e)) {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
                 }
-                glib::Propagation::Stop
             });
         }
     }
@@ -810,12 +873,7 @@ impl App {
             Act::Close(Place::Main) => self.close_player(),
             Act::Close(Place::Eq) => self.toggle(4),
             Act::Close(Place::Small) => self.close_small(),
-            // (never back from it: some skins ask more than once)
-            Act::Minimize => {
-                if self.mini.borrow().is_none() {
-                    self.mini_mode()
-                }
-            }
+            Act::Minimize => self.minimize_group(),
             Act::Open("set") => self.settings(None),
             Act::Open("sk") => self.skin_browser(None),
             Act::Open("lyr") if !self.windows[6].is_visible() => self.lyrics(),
@@ -850,6 +908,7 @@ impl App {
             Act::Volume(v) => self.set_volume(v / 100.),
             Act::Balance(v) => self.set_balance(v as f32 / 100.),
             Act::Band(n, v) => self.set_band(n, v),
+            Act::SeekBy(steps) => self.seek_by(steps),
             Act::Seek(f, end) => {
                 let len = self.p.borrow().shown_time().1;
                 if len > 1 && self.p.borrow().queue.current().is_some() {
@@ -1003,4 +1062,18 @@ impl App {
         }
         Some(m)
     }
+}
+
+#[test]
+fn modern_dimensions_and_timer_intervals_stay_bounded() {
+    assert_eq!(scaled_size(275., 116., 2.), (550, 232));
+    assert_eq!(scaled_size(0., -5., 1.), (1, 1));
+    assert_eq!(scaled_size(f64::NAN, f64::INFINITY, 2.), (1, 1));
+    assert_eq!(scaled_size(1e9, 1e9, 2.), (16_384, 16_384));
+    assert_eq!(modern_wait_ms(true, false, 500.), 33);
+    assert_eq!(modern_wait_ms(false, true, 500.), 70);
+    assert_eq!(modern_wait_ms(false, false, 500.), 200);
+    assert_eq!(modern_wait_ms(false, false, -50.), 15);
+    assert_eq!(modern_wait_ms(false, false, f64::NAN), 200);
+    assert_eq!(modern_wait_ms(false, true, f64::INFINITY), 70);
 }

@@ -7,6 +7,7 @@
 //! else. The socket has no login, so it only listens on 127.0.0.1.
 use super::{
     librespot_player::LibrespotClock,
+    popup::tr,
     tap::{self, Level},
     *,
 };
@@ -50,9 +51,15 @@ fn load_key() -> Option<String> {
 }
 /// The program in use: `builds/current` names its folder.
 fn program() -> Option<PathBuf> {
-    let builds = home().join("builds");
+    current_exe(&home().join("builds"))
+}
+fn current_exe(builds: &Path) -> Option<PathBuf> {
     let current = std::fs::read_to_string(builds.join("current")).ok()?;
-    find(&builds.join(current.trim()), 3)
+    let name = current.trim();
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    find(&builds.join(name), 3)
 }
 fn find(dir: &Path, depth: u32) -> Option<PathBuf> {
     let exe = dir.join("soloist.exe");
@@ -1082,14 +1089,62 @@ fn play_again(f: &mut Follow) -> Vec<Value> {
 
 // ---- in the window ----
 
-/// The page that connects Spotify Premium, in three steps: link the player with a Spotify app,
-/// the Client ID, and signing in with it.
+/// The saved steps before browser sign-in. The Client ID and sign-in have their own storage.
+#[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub(super) struct SetupProgress {
+    devices_opened: bool,
+    paired: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Step {
+    ClientId,
+    Devices,
+    Player,
+    Connect,
+    Done,
+}
+impl Step {
+    fn before_player(self) -> Option<&'static str> {
+        match self {
+            Self::ClientId => Some("Save your Client ID first."),
+            Self::Devices => Some("Open Connect to a device in Spotify first."),
+            _ => None,
+        }
+    }
+
+    fn before_connect(self) -> Option<&'static str> {
+        self.before_player().or(match self {
+            Self::Player => Some("Click Start it and choose Soranix Player in Spotify first."),
+            _ => None,
+        })
+    }
+}
+const STEPS: [(Step, &str); 5] = [
+    (Step::ClientId, "Your Client ID"),
+    (Step::Devices, "Open Spotify"),
+    (Step::Player, "Choose Soranix Player"),
+    (Step::Connect, "Connect Spotify"),
+    (Step::Done, "You’re done"),
+];
+fn next_step(id: bool, opened: bool, paired: bool, signed: bool) -> Step {
+    match (id, opened || paired, paired, signed) {
+        (false, _, _, _) => Step::ClientId,
+        (_, false, _, _) => Step::Devices,
+        (_, _, false, _) => Step::Player,
+        (_, _, _, false) => Step::Connect,
+        _ => Step::Done,
+    }
+}
+
+/// The page that connects Spotify Premium on Windows.
 pub(super) struct Setup {
     /// The lines of the steps, and what belongs to each.
-    heads: [gtk::Button; 3],
-    bodies: [gtk::Box; 3],
+    heads: [gtk::Button; 5],
+    bodies: [gtk::Box; 5],
     /// The step the user clicked on. None: the first one that isn't done.
-    open: Cell<Option<usize>>,
+    open: Cell<Option<Step>>,
     state: gtk::Label,
     bar: gtk::ProgressBar,
     cancel: gtk::Button,
@@ -1098,6 +1153,7 @@ pub(super) struct Setup {
     key: gtk::Entry,
     paste: gtk::Box,
     connect: gtk::Button,
+    connect_hint: gtk::Label,
     pair: gtk::Box,
     back: gtk::Button,
     switch: gtk::Button,
@@ -1107,7 +1163,7 @@ pub(super) struct Setup {
     /// Soranix waits for Spotify's answer to a sign-in; `browser`: for the user, there.
     pub(super) asking: Cell<bool>,
     pub(super) browser: Cell<bool>,
-    /// The user connects: the library opens once songs can play.
+    /// A start or sign-in is waiting for the player.
     finish: Cell<bool>,
     /// Another account: Spotify asks who it is.
     pub(super) other: Cell<bool>,
@@ -1135,7 +1191,8 @@ impl Setup {
             steps: column(),
             key: gtk::Entry::new(),
             paste: gtk::Box::new(gtk::Orientation::Horizontal, 6),
-            connect: gtk::Button::with_label("Try again"),
+            connect: gtk::Button::with_label("Start it"),
+            connect_hint: gtk::Label::new(None),
             pair: column(),
             back: gtk::Button::with_label("Go to my library"),
             switch: gtk::Button::with_label("Use another account"),
@@ -1172,20 +1229,6 @@ impl Setup {
             b.set_no_show_all(true)
         }
         set
-    }
-}
-const STEPS: [&str; 3] = ["Link your Spotify app", "Your Client ID", "Connect"];
-/// The first step that isn't done; 3: all are.
-fn next_step(done: [bool; 3]) -> usize {
-    done.iter().position(|d| !d).unwrap_or(3)
-}
-/// If the sign-in is with the Client ID of the second step. Without one of the user's own, that is
-/// the one this program was built with; the shared one doesn't count.
-fn signed_in_with(app: &str, own: &str) -> bool {
-    if spotify_auth::is_valid_client_id(own) {
-        app.eq_ignore_ascii_case(own)
-    } else {
-        app != spotify_auth::shared_spotify_app().client_id
     }
 }
 /// Where the user gets a key, unless there is one.
@@ -1265,6 +1308,9 @@ impl App {
         Some(s)
     }
     fn soloist_says(self: &Rc<Self>, s: &Rc<Soloist>, news: News) {
+        if !self.soloist().is_some_and(|current| Rc::ptr_eq(&current, s)) {
+            return;
+        }
         let now = |id: u64| self.play_id.get() == id && s.is_active();
         match news {
             News::Ready => {
@@ -1277,9 +1323,10 @@ impl App {
                 let set = &self.lib.sp_login.soloist;
                 set.new_key.set(false);
                 set.failed.take();
-                if set.open.get() == Some(0) {
+                if set.open.get() == Some(Step::Player) {
                     set.open.set(None)
                 }
+                self.remember_spotify_pairing(true);
                 if s.direct() {
                     s.volume(self.p.borrow().vol)
                 }
@@ -1289,6 +1336,9 @@ impl App {
             News::Pair => {
                 s.ready.set(false);
                 s.unpaired.set(true);
+                if self.premium_sign_in().is_none() {
+                    self.remember_spotify_pairing(false);
+                }
                 // (not again and again when Spotify keeps throwing it out)
                 let lately = |t: Instant| t.elapsed() < Duration::from_secs(60);
                 if s.signing.get() {
@@ -1460,18 +1510,28 @@ impl App {
         self.sp_creds()
             .filter(|t| matches!(t.auth, catalog::SpotifyAuth::OAuth { .. }))
     }
-    /// Which of the three steps are done.
-    fn steps_done(&self) -> [bool; 3] {
-        let own = self.cfg.borrow().spotify_client_id.trim().to_owned();
+    fn setup_step(&self) -> Step {
+        let cfg = self.cfg.borrow();
+        let own = cfg.spotify_client_id.trim();
+        let valid = spotify_auth::is_valid_client_id(own);
+        let progress = cfg.spotify_setup.unwrap_or_default();
         let signed = self.premium_sign_in().is_some_and(|t| match &t.auth {
-            catalog::SpotifyAuth::OAuth { client_id, .. } => signed_in_with(client_id, &own),
+            catalog::SpotifyAuth::OAuth { client_id, .. } => !valid || client_id.eq_ignore_ascii_case(own),
             _ => false,
         });
-        [
-            self.soloist().is_some_and(|s| s.ready.get()),
-            spotify_auth::is_valid_client_id(&own) || spotify_auth::BUILTIN_SPOTIFY_CLIENT_ID.is_some(),
-            signed,
-        ]
+        let linked = self.soloist().is_some_and(|s| s.ready.get())
+            || (progress.paired && key_path().exists());
+        next_step(valid || signed, progress.devices_opened, linked, signed)
+    }
+    fn remember_spotify_pairing(&self, paired: bool) {
+        let changed = {
+            let mut cfg = self.cfg.borrow_mut();
+            let progress = cfg.spotify_setup.get_or_insert_with(SetupProgress::default);
+            std::mem::replace(&mut progress.paired, paired) != paired
+        };
+        if changed {
+            self.save()
+        }
     }
     /// It has no account yet, and Soranix has: hand it over. Without this the user has to find
     /// the player in a Spotify app, where a new one isn't listed.
@@ -1490,6 +1550,7 @@ impl App {
         self.soloist_page();
         self.status("Signing in Spotify's player…");
         let (pid, dir) = (s.pid.load(Relaxed), catalog::librespot_cache_dir());
+        let session = limit::answers().session();
         let (a, s) = (self.clone(), s.clone());
         self.services.task(
             async move {
@@ -1509,14 +1570,19 @@ impl App {
                     Ok(renewed) => (None, renewed),
                     Err((why, renewed)) => (Some(why), renewed),
                 };
-                if let Some(t) = renewed.filter(|_| a.spotify_connected()) {
+                let same_session = limit::answers().session() == session;
+                if let Some(t) = renewed.filter(|_| same_session && a.spotify_connected()) {
                     a.keep_premium_token(t)
+                }
+                if !same_session {
+                    s.signing.set(false);
+                    return;
                 }
                 match why {
                     // It says so itself once Spotify has let it in.
                     None => {
                         glib::timeout_add_local_once(Duration::from_secs(12), move || {
-                            if s.signing.get() {
+                            if s.signing.get() && limit::answers().session() == session {
                                 a.soloist_not_in(&s, fresh, "Spotify didn't let the player in")
                             }
                         });
@@ -1586,11 +1652,13 @@ impl App {
         }
         self.soloist_page()
     }
-    /// Songs can play: if the user was waiting for that, here is the library.
+    /// Mark setup complete and let the user open the library from the last step.
     fn spotify_done(self: &Rc<Self>) {
-        if next_step(self.steps_done()) == 3 && self.lib.sp_login.soloist.finish.replace(false) {
-            self.flash("SPOTIFY IS CONNECTED", 4000);
-            self.open_spotify_library()
+        if self.setup_step() == Step::Done {
+            let set = &self.lib.sp_login.soloist;
+            set.finish.set(false);
+            set.open.set(None);
+            self.soloist_page()
         }
     }
     fn open_spotify_library(self: &Rc<Self>) {
@@ -1615,6 +1683,8 @@ impl App {
         connect: &gtk::Button,
     ) {
         let set = &self.lib.sp_login.soloist;
+        let lang = self.language();
+        let note = |text: &str| note(&tr(lang, text));
         let add = |w: &gtk::Widget| pane.pack_start(w, false, false, 0);
         let named = |b: &gtk::Button, name: &str| {
             b.set_widget_name(name);
@@ -1624,34 +1694,63 @@ impl App {
             }
         };
         let button = |text: &str, name: &str| {
-            let b = gtk::Button::with_label(text);
+            let b = gtk::Button::with_label(&tr(lang, text));
             named(&b, name);
             b
         };
-        add(note("Do these once, from top to bottom. After that, Soranix connects by itself.").upcast_ref());
-        for (i, (head, body)) in set.heads.iter().zip(&set.bodies).enumerate() {
+        for ((step, _), (head, body)) in STEPS.into_iter().zip(set.heads.iter().zip(&set.bodies)) {
             named(head, "sp-step");
+            head.set_label(" ");
+            if let Some(label) = head.child().and_downcast::<gtk::Label>() {
+                label.set_line_wrap(true);
+                label.set_max_width_chars(28);
+            }
             let a = self.clone();
             head.connect_clicked(move |_| {
                 let set = &a.lib.sp_login.soloist;
                 if !set.asking.get() {
                     a.set_sp_login_error("");
-                    set.open.set(Some(i));
+                    set.open.set(Some(step));
                     a.soloist_page()
                 }
             });
             add(head.upcast_ref());
             add(body.upcast_ref());
         }
-        let [link, own, last] = &set.bodies;
+        let [own, devices, link, authorize, done] = &set.bodies;
         own.pack_start(id, false, false, 0);
-        last.pack_start(
-            &note("Sign in on Spotify's page with <b>the same Premium account</b>. Soranix never sees your password. Your library opens when it's done."),
+        devices.pack_start(
+            &note("Open the Spotify app with your Premium account. Play a song, then open Connect to a device. If you use your phone, connect it to the same Wi-Fi."),
             false,
             false,
             0,
         );
-        last.pack_start(connect, false, false, 0);
+        let opened = button("Devices are open", "sp-free-btn");
+        let a = self.clone();
+        opened.connect_clicked(move |_| {
+            if a.setup_step() == Step::ClientId {
+                a.set_sp_login_error("Save your Client ID first.");
+                return;
+            }
+            a.cfg.borrow_mut().spotify_setup.get_or_insert_with(SetupProgress::default).devices_opened = true;
+            a.save();
+            a.lib.sp_login.soloist.open.set(None);
+            a.soloist_page()
+        });
+        devices.pack_start(&opened, false, false, 0);
+        authorize.pack_start(
+            &note("Click Connect Spotify. Sign in with the same Premium account in your browser and allow access."),
+            false, false, 0,
+        );
+        connect.set_label(&tr(lang, "Connect Spotify"));
+        connect.set_halign(gtk::Align::Start);
+        authorize.pack_start(connect, false, false, 0);
+        set.connect_hint.set_widget_name("sp-login-note");
+        set.connect_hint.set_xalign(0.);
+        set.connect_hint.set_line_wrap(true);
+        set.connect_hint.set_max_width_chars(1);
+        set.connect_hint.set_no_show_all(true);
+        authorize.pack_start(&set.connect_hint, false, false, 0);
         set.state.set_widget_name("sp-login-note");
         set.state.set_xalign(0.);
         set.state.set_line_wrap(true);
@@ -1659,12 +1758,13 @@ impl App {
         add(set.state.upcast_ref());
         add(set.bar.upcast_ref());
         named(&set.cancel, "sp-login-link");
+        set.cancel.set_label(&tr(lang, "Cancel"));
         let a = self.clone();
         set.cancel.connect_clicked(move |_| {
             a.lib.sp_login.soloist.finish.set(false);
             a.cancel_spotify_login()
         });
-        add(set.cancel.upcast_ref());
+        authorize.pack_start(&set.cancel, false, false, 0);
 
         // The key, the first time.
         let text = |markup: &str| set.steps.pack_start(&note(markup), false, false, 0);
@@ -1676,11 +1776,7 @@ impl App {
         let a = self.clone();
         get.connect_clicked(move |_| {
             if !catalog::open(KEY_PAGE) {
-                a.status("Could not open browser")
-            }
-            // (it is here by the time the key is)
-            if program().is_none() {
-                a.fetch_soloist()
+                a.set_sp_login_error("Could not open browser")
             }
         });
         row.pack_start(&get, false, false, 0);
@@ -1694,7 +1790,7 @@ impl App {
         row.pack_start(&by_hand, false, false, 0);
         set.steps.pack_start(&row, false, false, 0);
         set.key.set_widget_name("sp-cid-entry");
-        set.key.set_placeholder_text(Some("Your key"));
+        set.key.set_placeholder_text(Some(&tr(lang, "Your key")));
         set.key.set_visibility(false);
         let a = self.clone();
         set.key.connect_activate(move |e| a.save_soloist_key(&e.text()));
@@ -1718,47 +1814,32 @@ impl App {
             });
         }
 
-        // When it didn't work.
+        link.pack_start(&note("Click Start it, then choose Soranix Player under Connect to a device in Spotify."), false, false, 0);
         named(&set.connect, "sp-free-btn");
         let a = self.clone();
         set.connect.connect_clicked(move |_| {
+            if let Some(message) = a.setup_step().before_player() {
+                a.set_sp_login_error(message);
+                return;
+            }
             a.set_sp_login_error("");
             a.connect_soloist()
         });
-        add(set.connect.upcast_ref());
-        for line in [
-            "• Open Spotify with your Premium account and play any song. On a phone: same Wi-Fi as this computer.",
-            &format!("• Click the <b>devices</b> icon at the bottom right and choose <b>{DEVICE}</b>. The song goes quiet, that's right."),
-        ] {
-            set.pair.pack_start(&note(line), false, false, 0)
-        }
-        let open = button("Open Spotify", "sp-free-btn");
-        let a = self.clone();
-        open.connect_clicked(move |_| {
-            if !catalog::show_spotify_app() {
-                a.status("Open Spotify on your phone or computer, in the same network")
-            }
-        });
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.pack_start(&open, false, false, 0);
-        let missing = button("It isn't in the list? Sign in instead", "sp-login-link");
-        let a = self.clone();
-        missing.connect_clicked(move |_| {
-            a.set_sp_login_error("");
-            match a.soloist().filter(|_| a.premium_sign_in().is_some()) {
-                Some(s) => a.sign_soloist_in(&s, true),
-                None => a.connect_spotify_premium_direct(),
-            }
-        });
-        row.pack_start(&missing, false, false, 0);
-        set.pair.pack_start(&row, false, false, 0);
+        link.pack_start(&set.connect, false, false, 0);
+        set.pair.pack_start(&note("Waiting for you to choose Soranix Player in Spotify."), false, false, 0);
         link.pack_start(&set.pair, false, false, 0);
 
+        done.pack_start(&note("Soranix connects by itself next time. You can leave the Spotify app closed."), false, false, 0);
         named(&set.back, "sp-free-btn");
         let a = self.clone();
-        set.back.connect_clicked(move |_| a.open_spotify_library());
+        set.back.connect_clicked(move |_| {
+            if a.premium_sign_in().is_some() {
+                a.open_spotify_library()
+            }
+        });
         add(set.back.upcast_ref());
         named(&set.forget, "sp-login-link");
+        set.forget.set_label(&tr(lang, "Remove the key"));
         let a = self.clone();
         set.forget.connect_clicked(move |_| {
             if a.soloist_playing().is_some() {
@@ -1766,10 +1847,13 @@ impl App {
             }
             a.catalog.soloist.take();
             let _ = std::fs::remove_file(key_path());
+            a.remember_spotify_pairing(false);
             a.lib.sp_login.soloist.open.set(None);
             a.soloist_page()
         });
+        link.pack_start(&set.forget, false, false, 0);
         named(&set.switch, "sp-login-link");
+        set.switch.set_label(&tr(lang, "Use another account"));
         let a = self.clone();
         set.switch.connect_clicked(move |_| {
             if a.soloist_playing().is_some() {
@@ -1780,13 +1864,9 @@ impl App {
             let set = &a.lib.sp_login.soloist;
             set.open.set(None);
             set.other.set(true);
-            a.show_soloist_setup();
-            a.connect_soloist()
+            a.show_soloist_setup()
         });
-        let links = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        links.pack_start(&set.switch, false, false, 0);
-        links.pack_start(&set.forget, false, false, 0);
-        add(links.upcast_ref());
+        add(set.switch.upcast_ref());
         self.soloist_page()
     }
     /// Goes on with whatever is missing: the player, the key, or the account in the player.
@@ -1798,7 +1878,7 @@ impl App {
         let set = &self.lib.sp_login.soloist;
         set.finish.set(true);
         set.failed.take();
-        if program().is_none() {
+        if key_path().exists() && program().is_none() {
             // (it comes back here)
             self.fetch_soloist();
         } else if key_path().exists() {
@@ -1814,18 +1894,16 @@ impl App {
                     self.start_soloist();
                 }
             }
-            let this = set.tries.get() + 1;
+            let this = set.tries.get().wrapping_add(1);
             set.tries.set(this);
             let a = Rc::downgrade(self);
             glib::timeout_add_local_once(LONG, move || {
                 let Some(a) = a.upgrade() else { return };
                 let set = &a.lib.sp_login.soloist;
                 let ready = a.soloist().is_some_and(|s| s.ready.get());
-                // (without a sign-in it is the user it waits for)
-                let waits = a.premium_sign_in().is_none();
-                if set.finish.get() && set.tries.get() == this && !ready && !waits && !set.busy.get() {
+                if set.finish.get() && set.tries.get() == this && !ready && !set.busy.get() {
                     if set.failed.borrow().is_empty() {
-                        set.failed.replace("Spotify didn't answer.".into());
+                        set.failed.replace("Still waiting. Check that both devices are on the same network, then click Start it again.".into());
                     }
                     a.soloist_page()
                 }
@@ -1856,26 +1934,25 @@ impl App {
     /// Shows where it is, and only what the user can do there.
     pub(super) fn soloist_page(self: &Rc<Self>) {
         let set = &self.lib.sp_login.soloist;
+        let lang = self.language();
         let (key, running) = (key_path().exists(), self.soloist());
         let signed_in = self.premium_sign_in().is_some();
         let (asking, browser) = (set.asking.get(), set.browser.get());
-        let done = self.steps_done();
-        let linked = done[0];
-        // 3: all is done
-        let at = set.open.get().unwrap_or_else(|| next_step(done));
-        for (i, (head, body)) in set.heads.iter().zip(&set.bodies).enumerate() {
-            let mark = if done[i] { "✓" } else { "•" };
-            head.set_label(&format!("{mark}  {}. {}", i + 1, STEPS[i]));
+        let next = self.setup_step();
+        let at = set.open.get().unwrap_or(next);
+        for (i, ((step, title), (head, body))) in STEPS.into_iter().zip(set.heads.iter().zip(&set.bodies)).enumerate() {
+            let mark = if step < next || next == Step::Done { "✓" } else { "•" };
+            head.set_label(&format!("{mark}  {}. {}", i + 1, tr(lang, title)));
             let style = head.style_context();
-            if i == at {
+            if step == next {
                 style.add_class("sp-step-now")
             } else {
                 style.remove_class("sp-step-now")
             }
-            seen(body, i == at && !asking);
+            seen(body, step == at && (!asking || step == Step::Connect) && (step != Step::Done || next == Step::Done));
         }
         let unpaired = running.as_ref().is_some_and(|s| s.unpaired.get() && !s.signing.get());
-        let wants_key = at == 0 && !key && !asking;
+        let wants_key = at == Step::Player && next >= Step::Player && !key && !asking;
         seen(&set.steps, wants_key);
         if !wants_key {
             set.paste.hide();
@@ -1883,43 +1960,31 @@ impl App {
         } else if set.before.get().is_none() {
             set.before.set(Some(win::copies()))
         }
-        seen(&set.pair, key && unpaired);
+        let blocked = next.before_connect();
+        seen(&set.connect_hint, blocked.is_some());
+        set.connect_hint.set_text(&blocked.map_or_else(String::new, |text| tr(lang, text)));
         let failed = set.failed.borrow().clone();
-        let who = self.lib.sp_account.borrow().clone().filter(|_| signed_in);
-        let who = who.map_or(String::new(), |n| format!(" as {n}"));
-        // What is said, and if something goes on.
-        let (text, moves) = match running {
-            _ if browser => ("Sign in on Spotify's page in your browser. Soranix goes on by itself.".into(), true),
-            _ if asking => (String::new(), false),
-            _ if set.busy.get() => ("Getting Spotify's player…".into(), true),
-            Some(s) if at == 3 && s.direct() => (
-                format!("Connected{who}. This Windows can't share the player's sound, so the equalizer has no effect on Spotify."),
-                false,
-            ),
-            _ if at == 3 => (format!("Connected{who}. Your Spotify apps show this computer as \"{DEVICE}\"."), false),
-            _ if at == 2 && signed_in && !done[2] => {
-                (format!("You're signed in{who}, but not with your Client ID yet."), false)
-            }
-            _ if at != 0 || !key => (String::new(), false),
-            _ if linked => (format!("Linked. Your Spotify apps show this computer as \"{DEVICE}\"."), false),
-            Some(_) if unpaired && failed.is_empty() => {
-                (format!("Waiting until you choose \"{DEVICE}\" in Spotify…"), true)
-            }
-            _ if !failed.is_empty() => (failed.clone(), false),
-            Some(s) if s.signing.get() => ("Signing Spotify's player in…".into(), true),
-            Some(_) => ("Starting Spotify's player…".into(), true),
-            None => ("Spotify's player isn't running.".into(), false),
+        let waiting = at == Step::Player && next == Step::Player && key && unpaired && failed.is_empty();
+        seen(&set.pair, waiting);
+        let (text, moves) = match running.as_ref() {
+            _ if browser => ("Finish signing in in your browser. Click Cancel to try again.", true),
+            _ if asking => ("", false),
+            _ if set.busy.get() => ("Getting Spotify's player…", true),
+            _ if at == Step::Player && !failed.is_empty() => (&*failed, false),
+            Some(s) if s.signing.get() => ("Signing Spotify's player in…", true),
+            Some(_) if at == Step::Player && next == Step::Player && !waiting => ("Starting Spotify's player…", true),
+            Some(s) if at == Step::Done && s.direct() => ("Spotify plays here. The equalizer is unavailable for Spotify on this computer.", false),
+            _ => ("", false),
         };
-        let stuck = at == 0 && key && !linked && !moves && !asking;
-        seen(&set.connect, stuck);
-        set.connect.set_label(if failed.is_empty() { "Start it" } else { "Try again" });
+        seen(&set.connect, at == Step::Player && key && next == Step::Player && !moves && !waiting && !asking);
+        set.connect.set_label(&tr(lang, "Start it"));
         seen(&set.cancel, browser);
         seen(&set.back, signed_in && !asking);
-        set.back.set_label(if linked { "Go to my library" } else { "Open my library anyway" });
-        seen(&set.switch, (signed_in || linked) && !asking);
-        seen(&set.forget, key && at == 0 && !asking);
+        set.back.set_label(&tr(lang, "Go to my library"));
+        seen(&set.switch, signed_in && !asking);
+        seen(&set.forget, key && at == Step::Player && !asking && !set.busy.get());
         seen(&set.state, !text.is_empty());
-        set.state.set_text(&text);
+        set.state.set_text(&tr(lang, text));
         // (for as long as something goes on)
         seen(&set.bar, moves);
         if set.moves.replace(moves) || !moves {
@@ -1956,30 +2021,34 @@ impl App {
             )
         }
     }
-    /// The second step: the Client ID is kept for the third.
+    /// Save the first step before starting the player setup.
     pub(super) fn save_client_id(self: &Rc<Self>, raw: &str) {
         let id = raw.trim();
         if !spotify_auth::is_valid_client_id(id) {
-            self.set_sp_login_error("That does not look like a Client ID (32 letters/numbers).");
+            self.set_sp_login_error("Check the Client ID. It has 32 characters using 0–9 and A–F.");
             return;
         }
-        self.cfg.borrow_mut().spotify_client_id = id.to_owned();
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            cfg.spotify_client_id = id.to_owned();
+            cfg.spotify_setup.get_or_insert_with(SetupProgress::default);
+        }
+        self.save();
         self.lib.sp_login.soloist.open.set(None);
         self.set_sp_login_error("");
         self.soloist_page()
     }
-    /// The third step.
+    /// Open browser sign-in after the local player is paired.
     pub(super) fn connect_with_client_id(self: &Rc<Self>) {
-        let own = self.cfg.borrow().spotify_client_id.clone();
-        self.lib.sp_login.soloist.open.set(None);
-        if spotify_auth::is_valid_client_id(own.trim()) {
-            self.connect_spotify_premium(own)
-        } else if spotify_auth::BUILTIN_SPOTIFY_CLIENT_ID.is_some() {
-            self.connect_spotify_premium_direct()
-        } else {
-            self.lib.sp_login.soloist.open.set(Some(1));
-            self.soloist_page();
-            self.set_sp_login_error("Add your Client ID first.")
+        let step = self.setup_step();
+        if let Some(message) = step.before_connect() {
+            self.set_sp_login_error(message);
+            return;
+        }
+        if step == Step::Connect {
+            let own = self.cfg.borrow().spotify_client_id.clone();
+            self.lib.sp_login.soloist.open.set(Some(Step::Connect));
+            self.connect_spotify_premium(own);
         }
     }
     fn save_soloist_key(self: &Rc<Self>, key: &str) {
@@ -1992,10 +2061,12 @@ impl App {
         let set = &self.lib.sp_login.soloist;
         set.key.set_text("");
         set.new_key.set(true);
+        set.failed.take();
         set.open.set(None);
         self.set_sp_login_error("");
         self.catalog.soloist.take();
-        self.connect_soloist()
+        self.remember_spotify_pairing(false);
+        self.soloist_page()
     }
     fn fetch_soloist(self: &Rc<Self>) {
         let set = &self.lib.sp_login.soloist;
@@ -2013,7 +2084,8 @@ impl App {
             let n = now.load(Relaxed);
             if set.bar.is_mapped() && !set.browser.get() {
                 set.bar.set_fraction(n as f64 / 100.);
-                set.state.set_text(&format!("Getting Spotify's player… {n} %"))
+                let text = tr(a.language(), "Getting Spotify's player…");
+                set.state.set_text(&format!("{text} {n} %"))
             }
             if set.busy.get() {
                 glib::ControlFlow::Continue
@@ -2026,7 +2098,7 @@ impl App {
             let set = &a.lib.sp_login.soloist;
             set.busy.set(false);
             match done {
-                Ok(()) if set.finish.get() && a.premium_sign_in().is_some() => a.connect_soloist(),
+                Ok(()) if set.finish.get() => a.connect_soloist(),
                 Ok(()) => {
                     a.start_soloist();
                 }
@@ -2043,6 +2115,7 @@ impl App {
         let set = &self.lib.sp_login.soloist;
         set.finish.set(false);
         set.failed.take();
+        self.cfg.borrow_mut().spotify_setup = Some(SetupProgress::default());
         if let Some(s) = self.catalog.soloist.take() {
             s.stop()
         }
@@ -2065,9 +2138,12 @@ impl App {
     }
     /// At the start: have it signed in before the first song.
     pub(super) fn wake_soloist(self: &Rc<Self>) {
-        if self.cfg.borrow().spotify_free || !key_path().exists() {
+        let cfg = self.cfg.borrow();
+        // Existing installs and paired players already have permission to start on launch.
+        if cfg.spotify_free || cfg.spotify_setup.is_some_and(|p| !p.paired) || !key_path().exists() {
             return;
         }
+        drop(cfg);
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(Duration::from_millis(800), move || {
             if let Some(a) = weak.upgrade() {
@@ -2455,18 +2531,32 @@ mod tests {
     }
     #[test]
     fn the_steps_go_from_top_to_bottom() {
-        assert_eq!(next_step([false, true, true]), 0);
-        assert_eq!(next_step([true, false, false]), 1);
-        assert_eq!(next_step([true, true, false]), 2);
-        assert_eq!(next_step([true; 3]), 3);
-        let shared = spotify_auth::shared_spotify_app().client_id;
-        let (own, other) = ("a1".repeat(16), "b2".repeat(16));
-        assert!(signed_in_with(&own, &own));
-        assert!(signed_in_with(&own.to_uppercase(), &own));
-        assert!(!signed_in_with(&shared, &own), "signed in without the own one");
-        assert!(!signed_in_with(&other, &own), "it was changed since");
-        assert!(!signed_in_with(&shared, ""));
-        assert!(signed_in_with(&other, ""), "the one the program was built with");
+        use Step::*;
+        assert_eq!(STEPS.map(|(step, _)| step), [ClientId, Devices, Player, Connect, Done]);
+        for (state, step) in [
+            ([false; 4], ClientId),
+            ([true, false, false, false], Devices),
+            ([true, true, false, false], Player),
+            ([true, true, true, false], Connect),
+            ([true; 4], Done),
+        ] {
+            let [id, opened, paired, signed] = state;
+            assert_eq!(next_step(id, opened, paired, signed), step);
+            assert_eq!(step.before_connect().is_some(), step < Connect);
+        }
+    }
+    #[test]
+    fn the_setup_resumes_after_devices_or_pairing() {
+        for (before, next) in [(false, Step::Player), (true, Step::Connect)] {
+            let progress = SetupProgress { devices_opened: true, paired: before };
+            let saved = serde_json::to_string(&progress).unwrap();
+            let after: SetupProgress = serde_json::from_str(&saved).unwrap();
+            assert_eq!(next_step(true, after.devices_opened, after.paired, false), next);
+        }
+        let old: SetupProgress = serde_json::from_str("{}").unwrap();
+        assert_eq!(next_step(true, old.devices_opened, true, true), Step::Done);
+        let invalid_id = "g".repeat(32);
+        assert_eq!(next_step(spotify_auth::is_valid_client_id(&invalid_id), true, false, false), Step::ClientId);
     }
     #[test]
     fn only_what_can_be_a_key_is_taken_from_what_was_copied() {
@@ -2498,6 +2588,17 @@ mod tests {
         let why = install(&zip("soloist.exe"), &builds).unwrap_err();
         assert!(why.contains("signed"), "{why}");
         assert!(!builds.join("current").exists());
+
+        // `builds/current` must name only a numeric build directory inside `builds`.
+        std::fs::create_dir_all(builds.join("12345")).unwrap();
+        std::fs::write(builds.join("12345/soloist.exe"), b"x").unwrap();
+        std::fs::write(dir.path().join("soloist.exe"), b"outside").unwrap();
+        for bad in ["", "  ", "..", "../", "12345/..", "abc"] {
+            std::fs::write(builds.join("current"), bad).unwrap();
+            assert!(current_exe(&builds).is_none(), "{bad:?}");
+        }
+        std::fs::write(builds.join("current"), "12345\n").unwrap();
+        assert_eq!(current_exe(&builds), Some(builds.join("12345/soloist.exe")));
     }
 
     /// Another program's sound on its whole way: turned down, copied, brought back up, through

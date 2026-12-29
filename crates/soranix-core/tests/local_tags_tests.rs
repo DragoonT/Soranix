@@ -85,6 +85,31 @@ fn test_mp3_id3v23_tags_cover_lyrics_and_cbr() {
 }
 
 #[test]
+fn local_tag_regression_reads_id3_frames_after_extended_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mp3 = dir.path().join("track.mp3");
+    for (version, extended) in [
+        (3, &[0, 0, 0, 6, 0, 0, 0, 0, 0, 0][..]),
+        (4, &[0, 0, 0, 6, 1, 0][..]),
+    ] {
+        let mut tag = extended.to_vec();
+        tag.extend(id3_text_frame(b"TIT2", 0, b"Synthetic title", version == 4));
+        tag.extend(id3_text_frame(b"USLT", 0, b"eng\0Synthetic line", version == 4));
+        let mut bytes = b"ID3".to_vec();
+        bytes.extend([version, 0, 0x40]);
+        bytes.extend(syncsafe_bytes(tag.len()));
+        bytes.extend(tag);
+        bytes.extend([0xff, 0xfb, 0x90, 0x00]);
+        fs::write(&mp3, bytes).unwrap();
+
+        let tags = read_tags(&mp3, true).unwrap();
+        assert_eq!(tags.title, "Synthetic title", "ID3v2.{version}");
+        assert_eq!(tags.lyrics, "Synthetic line");
+        assert_eq!(tags.kbps, 128);
+    }
+}
+
+#[test]
 fn test_flac_vorbis_comments_and_picture() {
     let dir = tempfile::tempdir().unwrap();
     let flac = dir.path().join("song.flac");
@@ -152,7 +177,7 @@ fn test_wav_m4a_ogg_and_filename_fallback() {
     let wav = dir.path().join("One - Song.wav");
     let mut wb = Vec::new();
     wb.extend_from_slice(b"RIFF");
-    wb.extend_from_slice(&36u32.to_le_bytes());
+    wb.extend_from_slice(&(36 + 192000u32).to_le_bytes());
     wb.extend_from_slice(b"WAVE");
     wb.extend_from_slice(b"fmt ");
     wb.extend_from_slice(&16u32.to_le_bytes());
@@ -162,7 +187,7 @@ fn test_wav_m4a_ogg_and_filename_fallback() {
     wb.extend_from_slice(&fmt);
     wb.extend_from_slice(b"data");
     wb.extend_from_slice(&192000u32.to_le_bytes());
-    wb.resize(wb.len() + 100, 0);
+    wb.resize(wb.len() + 192000, 0);
     fs::write(&wav, &wb).unwrap();
 
     let wt = read_tags(&wav, false).unwrap();
@@ -228,6 +253,121 @@ fn test_wav_m4a_ogg_and_filename_fallback() {
     assert_eq!(ot.title, "Podcast Ep");
     assert_eq!(ot.khz, 48);
     assert_eq!(ot.dur, 3000);
+}
+
+#[test]
+fn damaged_m4a_and_ogg_headers_do_not_panic_or_loop() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 8-byte atom followed by an extended-size atom whose 64-bit length wraps pos back to 0.
+    let m4a = dir.path().join("damaged.m4a");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&8u32.to_be_bytes());
+    bytes.extend_from_slice(b"free");
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(b"free");
+    bytes.extend_from_slice(&(u64::MAX - 7).to_be_bytes());
+    fs::write(&m4a, &bytes).unwrap();
+    let mt = read_tags(&m4a, true).unwrap();
+    assert_eq!(mt.title, "damaged");
+
+    // Vorbis header with a zero sample rate should fall back to 44.1 kHz rather than 1 Hz.
+    let ogg = dir.path().join("zero_sr.ogg");
+    let mut ob = Vec::new();
+    ob.extend_from_slice(b"OggS");
+    ob.extend_from_slice(&[0u8; 2]);
+    ob.extend_from_slice(&44100u64.to_le_bytes());
+    ob.resize(32, 0);
+    ob.extend_from_slice(b"\x01vorbis");
+    ob.extend_from_slice(&[0u8; 9]); // version (4), channels (1), sample_rate = 0 (4)
+    fs::write(&ogg, &ob).unwrap();
+    let ot = read_tags(&ogg, false).unwrap();
+    assert_eq!(ot.khz, 44);
+    assert_eq!(ot.dur, 1000);
+}
+
+#[test]
+fn wav_metadata_skips_large_padded_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("with-padding.wav");
+    let chunk = |kind: &[u8; 4], body: &[u8]| {
+        let mut bytes = kind.to_vec();
+        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(body);
+        if body.len() % 2 != 0 {
+            bytes.push(0);
+        }
+        bytes
+    };
+    let mut format = vec![0; 16];
+    format[0..2].copy_from_slice(&1u16.to_le_bytes());
+    format[2..4].copy_from_slice(&1u16.to_le_bytes());
+    format[4..8].copy_from_slice(&48000u32.to_le_bytes());
+    format[8..12].copy_from_slice(&96000u32.to_le_bytes());
+    format[12..14].copy_from_slice(&2u16.to_le_bytes());
+    format[14..16].copy_from_slice(&16u16.to_le_bytes());
+    let format = chunk(b"fmt ", &format);
+    let junk = chunk(b"JUNK", &vec![0; 8193]);
+    let data = chunk(b"data", &vec![0; 96000]);
+    for leading_chunks in [[&junk, &format], [&format, &junk]] {
+        let mut body = b"WAVE".to_vec();
+        for chunk in leading_chunks {
+            body.extend_from_slice(chunk);
+        }
+        body.extend_from_slice(&data);
+        fs::write(&wav, chunk(b"RIFF", &body)).unwrap();
+        let tags = read_tags(&wav, false).unwrap();
+        assert_eq!((tags.khz, tags.kbps, tags.dur), (48, 768, 1000));
+    }
+}
+
+#[test]
+fn local_tag_regression_wav_duration_counts_only_audio_that_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("short-copy.wav");
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + 192_000u32).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes()); // PCM
+    bytes.extend(2u16.to_le_bytes());
+    bytes.extend(48_000u32.to_le_bytes());
+    bytes.extend(192_000u32.to_le_bytes());
+    bytes.extend(4u16.to_le_bytes());
+    bytes.extend(16u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend(192_000u32.to_le_bytes());
+    bytes.resize(bytes.len() + 48_000, 0);
+    fs::write(&wav, bytes).unwrap();
+
+    let tags = read_tags(&wav, false).unwrap();
+    assert_eq!((tags.khz, tags.kbps, tags.dur), (48, 1536, 250));
+}
+
+#[test]
+fn m4a_metadata_reads_the_sample_rate_from_the_audio_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let m4a = dir.path().join("audio.m4a");
+    let atom = |name: &[u8; 4], body: &[u8]| {
+        let mut bytes = ((8 + body.len()) as u32).to_be_bytes().to_vec();
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(body);
+        bytes
+    };
+    let mut audio_entry = [0; 28];
+    audio_entry[6..8].copy_from_slice(&1u16.to_be_bytes());
+    audio_entry[16..18].copy_from_slice(&2u16.to_be_bytes());
+    audio_entry[18..20].copy_from_slice(&16u16.to_be_bytes());
+    audio_entry[24..28].copy_from_slice(&(44100u32 << 16).to_be_bytes());
+    let mut stsd = vec![0; 4];
+    stsd.extend_from_slice(&1u32.to_be_bytes());
+    stsd.extend(atom(b"mp4a", &audio_entry));
+    let mut bytes = atom(b"stsd", &stsd);
+    for name in [b"stbl", b"minf", b"mdia", b"trak", b"moov"] {
+        bytes = atom(name, &bytes);
+    }
+    fs::write(&m4a, bytes).unwrap();
+    assert_eq!(read_tags(&m4a, false).unwrap().khz, 44);
 }
 
 #[tokio::test]

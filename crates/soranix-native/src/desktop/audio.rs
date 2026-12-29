@@ -2,6 +2,10 @@ use super::queue::Track;
 use super::scope::Scope;
 use gstreamer::{self as gst, prelude::*, ClockTime, State};
 
+#[cfg(all(test, windows))]
+#[path = "audio_perf.rs"]
+mod perf;
+
 #[cfg(not(target_endian = "little"))]
 compile_error!("The sound is handled as little-endian floats");
 fn bytes_as_samples(bytes: &mut [u8]) -> (&mut [u8], &mut [f32], &mut [u8]) {
@@ -123,6 +127,7 @@ pub struct Audio {
     /// Where the song jumps to, how long it is and since when. Until it is there, the player
     /// knows no position.
     jump: std::cell::Cell<Option<(u64, u64, std::time::Instant)>>,
+    replacing: std::cell::Cell<bool>,
     /// The same place for the streaming thread, or `u64::MAX`.
     goal: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The last place where sound was heard, and when it came there.
@@ -308,6 +313,7 @@ impl Audio {
             state: State::Null,
             live,
             jump: Default::default(),
+            replacing: Default::default(),
             goal,
             moved: Default::default(),
             asked: Default::default(),
@@ -328,6 +334,7 @@ impl Audio {
         }
         self.asked.take();
         self.player.set_state(state)?;
+        self.replacing.set(false);
         #[cfg(windows)]
         if state == State::Null {
             self.speaker = None
@@ -341,6 +348,15 @@ impl Audio {
         self.player.set_property("uri", track.uri.as_str());
         self.set(State::Playing)
     }
+    pub fn play_state(&mut self, state: State) -> Result<(), gst::StateChangeError> {
+        if self.replacing.get() {
+            // Let the pending seek finish before the replacement starts to play.
+            self.asked.take();
+            self.state = state;
+            return Ok(());
+        }
+        self.set(state)
+    }
     /// Another sound for the song that plays (its video's, or its own again), from the same place
     /// on. It is silent until `arrived`; the clock stays where it was. `to`, `len`: nanoseconds.
     pub fn load_at(&mut self, uri: &str, to: u64, len: u64) -> Result<(), gst::StateChangeError> {
@@ -349,6 +365,7 @@ impl Audio {
         self.patient();
         self.player.set_property("uri", uri);
         self.player.set_state(State::Paused)?;
+        self.replacing.set(true);
         self.jump
             .set(Some((to, len.max(1), std::time::Instant::now())));
         self.state = state;
@@ -368,8 +385,45 @@ impl Audio {
         if to > 0 && len > to + 3_000_000_000 {
             self.seek(to as f64 / len as f64);
         }
+        self.replacing.set(false);
         let _ = self.player.set_state(self.state);
         true
+    }
+    /// Keep the requested state and displayed position while a fresh stream is fetched.
+    pub fn wait_for_stream(&mut self, to: u64, len: u64) {
+        let state = self.state;
+        let _ = self.set(State::Null);
+        self.state = state;
+        self.show_jump(to, len);
+    }
+    pub fn show_jump(&self, to: u64, len: u64) {
+        self.jump.set(Some((to, len.max(1), std::time::Instant::now())));
+    }
+    pub fn prerolled(&self) -> bool {
+        let (result, state, pending) = self.player.state(ClockTime::ZERO);
+        result.is_ok() && state >= State::Paused && pending == State::VoidPending
+    }
+    pub fn confirmed_time(&self) -> (Option<u64>, Option<u64>) {
+        (
+            self.player.query_position::<ClockTime>().map(ClockTime::nseconds),
+            self.player.query_duration::<ClockTime>().map(ClockTime::nseconds),
+        )
+    }
+    /// Seek while paused so the replacement cannot play its first buffers.
+    pub fn seek_replacement(&self, to: u64) -> bool {
+        // Fresh preroll can start at zero without a range request. A prior seek may have moved it.
+        if to == 0 && self.goal.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX {
+            return true;
+        }
+        let (_, len) = self.confirmed_time();
+        if len.is_some_and(|len| to > len) {
+            return false;
+        }
+        self.goal.store(to, std::sync::atomic::Ordering::Relaxed);
+        self.player.seek_simple(
+            gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+            ClockTime::from_nseconds(to),
+        ).is_ok()
     }
     /// How many kilobits a second of this song has, from its size: many files don't say it
     /// themselves (YouTube's). `len`: nanoseconds. 0: nobody knows.
@@ -449,6 +503,28 @@ impl Audio {
     pub fn choose_sink(&mut self, sink: Option<gst::Element>) {
         self.sink = sink;
         self.player.set_property("audio-sink", &self.sink)
+    }
+    /// Change the output and keep the position of a playing file or stream.
+    pub fn use_sink(&mut self, sink: Option<gst::Element>, seekable: bool) {
+        let state = self.state;
+        if state == State::Null {
+            self.choose_sink(sink);
+            return;
+        }
+        let replacing = self.replacing.get();
+        let at = if seekable && !replacing {
+            self.player.query_position::<ClockTime>()
+        } else {
+            None
+        };
+        let _ = self.player.set_state(State::Null);
+        self.choose_sink(sink);
+        // The song/video swap still has to seek before resuming on this output.
+        let _ = self.player.set_state(if replacing { State::Paused } else { state });
+        if let Some(at) = at {
+            let _ = self.player.state(ClockTime::from_seconds(3));
+            let _ = self.player.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, at);
+        }
     }
     /// Back to the usual output, for everything that comes from a file or the network.
     fn patient(&mut self) {
@@ -568,7 +644,9 @@ impl Audio {
                 .is_ok();
         self.asked.take();
         if done {
-            self.jump.set(Some((to, len, std::time::Instant::now())))
+            self.show_jump(to, len)
+        } else {
+            self.goal.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
         }
         done
     }
@@ -626,6 +704,30 @@ fn another_sound_goes_on_at_the_same_place() {
     assert!(at.abs_diff(to) < 200_000_000, "{at}");
     // That one is over by then.
     assert!(go(&short, State::Playing).0 < 1_000_000_000);
+
+    // Play pressed before a song/video switch finishes must wait for the replacement's seek.
+    a.set(State::Paused).unwrap();
+    a.load_at(uri(&video).as_str(), to, 60_000_000_000).unwrap();
+    a.play_state(State::Playing).unwrap();
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    assert_eq!(a.player.current_state(), State::Paused);
+    assert_eq!(a.state, State::Playing);
+
+    // Changing the output during the same swap must also wait at the paused preroll.
+    let sink = gst::ElementFactory::make("fakesink")
+        .property("sync", true)
+        .build()
+        .unwrap();
+    a.use_sink(Some(sink.clone()), true);
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    assert_eq!(a.player.property::<gst::Element>("audio-sink"), sink);
+    assert_eq!(a.player.current_state(), State::Paused);
+    assert_eq!((a.time().0, a.state), (to, State::Playing));
+
+    assert!(a.arrived(to));
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    assert_eq!(a.player.current_state(), State::Playing);
+    assert!((to..to + 1_000_000_000).contains(&a.time().0));
 }
 #[test]
 fn local_playback_with_silent_sink() {
@@ -699,6 +801,275 @@ fn pcm_appsrc_playback_with_silent_sink() {
         )
         .unwrap();
     assert_eq!(msg.type_(), gst::MessageType::Eos);
+}
+
+#[cfg(test)]
+fn signal_file(secs: u32, sample: impl Fn(usize) -> i16) -> tempfile::NamedTempFile {
+    use std::io::Write;
+    let mut file = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+    let size = secs * 16000;
+    file.write_all(b"RIFF").unwrap();
+    file.write_all(&(size + 36).to_le_bytes()).unwrap();
+    file.write_all(b"WAVEfmt ").unwrap();
+    for n in [16u32, 0x10001, 8000, 16000, 0x100002] {
+        file.write_all(&n.to_le_bytes()).unwrap();
+    }
+    file.write_all(b"data").unwrap();
+    file.write_all(&size.to_le_bytes()).unwrap();
+    let bytes = (0..size as usize / 2).flat_map(|i| sample(i).to_le_bytes()).collect::<Vec<_>>();
+    file.write_all(&bytes).unwrap();
+    file
+}
+
+#[cfg(test)]
+fn silent_output(a: &mut Audio, sync: bool) -> std::sync::mpsc::Receiver<(u64, Vec<f32>)> {
+    let (send, recv) = std::sync::mpsc::sync_channel(8);
+    let sink = gst::ElementFactory::make("fakesink")
+        .property("sync", sync)
+        .property("signal-handoffs", true)
+        .build().unwrap();
+    sink.connect("handoff", false, move |v| {
+        let buf = v[1].get::<gst::Buffer>().unwrap();
+        let map = buf.map_readable().unwrap();
+        let samples = map.as_slice().chunks_exact(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let _ = send.try_send((buf.pts().unwrap_or(ClockTime::ZERO).nseconds(), samples));
+        None
+    });
+    a.choose_sink(Some(sink));
+    recv
+}
+
+#[test]
+fn native_eos_loads_the_queue_rows_first_buffer() {
+    use super::queue::Queue;
+    use std::time::Duration;
+    gst::init().unwrap();
+    let (a_wav, b_wav, c_wav) = (signal_file(1, |_| 8192), signal_file(1, |_| -8192), signal_file(1, |_| 16384));
+    let mut a = Audio::new(true).unwrap();
+    let played = silent_output(&mut a, false);
+    let bus = a.player.bus().unwrap();
+    let play = |a: &mut Audio, t: &Track, value: f32| {
+        while played.try_recv().is_ok() {}
+        a.load(t).unwrap();
+        let (_, samples) = played.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!((samples[0] - value).abs() < 0.0001, "{}", samples[0]);
+        let end = bus.timed_pop_filtered(ClockTime::from_seconds(5), &[gst::MessageType::Eos, gst::MessageType::Error]).unwrap();
+        assert_eq!(end.type_(), gst::MessageType::Eos);
+    };
+    for mixed in [false, true] {
+        let mut rows = [&a_wav, &b_wav].map(|file| Track::file(file.path()).unwrap());
+        rows[0].service = super::YT;
+        rows[1].service = if mixed { 1 } else { super::YT };
+        let mut q = Queue::default();
+        q.replace(rows.to_vec());
+        play(&mut a, q.current().unwrap(), 0.25);
+        assert!(q.advance(false, true));
+        assert_eq!(q.index(), Some(1));
+        play(&mut a, q.current().unwrap(), -0.25);
+        assert!(!q.advance(false, true));
+        q.repeat = true;
+        assert!(q.advance(false, true));
+        play(&mut a, q.current().unwrap(), 0.25);
+        q.one = true;
+        assert!(q.advance(false, true));
+        assert_eq!(q.index(), Some(0));
+        q.toggle_shuffle();
+        q.play_next(vec![rows[0].clone(), Track::file(c_wav.path()).unwrap()]);
+        assert!(q.advance(false, false));
+        assert_ne!(q.index(), Some(0));
+        play(&mut a, q.current().unwrap(), 0.25);
+        q.one = false;
+        assert!(q.advance(false, true));
+        play(&mut a, q.current().unwrap(), 0.5);
+    }
+}
+
+#[test]
+#[ignore = "manual timing using a loopback server and a silent sink"]
+fn measure_loopback_first_buffer() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    gst::init().unwrap();
+    let mut audio = Audio::new(true).unwrap();
+    eprintln!("GStreamer init and silent audio setup: {:.2?}", start.elapsed());
+    let dir = tempfile::tempdir().unwrap();
+    let wav = signal_file(2, |_| 8192);
+    std::fs::copy(wav.path(), dir.path().join("song.wav")).unwrap();
+    let port = serve(dir.path().to_path_buf(), None);
+    let track = Track::stream(&format!("http://127.0.0.1:{port}/song.wav")).unwrap();
+    audio.player.connect("source-setup", false, |v| {
+        let src = v[1].get::<gst::Element>().unwrap();
+        if src.find_property("proxy").is_some() {
+            src.set_property("proxy", Option::<&str>::None);
+        }
+        None
+    });
+    let played = silent_output(&mut audio, true);
+    let bus = audio.player.bus().unwrap();
+    let mut times = Vec::new();
+    for _ in 0..21 {
+        audio.set(State::Null).unwrap();
+        while played.try_recv().is_ok() {}
+        let start = Instant::now();
+        audio.load(&track).unwrap();
+        let (pts, samples) = played.recv_timeout(Duration::from_secs(5)).unwrap();
+        times.push(start.elapsed());
+        assert_eq!(pts, 0);
+        assert!((samples[0] - 0.25).abs() < 0.0001);
+        assert!(bus.pop_filtered(&[gst::MessageType::Error]).is_none());
+    }
+    eprintln!("first loopback load: {:.2?}", times[0]);
+    times[1..].sort_unstable();
+    eprintln!("loopback load to silent sink: {:.2?} median, {:.2?} min, {:.2?} max",
+        times[11], times[1], times[20]);
+}
+
+#[test]
+fn fresh_stream_prerolls_and_seeks_before_the_first_audible_buffer() {
+    use std::time::Duration;
+    gst::init().unwrap();
+    let wav = signal_file(4, |i| if i < 16000 { 8192 } else { -16384 });
+    let t = Track::file(wav.path()).unwrap();
+    let mut a = Audio::new(true).unwrap();
+    let played = silent_output(&mut a, true);
+    a.load(&t).unwrap();
+    assert!(played.recv_timeout(Duration::from_secs(5)).is_ok());
+    a.set(State::Paused).unwrap();
+    let to = 2_500_000_000;
+    a.wait_for_stream(to, 4_000_000_000);
+    while played.try_recv().is_ok() {}
+    a.load_at(t.uri.as_str(), to, 4_000_000_000).unwrap();
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    assert!(a.prerolled() && a.seek_replacement(to));
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    assert!(a.prerolled() && super::reached_seek(a.confirmed_time().0, to));
+    assert_eq!(a.state, State::Paused);
+    assert!(played.recv_timeout(Duration::from_millis(100)).is_err());
+    assert!(!a.seek_replacement(10_000_000_000));
+    a.set(State::Playing).unwrap();
+    let (pts, samples) = played.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(pts >= to && (samples[0] + 0.5).abs() < 0.0001, "{pts}, {}", samples[0]);
+}
+
+#[test]
+fn a_replacement_can_seek_back_to_zero_before_resuming() {
+    use std::time::Duration;
+    gst::init().unwrap();
+    let wav = signal_file(4, |i| if i < 16000 { 8192 } else { -16384 });
+    let t = Track::file(wav.path()).unwrap();
+    let mut a = Audio::new(true).unwrap();
+    let played = silent_output(&mut a, true);
+    let to = 2_500_000_000;
+    let len = 4_000_000_000;
+    a.load(&t).unwrap();
+    assert!(played.recv_timeout(Duration::from_secs(5)).is_ok());
+    a.wait_for_stream(to, len);
+    while played.try_recv().is_ok() {}
+    a.load_at(t.uri.as_str(), to, len).unwrap();
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    assert!(a.prerolled() && a.seek_replacement(to));
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    assert!(super::reached_seek(a.confirmed_time().0, to));
+    assert!(a.seek_replacement(0));
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    assert_eq!(a.confirmed_time().0, Some(0));
+    assert!(played.try_recv().is_err());
+    a.set(State::Playing).unwrap();
+    let (pts, samples) = played.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(pts, 0);
+    assert!((samples[0] - 0.25).abs() < 0.0001);
+}
+
+#[test]
+fn a_refused_range_can_resume_from_a_fresh_loopback_stream() {
+    use std::time::Duration;
+    gst::init().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let long = signal_file(90, |i| if i < 40 * 8000 { 8192 } else { -16384 });
+    for name in ["old.wav", "fresh.wav"] {
+        std::fs::copy(long.path(), dir.path().join(name)).unwrap();
+    }
+    let port = serve(dir.path().to_path_buf(), Some("/old.wav"));
+    let uri = |name| format!("http://127.0.0.1:{port}/{name}");
+    let mut t = Track::empty();
+    t.uri = uri("old.wav").parse().unwrap();
+    let mut a = Audio::new(true).unwrap();
+    a.player.set_property_from_str("flags", "audio+soft-volume");
+    a.player.connect("source-setup", false, |v| {
+        let src = v[1].get::<gst::Element>().unwrap();
+        // The fixture is local even when the developer's environment has an HTTP proxy.
+        if src.find_property("proxy").is_some() {
+            src.set_property("proxy", Option::<&str>::None);
+        }
+        None
+    });
+    let played = silent_output(&mut a, true);
+    let bus = a.player.bus().unwrap();
+    a.load(&t).unwrap();
+    assert!(played.recv_timeout(Duration::from_secs(5)).is_ok());
+    a.set(State::Paused).unwrap();
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    if a.seek(2. / 3.) {
+        let end = bus.timed_pop_filtered(ClockTime::from_seconds(5), &[gst::MessageType::Error]);
+        assert!(end.is_some(), "the source did not surface the refused range");
+    }
+    let to = 60_000_000_000;
+    a.wait_for_stream(to, 90_000_000_000);
+    while played.try_recv().is_ok() {}
+    a.load_at(&uri("fresh.wav"), to, 90_000_000_000).unwrap();
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    assert!(a.prerolled() && a.seek_replacement(to));
+    a.player.state(ClockTime::from_seconds(5)).0.unwrap();
+    assert!(a.prerolled() && super::reached_seek(a.confirmed_time().0, to));
+    assert!(played.try_recv().is_err());
+    a.set(State::Playing).unwrap();
+    let (pts, samples) = played.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(pts >= to && (samples[0] + 0.5).abs() < 0.0001, "{pts}, {}", samples[0]);
+}
+
+#[test]
+fn equalizer_uses_renegotiated_caps_in_the_audio_pad() {
+    use std::time::{Duration, Instant};
+    gst::init().unwrap();
+    let mut a = Audio::new(true).unwrap();
+    let heard = silent_output(&mut a, true);
+    {
+        let mut tone = a.tone.lock().unwrap();
+        tone.on = true;
+        tone.gains[5] = 6.;
+        tone.gains[8] = 12.;
+    }
+    let slot = a.load_pcm().unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    let src = loop {
+        if let Some(src) = slot.lock().unwrap().clone() {
+            break src;
+        }
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    for (i, (rate, channels, hz)) in [(48000, 2, 12000.), (16000, 1, 1000.), (48000, 2, 12000.)].into_iter().enumerate() {
+        src.set_property("caps", gst::Caps::builder("audio/x-raw")
+            .field("format", "F32LE").field("layout", "interleaved")
+            .field("rate", rate).field("channels", channels).build());
+        let pts = ClockTime::from_mseconds(i as u64 * 100);
+        let bytes = (0..rate / 10).flat_map(|n| {
+            let v = (std::f64::consts::TAU * hz * f64::from(n) / f64::from(rate)).sin() as f32 * 0.01;
+            std::iter::repeat_n(v.to_le_bytes(), channels as usize).flatten()
+        }).collect::<Vec<_>>();
+        let mut buf = gst::Buffer::from_mut_slice(bytes);
+        let b = buf.get_mut().unwrap();
+        b.set_pts(pts);
+        b.set_duration(ClockTime::from_mseconds(100));
+        assert_eq!(src.emit_by_name::<gst::FlowReturn>("push-buffer", &[&buf]), gst::FlowReturn::Ok);
+        let (at, samples) = heard.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(at, pts.nseconds());
+        assert!(samples.iter().all(|v| v.is_finite()));
+        let peak = samples[samples.len() / 2..].iter().fold(0f32, |p, v| p.max(v.abs()));
+        let range = if rate == 16000 { 0.018..0.022 } else { 0.032..0.045 };
+        assert!(range.contains(&peak), "{rate} Hz: {peak}");
+    }
 }
 
 // Match the classic analyzer's logarithmic spacing, release and peak hold.
@@ -844,7 +1215,7 @@ fn the_small_visualizer_moves_and_comes_to_rest() {
 
 /// Serves the files of a folder on this computer, as a music service would.
 #[cfg(test)]
-fn serve(dir: std::path::PathBuf) -> u16 {
+fn serve(dir: std::path::PathBuf, refuse_range: Option<&'static str>) -> u16 {
     use std::io::{Read, Write};
     let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = door.local_addr().unwrap().port();
@@ -866,6 +1237,10 @@ fn serve(dir: std::path::PathBuf) -> u16 {
                     .nth(1)
                     .and_then(|r| r.split('-').next()?.parse::<usize>().ok())
                     .filter(|f| *f < all.len());
+                if from.is_some_and(|f| f > 0) && refuse_range == Some(name) {
+                    let _ = guest.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
                 let (code, at) = from.map_or(("200 OK", 0), |f| ("206 Partial Content", f));
                 let head = format!(
                     "HTTP/1.1 {code}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {at}-{}/{}\r\nConnection: close\r\n\r\n",
@@ -907,7 +1282,7 @@ fn the_equalizer_shapes_what_the_music_services_send() {
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:14\n#EXTINF:13.9,\nsc.mp3\n#EXT-X-ENDLIST\n",
     )
     .unwrap();
-    let port = serve(dir.path().to_path_buf());
+    let port = serve(dir.path().to_path_buf(), None);
     let plays: Vec<_> = ["yt.webm", "yt.m4a", "sc.mp3", "sc.m3u8"]
         .into_iter()
         .map(|name| {
@@ -1084,7 +1459,7 @@ fn a_slider_is_heard_right_away() {
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:31\n#EXTINF:30.1,\nsc.mp3\n#EXT-X-ENDLIST\n",
     )
     .unwrap();
-    let port = serve(dir.path().to_path_buf());
+    let port = serve(dir.path().to_path_buf(), None);
     // Each 5 ms: when, and how loud.
     let came = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(Instant, f32)>::new()));
     let to = came.clone();

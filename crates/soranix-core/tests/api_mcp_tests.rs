@@ -402,3 +402,39 @@ async fn seek_shuffle_repeat_and_cover_reach_the_player() {
     }
     assert_eq!(get("seek").await.unwrap().status().as_u16(), 405);
 }
+
+#[tokio::test]
+async fn toggling_api_off_and_on_rebinds_the_same_port_even_with_an_open_connection() {
+    use tokio::io::AsyncWriteExt;
+
+    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let dir = tempfile::tempdir().unwrap();
+    let asker: Arc<dyn McpAsker> = Arc::new(MockAsker {
+        handler: Arc::new(|_, _| json!({ "ok": true })),
+    });
+    let mgr = LocalApiManager::new(dir.path().to_path_buf(), "1.0.351", port, asker, Arc::new(|_| {}));
+
+    let st = mgr.handle("on").await.unwrap();
+    assert!(st.running && st.error.is_empty());
+
+    // Keep an incomplete HTTP connection open while toggling the server off and back on.
+    let mut stalled = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    stalled
+        .write_all(b"GET /api/v1/status HTTP/1.1\r\n")
+        .await
+        .unwrap();
+
+    let off = mgr.handle("off").await.unwrap();
+    assert!(!off.running);
+
+    let back = mgr.handle("on").await.unwrap();
+    assert!(back.running && back.error.is_empty(), "error: {}", back.error);
+
+    drop(stalled);
+    mgr.handle("off").await.unwrap();
+}

@@ -1,7 +1,7 @@
 //! The music on this computer: reading and watching the folders, and albums out of the tags as
 //! people really have them.
 use super::*;
-use soranix_core::local_tags::{is_supported_or_known_ext, read_own_tags};
+use soranix_core::local_tags::{TAGS_V, is_supported_or_known_ext, read_own_tags};
 use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, RwLock};
 
@@ -27,6 +27,16 @@ struct Kept {
     album: String,
     dur: u64,
     facts: Facts,
+    #[serde(default)]
+    tags_version: u32,
+}
+impl Kept {
+    fn matches(&self, changed: f64, size: u64, ext: &str) -> bool {
+        // Older scans could misread WAV duration or miss MP3 tags after an extended header.
+        let needs_current_tags = ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("mp3");
+        (self.changed, self.size) == (changed, size)
+            && (!needs_current_tags || self.tags_version == TAGS_V)
+    }
 }
 #[derive(Default)]
 struct Known {
@@ -71,21 +81,20 @@ fn metadata(path: &Path) -> Option<Track> {
     if !is_supported_or_known_ext(&format!(".{ext}")) {
         return None;
     }
+    // A file can be moved between listing its folder and reading it here.
+    let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     let mut t = Track::file(path)?;
-    let at = std::fs::metadata(path).ok().map(|m| {
-        let changed = m.modified().ok();
-        t.added = m.created().ok().or(changed)
-            .and_then(|date| date.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|date| i64::try_from(date.as_secs()).ok());
-        let since = changed.and_then(|c| c.duration_since(std::time::UNIX_EPOCH).ok());
-        (since.map_or(0., |d| d.as_secs_f64() * 1000.), m.len())
-    });
+    let modified = m.modified().ok();
+    t.added = m.created().ok().or(modified)
+        .and_then(|date| date.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|date| i64::try_from(date.as_secs()).ok());
+    let since = modified.and_then(|c| c.duration_since(std::time::UNIX_EPOCH).ok());
+    let (changed, size) = (since.map_or(0., |d| d.as_secs_f64() * 1000.), m.len());
     let kept = known().read().unwrap().files.get(path).cloned();
     let kept = kept
-        .filter(|k| at == Some((k.changed, k.size)))
+        .filter(|k| k.matches(changed, size, ext))
         .or_else(|| {
             let m = read_own_tags(path).ok()?;
-            let (changed, size) = at?;
             let k = Kept {
                 changed,
                 size,
@@ -93,6 +102,7 @@ fn metadata(path: &Path) -> Option<Track> {
                 artist: m.artist,
                 album: m.album,
                 dur: m.dur,
+                tags_version: m.v,
                 facts: Facts {
                     album_artist: m.album_artist,
                     disc: m.disc,
@@ -105,11 +115,9 @@ fn metadata(path: &Path) -> Option<Track> {
             all.files.insert(path.to_owned(), k.clone());
             all.new = true;
             Some(k)
-        });
-    if let Some(k) = kept {
-        (t.title, t.artist, t.album, t.dur) = (k.title, k.artist, k.album, k.dur);
-        t.file = Some(Arc::new(k.facts));
-    }
+        })?;
+    (t.title, t.artist, t.album, t.dur) = (kept.title, kept.artist, kept.album, kept.dur);
+    t.file = Some(Arc::new(kept.facts));
     Some(t)
 }
 /// All songs of My music: single files first, then the folders. Without those the user took out.
@@ -222,6 +230,9 @@ fn disc_folder(name: &str) -> Option<u32> {
     let end = rest
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(rest.len());
+    if rest[end..].starts_with(char::is_alphanumeric) {
+        return None;
+    }
     number(&rest[..end])
 }
 /// "Album (Disc 2)", "Album [CD 1]" and "Album - Disc 2" without that, and the number.
@@ -509,8 +520,32 @@ pub(super) enum Take {
     Play,
     Append,
 }
+pub(super) type PendingTake = Box<dyn FnOnce(&Rc<App>)>;
 /// The folders that are watched, and what watches them.
 pub(super) type Watch = (Vec<PathBuf>, notify::RecommendedWatcher);
+
+fn taken_songs(all: &[Track], files: &[PathBuf], folders: &[PathBuf]) -> Vec<Track> {
+    if folders.is_empty() {
+        let mut selected: HashMap<_, _> = files.iter().map(|path| (path.as_path(), None)).collect();
+        for song in all {
+            if let Ok(path) = song.uri.to_file_path() {
+                if let Some(entry) = selected.get_mut(path.as_path()) {
+                    *entry = Some(song);
+                }
+            }
+        }
+        return files.iter()
+            .filter_map(|path| selected.remove(path.as_path()).flatten().cloned())
+            .collect();
+    }
+    let new = |t: &&Track| {
+        let p = t.uri.to_file_path().unwrap_or_default();
+        files.contains(&p) || folders.iter().any(|d| p.starts_with(d))
+    };
+    let mut songs: Vec<Track> = all.iter().filter(new).cloned().collect();
+    sort(&mut songs, 4, false);
+    songs
+}
 
 impl App {
     /// Reads My music anew, and goes on.
@@ -541,7 +576,12 @@ impl App {
                     .map(facts)
                     .eq(a.lib.all.borrow().iter().map(facts));
                 a.lib.all.replace(tracks);
-                then(&a, new)
+                let takes = a.lib.local_takes.take();
+                then(&a, new);
+                // A newer scan may replace an older scan, but still owes every file action.
+                for take in takes {
+                    take(&a)
+                }
             },
         );
         self.watch_folders()
@@ -783,7 +823,7 @@ impl App {
             ext.is_some_and(|e| is_supported_or_known_ext(&format!(".{e}")))
         });
         if files.is_empty() && folders.is_empty() {
-            self.status("No supported audio files selected");
+            self.status(&popup::tr(self.language(), "No supported audio files selected"));
             return;
         }
         {
@@ -805,19 +845,8 @@ impl App {
             self.service(0);
         }
         let last = folders.last().filter(|_| files.is_empty()).cloned();
-        self.read_local(move |a, _| {
-            let songs = {
-                let all = a.lib.all.borrow();
-                let new = |t: &&Track| {
-                    let p = t.uri.to_file_path().unwrap_or_default();
-                    files.contains(&p) || folders.iter().any(|d| p.starts_with(d))
-                };
-                let mut songs: Vec<Track> = all.iter().filter(new).cloned().collect();
-                if !folders.is_empty() {
-                    sort(&mut songs, 4, false)
-                }
-                songs
-            };
+        self.lib.local_takes.borrow_mut().push(Box::new(move |a| {
+            let songs = taken_songs(&a.lib.all.borrow(), &files, &folders);
             if a.svc() == 0 {
                 a.count_local();
                 match &last {
@@ -843,7 +872,8 @@ impl App {
                     a.flash(&format!("ADDED {n} LOCAL SONG{s} TO PLAYLIST"), 2200)
                 }
             }
-        })
+        }));
+        self.read_local(|_, _| {});
     }
     /// Right-click on a folder in the side bar.
     pub(super) fn folder_menu(self: &Rc<Self>, dir: &Path) {
@@ -935,6 +965,24 @@ mod tests {
         (a.into(), b.into(), c.into())
     }
     #[test]
+    fn reopened_files_play_in_the_order_requested() {
+        let tunes = [
+            song("01.mp3", "First", "", "", Facts::default()),
+            song("02.mp3", "Second", "", "", Facts::default()),
+        ];
+        let first = tunes[0].uri.to_file_path().unwrap();
+        let second = tunes[1].uri.to_file_path().unwrap();
+        let titles = |songs: Vec<Track>| songs.into_iter().map(|t| t.title).collect::<Vec<_>>();
+        assert_eq!(
+            titles(taken_songs(&tunes, &[second.clone(), first.clone(), second], &[])),
+            ["Second", "First"]
+        );
+        assert_eq!(
+            titles(taken_songs(&tunes, &[], &[first.parent().unwrap().into()])),
+            ["First", "Second"]
+        );
+    }
+    #[test]
     fn many_files_are_read_in_their_order() {
         let dir = tempfile::tempdir().unwrap();
         let names: Vec<String> = (0..133).map(|i| format!("{:03}", (i * 37) % 133)).collect();
@@ -1011,6 +1059,48 @@ mod tests {
         assert_eq!(disc_folder("cd_10 live"), Some(10));
         assert_eq!(disc_folder("CD 1997"), None);
         assert_eq!(disc_folder("Discovery"), None);
+    }
+    #[test]
+    fn album_names_that_start_like_disc_folders_are_kept() {
+        let songs = [
+            song("CD2Go/01.mp3", "One", "Artist", "", nr(0, 1)),
+            song("Disc 2ology/01.mp3", "Two", "Artist", "", nr(0, 1)),
+        ];
+        assert_eq!(
+            list(&songs),
+            [row("CD2Go", "Artist", "One"), row("Disc 2ology", "Artist", "Two")]
+        );
+        assert_eq!(disc_folder("Disc 2 - Live"), Some(2));
+    }
+    #[test]
+    fn files_that_disappear_during_a_scan_are_omitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let still_here = dir.path().join("present.wav");
+        let gone = dir.path().join("gone.wav");
+        std::fs::write(&still_here, "").unwrap();
+        std::fs::write(&gone, "").unwrap();
+        let files = [still_here.clone(), gone.clone()];
+        std::fs::remove_file(gone).unwrap();
+        let songs = read_all(&files);
+        assert_eq!(songs.len(), 1);
+        assert_eq!(songs[0].uri.to_file_path().unwrap(), still_here);
+        assert_eq!(songs[0].title, "present");
+    }
+    #[test]
+    fn old_wav_and_mp3_tags_are_read_again_once() {
+        let mut entry: Kept = serde_json::from_value(json!({
+            "changed": 12.0, "size": 8192, "title": "Song", "artist": "", "album": "",
+            "dur": 1000, "facts": {}, "wav_duration_checked": true,
+        })).unwrap();
+        assert!(!entry.matches(12., 8192, "WAV"));
+        assert!(!entry.matches(12., 8192, "mp3"));
+        assert!(entry.matches(12., 8192, "flac"));
+        entry.tags_version = TAGS_V;
+        let saved = serde_json::to_vec(&entry).unwrap();
+        let entry: Kept = serde_json::from_slice(&saved).unwrap();
+        assert!(entry.matches(12., 8192, "WAV"));
+        assert!(entry.matches(12., 8192, "mp3"));
+        assert!(!entry.matches(13., 8192, "WAV"));
     }
     #[test]
     fn same_names_and_missing_tags() {

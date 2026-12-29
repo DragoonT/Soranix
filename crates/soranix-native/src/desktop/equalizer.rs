@@ -438,6 +438,38 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn the_same_filter_keeps_the_sliders_when_the_rate_changes() {
+        let mut f = Filter::default();
+        let mut gains = [0.; 11];
+        gains[5] = 6.;
+        gains[8] = 12.;
+        let mut low_only = gains;
+        low_only[8] = 0.;
+        let signal = |rate: u32, channels: usize, hz: f64| {
+            (0..rate as usize * channels).map(|i| {
+                ((2. * PI * hz * (i / channels) as f64 / rate as f64).sin() * 0.01) as f32
+            }).collect::<Vec<_>>()
+        };
+        for (rate, channels, hz) in [(48000, 2, 12000.), (16000, 1, 1000.), (48000, 2, 12000.)] {
+            let mut samples = signal(rate, channels, hz);
+            assert!(!f.idle(tone(gains), rate, channels));
+            f.run(&mut samples);
+            assert!(samples.iter().all(|v| v.is_finite()));
+            let peak = samples[samples.len() / 2..].iter().fold(0f32, |p, v| p.max(v.abs()));
+            if rate == 16000 {
+                let mut reference = Filter::default();
+                let mut low = signal(rate, channels, hz);
+                assert!(!reference.idle(tone(low_only), rate, channels));
+                reference.run(&mut low);
+                assert_eq!(samples, low);
+                assert!((0.019..0.022).contains(&peak), "{peak}");
+            } else {
+                // The combined filters can shift the 12 kHz peaks between samples.
+                assert!((0.032..0.045).contains(&peak), "{peak}");
+            }
+        }
+    }
 }
 
 /// The equalizer as it was set for one song. Versions before this one kept only the sliders.

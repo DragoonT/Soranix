@@ -857,7 +857,7 @@ impl Run<'_> {
                     let t = match (a.len(), &one) {
                         (0, _) => date::now(),
                         (1, Val::Str(s)) => date::read(s),
-                        (1, v) => self.num(v)?.trunc(),
+                        (1, v) => date::clip(self.num(v)?),
                         _ => {
                             let mut n = [f64::NAN, 0., 1., 0., 0., 0., 0.];
                             for (n, v) in n.iter_mut().zip(&a) {
@@ -1628,7 +1628,10 @@ impl Run<'_> {
             "concat" => {
                 let mut out = s.to_string();
                 for v in a {
-                    out.push_str(&*self.text(v)?)
+                    out.push_str(&*self.text(v)?);
+                    if out.len() > most::TEXT * 4 {
+                        return Err(Stop::Limit("text too long"));
+                    }
                 }
                 self.str(out)?
             }
@@ -1775,7 +1778,14 @@ impl Run<'_> {
             "splice" => {
                 let x = back(self.int(a.first(), 0.)?);
                 let many = self.int(a.get(1), n)?.clamp(0., n - x as f64) as usize;
-                let gone: Vec<Val> = l.borrow_mut().splice(x..x + many, a.into_iter().skip(2)).collect();
+                let mut list = l.borrow_mut();
+                // Converting either argument may have changed the list.
+                let x = x.min(list.len());
+                let many = many.min(list.len() - x);
+                let insert = a.into_iter().skip(2);
+                self.room(list.len() - many + insert.len())?;
+                let gone = list.splice(x..x + many, insert).collect();
+                drop(list);
                 self.list(gone)?
             }
             "sort" => {
@@ -1929,6 +1939,14 @@ mod date {
         let y = yoe + era * 400 + i64::from(m < 2);
         [y as f64, m as f64, d as f64, (ms / 36e5).floor(), (ms / 6e4).floor() % 60., (ms / 1e3).floor() % 60., ms % 1000.]
     }
+    /// ECMA-262 TimeClip: keep finite timestamps within ±100,000,000 days of 1970 so calendar math never overflows.
+    pub fn clip(t: f64) -> f64 {
+        if t.is_finite() && t.abs() <= 8.64e15 {
+            t.trunc()
+        } else {
+            f64::NAN
+        }
+    }
     fn whole([y, m, d, h, min, s, ms]: [f64; 7]) -> f64 {
         if [y, m, d, h, min, s, ms].iter().any(|v| !v.is_finite() || v.abs() > 1e9) {
             return f64::NAN;
@@ -1939,7 +1957,7 @@ mod date {
         let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5;
         let days = (era * 146_097 + doe - 719_468) as f64 + d.trunc() - 1.;
-        days * 864e5 + h.trunc() * 36e5 + min.trunc() * 6e4 + s.trunc() * 1e3 + ms.trunc()
+        clip(days * 864e5 + h.trunc() * 36e5 + min.trunc() * 6e4 + s.trunc() * 1e3 + ms.trunc())
     }
     /// The time of a date as the clock here has it.
     pub fn local(p: [f64; 7]) -> f64 {
@@ -1948,7 +1966,7 @@ mod date {
             return t;
         }
         let first = t - ahead(t) * 6e4;
-        t - ahead(first) * 6e4
+        clip(t - ahead(first) * 6e4)
     }
     /// "2004-01-31", with a time or without.
     pub fn read(s: &str) -> f64 {
@@ -1962,7 +1980,7 @@ mod date {
         if n.len() == 3 || s.trim().ends_with('Z') { whole(p) } else { local(p) }
     }
     pub fn text(t: f64, how: &str) -> String {
-        if t.is_nan() {
+        if !t.is_finite() || t.abs() > 8.64e15 {
             return "Invalid Date".into();
         }
         let away = ahead(t);
@@ -2007,21 +2025,25 @@ mod date {
             return text(t, k).into();
         }
         if k == "setTime" {
-            at.set(a.first().copied().unwrap_or(f64::NAN).trunc())
+            at.set(clip(a.first().copied().unwrap_or(f64::NAN)))
         } else if let Some(first) = k.strip_prefix("set").and_then(|k| PARTS.iter().position(|p| *p == k)) {
-            let mut p = parts(t + ahead(t) * 6e4);
-            // (the day is the last of a date, the milliseconds the last of a time)
-            let last = if first < 3 { 3 } else { 7 };
-            for (p, a) in p[first..last].iter_mut().zip(a) {
-                *p = *a
+            if !t.is_finite() || t.abs() > 8.64e15 || a.is_empty() {
+                at.set(f64::NAN);
+            } else {
+                let mut p = parts(t + ahead(t) * 6e4);
+                // (the day is the last of a date, the milliseconds the last of a time)
+                let last = if first < 3 { 3 } else { 7 };
+                for (p, a) in p[first..last].iter_mut().zip(a) {
+                    *p = *a
+                }
+                at.set(local(p))
             }
-            at.set(if a.is_empty() { f64::NAN } else { local(p) })
         }
         if !k.starts_with("get") || k == "getTime" {
             return Val::Num(at.get());
         }
-        if t.is_nan() {
-            return Val::Num(t);
+        if !t.is_finite() || t.abs() > 8.64e15 {
+            return Val::Num(f64::NAN);
         }
         let (k, there) = match k.strip_prefix("getUTC") {
             Some(k) => (k, t),
@@ -2076,6 +2098,40 @@ mod tests {
         let (r, want) = (run(src), want.into());
         assert!(r.error.is_none() && r.v.is(&want), "{src} -> {r:?}, not {want:?}")
     }
+    #[test]
+    fn invalid_and_extreme_dates_never_panic() {
+        for s in [
+            "new Date(Infinity).toString()",
+            "new Date(-Infinity).toUTCString()",
+            "new Date(1e30).toString()",
+            "var d=new Date(0); d.setFullYear(1e9); d.toString()",
+        ] {
+            same(s, "Invalid Date");
+        }
+        for s in [
+            "isNaN(new Date(1e30).getFullYear())",
+            "var d=new Date(0); d.setTime(Infinity); isNaN(d.getDay())",
+            "var d=new Date(NaN); d.setHours(1,2,3,4); isNaN(d.getTime())",
+        ] {
+            same(s, true);
+        }
+    }
+
+    #[test]
+    fn splice_can_replace_a_value_in_a_full_list_without_growing_it() {
+        let mut world = Small::default();
+        let mut run = Run { e: Rc::new(Engine::default()), w: &mut world };
+        let list = RefCell::new(vec![Val::Undef; most::LIST]);
+        let args = |remove| vec![Val::Num(0.), Val::Num(remove), Val::Num(1.)];
+
+        assert!(run.of_list(&Val::Undef, &list, "splice", args(1.)).is_ok());
+        assert!(matches!(
+            run.of_list(&Val::Undef, &list, "splice", args(0.)),
+            Err(Stop::Limit("list too long"))
+        ));
+        assert_eq!(list.borrow().len(), most::LIST);
+    }
+
     #[test]
     fn sums_texts_lists_and_the_old_habits_of_jscript() {
         for (s, v) in [

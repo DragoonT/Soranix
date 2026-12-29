@@ -8,6 +8,40 @@ struct Rect {
     h: i32,
 }
 impl Rect {
+    fn shifted(self, (dx, dy): (i32, i32)) -> Self {
+        Self { x: self.x + dx, y: self.y + dy, ..self }
+    }
+    fn shares_width(self, other: Self) -> bool {
+        (self.x + self.w).min(other.x + other.w) > self.x.max(other.x)
+    }
+    fn shares_height(self, other: Self) -> bool {
+        (self.y + self.h).min(other.y + other.h) > self.y.max(other.y)
+    }
+    fn title_reachable(self, areas: &[Self]) -> bool {
+        let bottom = self.y + self.h.clamp(1, 28);
+        let right = self.x + self.w;
+        let max_w = areas.iter().map(|a| a.w).max().unwrap_or(self.w);
+        let left = right - self.w.min(max_w).min(60);
+        // The controls sit at the right end. Coverage can change at each work area's top
+        // or bottom, and touching areas can cover the same strip together.
+        std::iter::once(self.y)
+            .chain(areas.iter().flat_map(|a| [a.y, a.y + a.h]))
+            .filter(|y| (self.y..bottom).contains(y))
+            .all(|y| {
+                let mut x = left;
+                while x < right {
+                    let Some(end) = areas.iter()
+                        .filter(|a| (a.y..a.y + a.h).contains(&y) && (a.x..a.x + a.w).contains(&x))
+                        .map(|a| a.x + a.w)
+                        .max()
+                    else {
+                        return false;
+                    };
+                    x = end;
+                }
+                true
+            })
+    }
     fn touches(self, b: Self) -> bool {
         let a = self;
         let overlap = |a: i32, w: i32, b: i32, h: i32| (a + w).min(b + h) - a.max(b) > 2;
@@ -15,6 +49,11 @@ impl Rect {
             |a: i32, w: i32, b: i32, h: i32| (a + w - b).abs() <= 2 || (b + h - a).abs() <= 2;
         near(a.x, a.w, b.x, b.w) && overlap(a.y, a.h, b.y, b.h)
             || near(a.y, a.h, b.y, b.h) && overlap(a.x, a.w, b.x, b.w)
+    }
+}
+impl From<gtk::gdk::Rectangle> for Rect {
+    fn from(r: gtk::gdk::Rectangle) -> Self {
+        Self { x: r.x(), y: r.y(), w: r.width(), h: r.height() }
     }
 }
 fn group(i: usize, rects: &[(usize, Rect)]) -> Vec<usize> {
@@ -58,21 +97,110 @@ fn hanging(i: usize, rects: &[(usize, Rect)], below: bool) -> Vec<usize> {
 }
 /// Windows that move along when one changes its size: where they are, below, to the right.
 pub(super) struct Docked(Vec<(usize, i32, i32, bool, bool)>);
-fn snap(v: i32, candidates: &[i32]) -> i32 {
-    candidates
-        .iter()
-        .find(|&&c| (v - c).abs() < 10)
-        .copied()
+fn snap(v: i32, candidates: impl IntoIterator<Item = i32>) -> i32 {
+    candidates.into_iter()
+        .filter(|&c| (v - c).abs() < 10)
+        .min_by_key(|&c| (v - c).abs())
         .unwrap_or(v)
+}
+#[test]
+fn title_controls_need_a_continuous_work_area() {
+    let left = Rect { x: 0, y: 0, w: 300, h: 200 };
+    let right = Rect { x: 340, y: 0, w: 300, h: 200 };
+    let panel = Rect { x: 200, y: 70, w: 155, h: 110 };
+    assert!(!panel.title_reachable(&[left, right]));
+    assert!(panel.title_reachable(&[left, Rect { x: 300, ..right }]));
+
+    let below = Rect { x: 0, y: 200, ..left };
+    let over_seam = Rect { x: 120, y: 190, ..panel };
+    assert!(over_seam.title_reachable(&[left, below]));
+    assert!(!over_seam.title_reachable(&[left, Rect { y: 205, ..below }]));
+}
+#[test]
+fn snaps_to_the_edge_within_its_span_and_keeps_group_offsets() {
+    let left = Rect { x: -500, y: -140, w: 490, h: 320 };
+    let right = Rect { x: 0, y: 0, w: 600, h: 440 };
+    let player = Rect { x: -300, y: 50, w: 100, h: 50 };
+    let playlist = Rect { x: 10, y: 50, w: 180, h: 100 };
+    let members = [(0, player), (2, playlist)];
+    assert_eq!(drag_delta(&members, &[left, right], &[], (-6, -45)), Some((-10, -50)));
+
+    let above = Rect { x: -490, y: -540, w: 400, h: 400 };
+    let gapped = [above, right];
+    let panel = Rect { x: 20, y: 20, w: 575, h: 414 };
+    assert_eq!(resize_edges(panel, &gapped, &[]), (580, 420));
+    let far_edge = Rect { x: -400, y: 500, w: 998, h: 400 };
+    assert_eq!(resize_edges(panel, &[far_edge], &[]), (575, 414));
+    let near = Rect { x: 594, y: 30, w: 100, h: 200 };
+    assert_eq!(resize_edges(panel, &[right], &[near]), (574, 420));
+
+    // Dragging across adjacent horizontal or vertical monitors must not stall at the seam.
+    let a = Rect { x: -1920, y: 0, w: 1920, h: 1080 };
+    let b = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+    let win = Rect { x: -300, y: 100, w: 275, h: 116 };
+    assert_eq!(drag_delta(&[(0, win)], &[a, b], &[], (40, 0)), Some((40, 0)));
+    assert_eq!(drag_delta(&[(0, win)], &[a], &[], (40, 0)), None);
+    let below = Rect { x: -1920, y: 1080, w: 1920, h: 1080 };
+    let low = Rect { x: -300, y: 1040, w: 275, h: 116 };
+    assert_eq!(drag_delta(&[(0, low)], &[a, below], &[], (0, 25)), Some((0, 25)));
+    assert_eq!(drag_delta(&[(0, low)], &[a], &[], (0, 25)), None);
+}
+fn move_edges(r: Rect, edge: Rect, monitor: bool, xs: &mut Vec<i32>, ys: &mut Vec<i32>) {
+    if r.shares_height(edge) {
+        xs.extend([edge.x - r.x, edge.x + edge.w - r.x - r.w]);
+        if !monitor {
+            xs.extend([edge.x - r.x - r.w, edge.x + edge.w - r.x]);
+        }
+    }
+    if r.shares_width(edge) {
+        ys.extend([edge.y - r.y, edge.y + edge.h - r.y - r.h]);
+        if !monitor {
+            ys.extend([edge.y - r.y - r.h, edge.y + edge.h - r.y]);
+        }
+    }
+}
+fn drag_delta(
+    members: &[(usize, Rect)],
+    areas: &[Rect],
+    others: &[Rect],
+    delta: (i32, i32),
+) -> Option<(i32, i32)> {
+    let (mut xs, mut ys) = (vec![], vec![]);
+    for &(_, r) in members {
+        let r = r.shifted(delta);
+        for &area in areas {
+            move_edges(r, area, true, &mut xs, &mut ys);
+        }
+        for &other in others {
+            move_edges(r, other, false, &mut xs, &mut ys);
+        }
+    }
+    let snapped = (delta.0 + snap(0, xs), delta.1 + snap(0, ys));
+    let reachable = |delta| members.iter().all(|&(_, rect)| {
+        rect.shifted(delta).title_reachable(areas)
+    });
+    if areas.is_empty() || reachable(snapped) {
+        Some(snapped)
+    } else if reachable(delta) || !reachable((0, 0)) {
+        Some(delta)
+    } else {
+        None
+    }
+}
+fn resize_edges(r: Rect, areas: &[Rect], others: &[Rect]) -> (i32, i32) {
+    let xs = others.iter().filter(|b| r.shares_height(**b)).flat_map(|b| [b.x, b.x + b.w])
+        .chain(areas.iter().filter(|b| r.shares_height(**b)).map(|b| b.x + b.w));
+    let ys = others.iter().filter(|b| r.shares_width(**b)).flat_map(|b| [b.y, b.y + b.h])
+        .chain(areas.iter().filter(|b| r.shares_width(**b)).map(|b| b.y + b.h));
+    (snap(r.x + r.w, xs) - r.x, snap(r.y + r.h, ys) - r.y)
 }
 pub struct Drag {
     /// The one that was taken.
     window: gtk::Window,
     origin: (i32, i32),
     members: Vec<(usize, Rect)>,
-    xs: Vec<i32>,
-    ys: Vec<i32>,
-    top: i32,
+    areas: Vec<Rect>,
+    others: Vec<Rect>,
 }
 /// The comments window and MilkDrop, which dock like the player's own; and a window that only
 /// sticks to them.
@@ -162,41 +290,23 @@ impl App {
             .copied()
             .filter(|(j, _)| ids.contains(j))
             .collect();
-        let Some(x) = members.iter().map(|(_, r)| r.x).min() else {
+        if members.is_empty() {
             return;
-        };
-        let y = members.iter().map(|(_, r)| r.y).min().unwrap();
-        let w = members.iter().map(|(_, r)| r.x + r.w).max().unwrap() - x;
-        let h = members.iter().map(|(_, r)| r.y + r.h).max().unwrap() - y;
-        let (mut xs, mut ys, mut top) = (vec![], vec![], 0);
-        for n in 0..d.n_monitors() {
-            if let Some(m) = d.monitor(n) {
-                let r = m.workarea();
-                top = top.min(r.y());
-                xs.extend([r.x(), r.x() + r.width() - w]);
-                ys.extend([r.y(), r.y() + r.height() - h]);
-            }
         }
-        for (j, b) in rects {
-            if !ids.contains(&j) {
-                xs.extend([b.x, b.x + b.w, b.x - w, b.x + b.w - w]);
-                ys.extend([b.y, b.y + b.h, b.y - h, b.y + b.h - h]);
-            }
-        }
+        let others = rects.into_iter().filter_map(|(j, r)| (!ids.contains(&j)).then_some(r)).collect();
         self.drag.replace(Some(Drag {
             window: window.clone(),
             origin: (rx as i32, ry as i32),
             members,
-            xs: xs.iter().map(|v| v - x).collect(),
-            ys: ys.iter().map(|v| v - y).collect(),
-            top: top - y,
+            areas: workareas(&d).map(Rect::from).collect(),
+            others,
         }));
     }
     pub fn move_drag(&self, root: (f64, f64)) -> bool {
         let drag = self.drag.borrow();
         let Some(d) = drag.as_ref() else { return false };
-        let dx = snap(root.0 as i32 - d.origin.0, &d.xs);
-        let dy = snap(root.1 as i32 - d.origin.1, &d.ys).max(d.top);
+        let delta = (root.0 as i32 - d.origin.0, root.1 as i32 - d.origin.1);
+        let Some((dx, dy)) = drag_delta(&d.members, &d.areas, &d.others, delta) else { return true };
         for (i, r) in &d.members {
             let own = Some(&d.window).filter(|_| *i == OTHER);
             if let Some(w) = own.or_else(|| self.docking(*i)) {
@@ -210,23 +320,11 @@ impl App {
     }
     pub(super) fn snap_size_of(&self, window: &gtk::Window, w: i32, h: i32) -> (i32, i32) {
         let (x, y) = window.position();
-        let mut xs = vec![];
-        let mut ys = vec![];
-        for (j, r) in self.rects() {
-            if self.docking(j) != Some(window) {
-                xs.extend([r.x, r.x + r.w]);
-                ys.extend([r.y, r.y + r.h]);
-            }
-        }
         let d = window.display();
-        for n in 0..d.n_monitors() {
-            if let Some(m) = d.monitor(n) {
-                let r = m.workarea();
-                xs.push(r.x() + r.width());
-                ys.push(r.y() + r.height());
-            }
-        }
-        (snap(x + w, &xs) - x, snap(y + h, &ys) - y)
+        let areas = workareas(&d).map(Rect::from).collect::<Vec<_>>();
+        let others = self.rects().into_iter()
+            .filter_map(|(i, r)| (self.docking(i) != Some(window)).then_some(r)).collect::<Vec<_>>();
+        resize_edges(Rect { x, y, w, h }, &areas, &others)
     }
     pub fn shade(&self, i: usize) {
         let view = &self.views[i];
@@ -357,8 +455,8 @@ fn only_player_moves_connected_chain() {
     ];
     assert_eq!(group(0, &rects), [0, 1, 2]);
     assert_eq!(group(1, &rects), [1]);
-    assert_eq!(snap(91, &[100]), 100);
-    assert_eq!(snap(90, &[100]), 90);
+    assert_eq!(snap(91, [100, 95]), 95);
+    assert_eq!(snap(90, [100]), 90);
 }
 #[test]
 fn windows_below_and_beside_follow_a_size_change() {
