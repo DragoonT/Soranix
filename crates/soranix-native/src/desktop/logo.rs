@@ -44,13 +44,11 @@ pub(super) fn at(x: i32, y: i32) -> bool {
 }
 
 impl Player {
-    /// The logo is always on Soranix's own skin, and on others when the user wants it there.
-    pub(super) fn has_logo(&self) -> bool {
-        self.classic || self.logo
-    }
-    /// Whether this place of the player is on the logo, as the player looks now.
+    /// Whether this place of the player is on the logo, as the player looks now. A skin has its
+    /// own logo there unless the user wants Soranix's: that one does the same, it only doesn't
+    /// light up.
     pub(super) fn logo_at(&self, x: i32, y: i32) -> bool {
-        self.has_logo() && !self.shaded && at(x, y)
+        !self.shaded && at(x, y)
     }
 }
 /// Settings of older versions had it on without anybody asking for it.

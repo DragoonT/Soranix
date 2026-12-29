@@ -144,6 +144,9 @@ impl Table {
                 })),
             );
             col.set_title(name);
+            if full && i > 0 {
+                Self::head(&col)
+            }
             col.set_sizing(gtk::TreeViewColumnSizing::Fixed);
             col.set_fixed_width(width);
             col.set_resizable(full && !extra);
@@ -226,6 +229,43 @@ impl Table {
         }
     }
     pub(super) const HEADERS: [&'static str; 7] = ["#", "Title", "Artist", "Album", "Time", "Year", "Date added"];
+    /// A column's name with room for the arrow of a sorted list beside it.
+    fn head(col: &TreeViewColumn) {
+        let name = gtk::Label::new(None);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let _ = col.bind_property("title", &name, "label").sync_create().build();
+        let arrow = gtk::DrawingArea::new();
+        arrow.set_size_request(7, 4);
+        arrow.set_valign(gtk::Align::Center);
+        arrow.set_no_show_all(true);
+        arrow.connect_draw(|a, c| {
+            let ink = a.style_context().color(a.state_flags());
+            c.set_source_rgba(ink.red(), ink.green(), ink.blue(), ink.alpha());
+            // (whole pixels, like the other small signs)
+            for line in 0..4 {
+                let y = if a.widget_name() == "down" { 3 - line } else { line };
+                c.rectangle(f64::from(3 - line), f64::from(y), f64::from(2 * line + 1), 1.)
+            }
+            let _ = c.fill();
+            glib::Propagation::Proceed
+        });
+        let both = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        both.pack_start(&name, false, true, 0);
+        both.pack_start(&arrow, false, false, 0);
+        both.show_all();
+        col.set_widget(Some(&both))
+    }
+    /// The arrow stands at this column (0 is the title), and points down when its order is turned
+    /// round. None: no arrow.
+    pub(super) fn show_order(&self, by: Option<(usize, bool)>) {
+        for (i, col) in self.tree.columns().iter().skip(1).enumerate() {
+            let head = col.widget().and_then(|w| w.downcast::<gtk::Box>().ok());
+            let Some(arrow) = head.and_then(|b| b.children().pop()) else { continue };
+            arrow.set_widget_name(if by == Some((i, true)) { "down" } else { "up" });
+            arrow.set_visible(by.is_some_and(|b| b.0 == i));
+            arrow.queue_draw()
+        }
+    }
     pub(super) fn translate_headers(&self, language: usize) {
         for (column, name) in self.tree.columns().into_iter().zip(Self::HEADERS) {
             column.set_title(&popup::tr(language, name));

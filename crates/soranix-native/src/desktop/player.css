@@ -47,6 +47,7 @@ window#native.csd decoration,
 #native menuitem { padding:5px 10px; color:LABEL; }
 #native #sidebar button#active { background: SELECTED; }
 #native #sidebar button { min-height:16px; }
+#native #service { padding-right:2px; }
 #native #service label { padding-left:1px; }
 #native {font:14px Arial,sans-serif;background:CLASSIC_PANEL;}
 #native button, #native treeview header button {

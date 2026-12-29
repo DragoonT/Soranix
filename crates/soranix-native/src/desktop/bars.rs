@@ -68,10 +68,23 @@ fn own_sides(edge: gtk::gdk::WindowEdge) -> Option<(bool, bool)> {
         _ => None,
     }
 }
+/// The buttons of a question stand clear of the frame and its corner, and of what is above them.
+fn answers(d: &gtk::Dialog) {
+    use gtk::ResponseType::*;
+    let row = [Accept, Cancel, Close, No].into_iter().find_map(|r| d.widget_for_response(r)?.parent());
+    if let Some(row) = row.and_downcast::<gtk::ButtonBox>() {
+        row.set_border_width(0);
+        row.set_margin_top(10);
+        row.set_margin_bottom(8);
+        row.set_margin_end(4);
+        row.set_spacing(8)
+    }
+}
 /// Takes the system's bar off a window that isn't shown yet, and puts ours on.
 pub(super) fn wear(d: &impl IsA<gtk::Dialog>) {
     let d = d.upcast_ref::<gtk::Dialog>();
     room(&d.content_area());
+    answers(d);
     frame(d.upcast_ref());
 }
 pub(super) fn frame(d: &gtk::Window) {

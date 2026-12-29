@@ -26,7 +26,7 @@ Every feature and how to use it. In Soranix, press `F1` for the same guide with 
 ### Pick where your music comes from
 <!-- go: services; words: spotify youtube soundcloud radio plex local service switch change choose -->
 
-Soranix asks the first time: Spotify, YouTube Music, SoundCloud, your own files, radio and more. To switch later, click the **logo** in the bottom right corner of the player. On a skin the logo is off until you turn it on: there, use main menu > **Music service**, or click the service's name at the top left of the library.
+Soranix asks the first time: Spotify, YouTube Music, SoundCloud, your own files, radio and more. To switch later, click the **logo** in the bottom right corner of the player. A skin shows its own logo in that corner, and a click on it does the same. Main menu > **Music service** works too.
 
 ### Play your first song
 <!-- go: library; words: start music begin -->
@@ -97,7 +97,7 @@ Main menu > **Text font** changes the letters of Soranix's texts. Each one in th
 ### Show Soranix's logo on a skin
 <!-- go: set:look; words: button service -->
 
-Settings > Look and windows > **Soranix's logo on skins**. It is off at first: you see the skin's own logo, and change the service in the main menu > **Music service**.
+Settings > Look and windows > **Soranix's logo on skins**. It is off at first: you see the skin's own logo. That one works the same: a click changes the service, a right click picks which services show.
 
 ### Frame every window like the playlist
 <!-- go: set:look; words: border skin title bar -->
@@ -493,7 +493,7 @@ Settings > Sound and playback > **Startup sound** > **Pick a sound file...** pla
 ### Choose which services you see
 <!-- go: services; tip; words: hide show logo tick -->
 
-Right-click the **logo** on the player and tick the ones you use. On a skin without it: main menu > **Music service** > **Music services...**.
+Right-click the **logo** on the player and tick the ones you use. On a skin, right-click the same corner. Or use main menu > **Music service** > **Music services...**.
 
 ### Spotify without Premium
 <!-- go: set:service; words: free login sign in account -->

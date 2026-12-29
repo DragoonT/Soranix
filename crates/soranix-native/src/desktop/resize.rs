@@ -420,7 +420,8 @@ impl App {
         self.views[i].set_size_request(w, h);
         if i == 3 {
             self.fit_tabs(w);
-            self.lib.place_footer()
+            self.lib.place_footer();
+            self.fit_service_name()
         }
         self.windows[i].resize(w, h);
         self.views[i].queue_draw();

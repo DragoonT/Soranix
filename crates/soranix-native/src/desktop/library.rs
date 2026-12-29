@@ -213,6 +213,8 @@ struct View {
     count: String,
     cards: bool,
     sorted: bool,
+    /// By what, and turned round?
+    order: (usize, bool),
     next: Option<String>,
     source: Option<Source>,
     shelf: usize,
@@ -516,7 +518,8 @@ impl Library {
         if let Some(page) = page {
             self.label_page(page);
         }
-        self.sorted.set(sorted)
+        self.sorted.set(sorted);
+        self.show_order()
     }
     /// The buttons under the list, each as wide as its word, and the status in the room that is
     /// left. Goes by where the status stands now, so it is right in a window of any size.
@@ -591,6 +594,7 @@ impl Library {
             if rows.len() == 1 { "item" } else { "items" }
         ));
         self.table.fill(&rows);
+        self.show_order();
         self.rows.replace(rows);
         if self.rows.borrow().is_empty() {
             self.status.set_text("No results")
@@ -618,6 +622,20 @@ impl Library {
             cover: None,
             album: None,
         }));
+        self.show_order()
+    }
+    /// The arrow beside the name of the column this list is sorted by.
+    pub(super) fn show_order(&self) {
+        // The songs on this computer come sorted, but an album keeps its own order, and 4 is the
+        // file name there: no column has it.
+        let local = || {
+            self.sortby.get() != 4
+                && self.source_of.borrow().as_ref().is_some_and(|s| {
+                    s.op == "local" && s.args.first().and_then(Value::as_str) != Some("album")
+                })
+        };
+        let by = (self.sorted.get() || local()).then(|| (self.sortby.get(), self.sort_desc.get()));
+        self.table.show_order(by)
     }
     pub(super) fn local_page(&self) -> Option<(String, String)> {
         let s = self.source_of.borrow();
@@ -872,6 +890,15 @@ fn library_translates_pages_and_keeps_added_date_order_as_rows_arrive() {
     list.sort_desc.set(true);
     rows.push(row("most recent", Some(2)));
     list.show_longer(rows, "A playlist");
+    let arrows = || {
+        let arrow = |c: gtk::TreeViewColumn| {
+            let arrow = c.widget()?.downcast::<gtk::Box>().ok()?.children().pop()?;
+            Some(arrow.is_visible().then(|| arrow.widget_name().to_string()))
+        };
+        list.table.tree.columns().into_iter().filter_map(arrow).collect::<Vec<_>>()
+    };
+    let down = Some("down".to_string());
+    assert_eq!(arrows(), [None, None, None, None, None, down], "sorted by the date, newest first");
     let ids = |rows: &[Track]| rows.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
     let mut rows = list.rows.take();
     assert_eq!(ids(&rows), ["most recent", "first", "unknown"]);
@@ -1814,7 +1841,8 @@ impl App {
         self.lib.requested.borrow_mut().clear();
         self.lib.generation.set(self.lib.generation.get() + 1);
         self.lib.sorted.set(false);
-        self.lib.table.fill(&rows)
+        self.lib.table.fill(&rows);
+        self.lib.show_order()
     }
     fn sort_rows(self: &Rc<Self>) {
         let (i, desc) = (self.lib.sortby.get(), self.lib.sort_desc.get());
@@ -1830,6 +1858,7 @@ impl App {
             };
             self.lib.sorted.set(true);
             self.lib.moved(&order, rows);
+            self.lib.show_order();
             return;
         }
         let rows = {
@@ -1857,7 +1886,8 @@ impl App {
             }
         } else {
             self.lib.sorted.set(true);
-            self.lib.table.fill(&rows)
+            self.lib.table.fill(&rows);
+            self.lib.show_order()
         }
     }
     pub fn svc(&self) -> usize {
@@ -2302,6 +2332,28 @@ impl App {
         }
         button.set_widget_name("active");
     }
+    /// Writes the service's name smaller when it is too long for the room beside the buttons.
+    pub(super) fn fit_service_name(&self) {
+        let b = &self.lib.source;
+        let Some(label) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) else { return };
+        let (style, state) = (b.style_context(), b.state_flags());
+        let (pad, border) = (style.padding(state), style.border(state));
+        let edges = pad.left + pad.right + border.left + border.right;
+        // (a pixel for rounding, else its end could still be cut off)
+        let room = b.width_request() - i32::from(edges) - 2;
+        let text = label.create_pango_layout(Some(&label.text()));
+        let mut list = gtk::pango::AttrList::new();
+        // Letters stand on whole pixels, so a smaller text is measured, not worked out.
+        for percent in (50..100).rev().step_by(3) {
+            text.set_attributes(Some(&list));
+            if text.pixel_size().0 <= room {
+                break;
+            }
+            list = gtk::pango::AttrList::new();
+            list.insert(gtk::pango::AttrFloat::new_scale(f64::from(percent) / 100.));
+        }
+        label.set_attributes(Some(&list))
+    }
     /// The service's name above the side list. Spotify's also says which of its two ways is used.
     pub(super) fn name_service(&self) {
         let (svc, b) = (self.svc(), &self.lib.source);
@@ -2319,6 +2371,7 @@ impl App {
             lb.set_ellipsize(gtk::pango::EllipsizeMode::End);
             lb.set_xalign(0.)
         }
+        self.fit_service_name()
     }
     pub(super) fn library_language(&self) {
         let l = &self.lib;
@@ -3177,6 +3230,14 @@ impl App {
         }
         l.next.replace(v.next);
         l.source_of.replace(v.source);
+        // Another page may have been sorted since. (On this computer the order is a setting.)
+        if v.sorted && self.svc() != 0 {
+            l.sortby.set(v.order.0);
+            l.sort_desc.set(v.order.1)
+        }
+        if v.order == (l.sortby.get(), l.sort_desc.get()) {
+            l.show_order()
+        }
         l.nd_shelf_idx.set(v.shelf);
         for child in l.tabs.children() {
             l.tabs.remove(&child);
@@ -3204,6 +3265,7 @@ impl App {
             count: l.count.text().into(),
             cards: l.cards_mode.get(),
             sorted: l.sorted.get(),
+            order: (l.sortby.get(), l.sort_desc.get()),
             next: l.next.borrow().clone(),
             source: l.source_of.borrow().clone(),
             shelf: l.nd_shelf_idx.get(),
@@ -3343,6 +3405,8 @@ impl App {
             local::sort(&mut rows, self.lib.sortby.get(), self.lib.sort_desc.get());
             self.lib.request_id();
             self.lib.show(rows, &format!("Local search: {q}"));
+            let by = (self.lib.sortby.get(), self.lib.sort_desc.get());
+            self.lib.table.show_order((by.0 != 4).then_some(by));
             if unused {
                 self.status(searchcmd::NOTE)
             }
