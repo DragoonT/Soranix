@@ -38,7 +38,10 @@ impl Pic {
         limits.max_image_height = Some(8192);
         limits.max_alloc = Some(256 * 1024 * 1024);
         reader.limits(limits);
-        let img = reader.decode().ok()?.into_rgba8();
+        let Ok(img) = reader.decode() else {
+            return packed_rows(data);
+        };
+        let img = img.into_rgba8();
         let (w, h) = (img.width() as i32, img.height() as i32);
         let mut out = Self { w, h, px: img.into_raw() };
         super::tint::right(data, &mut out.px);
@@ -226,6 +229,70 @@ impl Pic {
         let n = ((self.w - 8).max(1) * (self.h - 6).max(1)) as f64;
         sum.map(|s| round(s as f64 / n) as u8)
     }
+}
+
+/// A BMP with packed rows (RLE) that a strict reader refuses: old programs wrote rows a pixel too
+/// long, or left out the end. What is too much is left out, what is missing stays the first colour.
+fn packed_rows(b: &[u8]) -> Option<Pic> {
+    let long = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    if !b.starts_with(b"BM") || long(14)? < 40 {
+        return None;
+    }
+    let (w, h) = (long(18)? as i32, long(22)? as i32);
+    let four = match (b[28], long(30)?) {
+        (8, 1) => false,
+        (4, 2) => true,
+        _ => return None,
+    };
+    if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
+        return None;
+    }
+    let colors = 14 + long(14)? as usize;
+    let color = |i: u8| {
+        let at = colors + i as usize * 4;
+        b.get(at..at + 3).map_or([0; 3], |c| [c[2], c[1], c[0]])
+    };
+    let mut out = Pic::new(w, h);
+    out.fill(0, 0, w, h, color(0));
+    let (mut at, mut x, mut y) = (long(10)? as usize, 0, h - 1);
+    while let Some(&[n, v]) = b.get(at..at + 2) {
+        at += 2;
+        let (len, one) = match (n, v) {
+            (0, 0) => {
+                (x, y) = (0, y - 1);
+                continue;
+            }
+            (0, 1) => break,
+            (0, 2) => {
+                let Some(&[dx, dy]) = b.get(at..at + 2) else { break };
+                (x, y, at) = (x + dx as i32, y - dy as i32, at + 2);
+                continue;
+            }
+            (0, len) => (len as usize, None),
+            (len, v) => (len as usize, Some(v)),
+        };
+        if y < 0 {
+            break;
+        }
+        for i in 0..len {
+            let byte = one.or_else(|| b.get(at + if four { i / 2 } else { i }).copied());
+            let index = match byte.unwrap_or(0) {
+                v if four && i % 2 == 0 => v >> 4,
+                v if four => v & 15,
+                v => v,
+            };
+            if x < w {
+                out.set(x, y, color(index))
+            }
+            x += 1
+        }
+        if one.is_none() {
+            // (each run fills whole pairs of bytes)
+            let bytes = if four { len.div_ceil(2) } else { len };
+            at += bytes.next_multiple_of(2)
+        }
+    }
+    Some(out)
 }
 
 /// How well two colours stand apart: 1 the same, 21 black on white.

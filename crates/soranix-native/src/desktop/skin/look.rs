@@ -48,7 +48,8 @@ impl Look {
             s.pic("main"),
             s.pic("genex"),
         );
-        let made = windows::pieces(&pic, &col);
+        let polys = parts::regions(&s.text("region.txt"));
+        let made = windows::pieces(&pic, &col, polys.contains_key("normal"));
         col.windows(made.face);
         let main = s.pic("main").filter(|m| m.w >= 275);
         if let Some([light, rim]) = main.and_then(|m| windows::lamp(&m.part(8, 14, 259, 44))) {
@@ -85,7 +86,6 @@ impl Look {
                 pieces.insert(down.into(), pressed);
             }
         }
-        let polys = parts::regions(&s.text("region.txt"));
         let shape = |k: &str, h| parts::rects(polys.get(k)?, 275, h);
         Self {
             vis: colors::vis(&s.text("viscolor.txt")),

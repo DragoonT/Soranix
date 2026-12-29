@@ -23,7 +23,7 @@ fn skin_visibility_keeps_companion_scroll_thumbs_distinct_from_the_track() {
         for face in [dim, clear] {
             let mut genex = Pic::new(112, 59);
             genex.fill(0, 0, genex.w, genex.h, face);
-            let pics = pieces(&|key| (key == "genex").then(|| genex.clone()), &colors).pics;
+            let pics = pieces(&|key| (key == "genex").then(|| genex.clone()), &colors, false).pics;
             for (name, [_, _, w, h]) in GENEX.into_iter().filter(|(name, _)| name.starts_with("th")) {
                 let thumb = &pics[name];
                 let upright = name.starts_with("thV");
@@ -963,6 +963,55 @@ fn a_knob_a_patch_or_a_drawing_is_no_button() {
     });
     no(&|_, _| 90);
     no(&|x, y| ((x * 97 + y * 61) % 256) as u8);
+}
+#[test]
+fn the_cut_out_colour_stays_out_of_the_buttons() {
+    const CUT: Rgb = [255, 0, 255];
+    let keys = drawn(136, 36, |_, y| match y % 18 {
+        0 => [230; 3],
+        14 => [40; 3],
+        15.. => CUT,
+        _ => [150; 3],
+    });
+    let list = drawn(280, 186, |_, _| CUT);
+    let made = |shaped| {
+        let pic = |k: &str| match k {
+            "cbuttons" => Some(keys.clone()),
+            "pledit" => Some(list.clone()),
+            _ => None,
+        };
+        super::windows::pieces(&pic, &Colors::default(), shaped).pics
+    };
+    let cut = |p: &Pic| (0..p.h).any(|y| (0..p.w).any(|x| p.at(x, y) == CUT));
+    assert!(made(true).values().all(|p| !cut(p)));
+    assert!(
+        made(false).values().any(cut),
+        "without region.txt it is a colour like any other"
+    );
+}
+#[test]
+fn a_bmp_with_rows_a_pixel_too_long_is_read() {
+    let mut b = b"BM".to_vec();
+    for v in [0u32, 0, 62, 40, 3, 2, 1 | 4 << 16, 2, 0, 0, 0, 2, 0] {
+        b.extend(v.to_le_bytes())
+    }
+    b.extend([10, 20, 30, 0, 40, 50, 60, 0]);
+    // The lower row in one run of four, the upper one in single pixels.
+    b.extend([4, 0x01, 0, 0, 0, 4, 0x11, 0x00, 0, 0]);
+    let p = Pic::read(&b).unwrap();
+    let (first, second) = ([30, 20, 10], [60, 50, 40]);
+    assert_eq!((p.w, p.h), (3, 2));
+    assert_eq!([0, 1, 2].map(|x| p.at(x, 1)), [first, second, first]);
+    assert_eq!([0, 1, 2].map(|x| p.at(x, 0)), [second, second, first]);
+    b[28] = 24;
+    assert!(Pic::read(&b).is_none());
+}
+#[test]
+fn a_flat_text_picture_has_no_letters() {
+    let flat = drawn(155, 18, |_, _| [255, 0, 128]);
+    assert!(!super::parts::letters_drawn(&flat));
+    let own = drawn(155, 18, |x, y| [if x == 40 && y == 3 { 255 } else { 0 }; 3]);
+    assert!(super::parts::letters_drawn(&own));
 }
 #[test]
 fn lamps_are_found_by_their_soft_light() {

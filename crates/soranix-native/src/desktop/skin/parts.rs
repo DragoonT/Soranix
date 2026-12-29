@@ -52,6 +52,12 @@ pub fn spell(text: &str) -> Option<Vec<(i32, i32)>> {
 pub fn has_letters(text: Option<&Pic>) -> bool {
     text.is_some_and(|t| t.reaches(155, 18))
 }
+/// Is there anything to see where its A to Z are? Some skins have one flat colour there: the
+/// song's name would be missing.
+pub fn letters_drawn(text: &Pic) -> bool {
+    let first = text.at(0, 0);
+    (0..6).any(|y| (0..130).any(|x| text.at(x, y) != first))
+}
 /// Words painted on a flat display, on the spot where the song goes: they are covered. A picture
 /// that goes on behind the song stays as it is.
 pub fn painted(spot: &Pic, back: Rgb) -> bool {

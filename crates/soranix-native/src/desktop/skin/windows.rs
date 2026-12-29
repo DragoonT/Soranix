@@ -241,7 +241,27 @@ pub struct Pieces {
     pub pics: BTreeMap<String, Pic>,
     pub face: Faces,
 }
-pub fn pieces(pic: &dyn Fn(&str) -> Option<Pic>, col: &Colors) -> Pieces {
+/// The colour skins paint what region.txt cuts out of the player.
+const CUT_OUT: Rgb = [255, 0, 255];
+/// A button without the cut-out colour round it: that goes in the button's own colour. `None`:
+/// there is hardly anything else.
+fn without_cut_out(mut p: Pic) -> Option<Pic> {
+    let all: Vec<_> = (0..p.h).flat_map(|y| (0..p.w).map(move |x| (x, y))).collect();
+    let (out, kept): (Vec<_>, Vec<_>) = all.into_iter().partition(|(x, y)| p.at(*x, *y) == CUT_OUT);
+    if out.is_empty() {
+        return Some(p);
+    }
+    if kept.len() < out.len() {
+        return None;
+    }
+    let face = middle(&kept.iter().map(|(x, y)| p.at(*x, *y)).collect::<Vec<_>>());
+    for (x, y) in out {
+        p.set(x, y, face)
+    }
+    Some(p)
+}
+/// `shaped`: the skin's region.txt cuts pieces out of the player.
+pub fn pieces(pic: &dyn Fn(&str) -> Option<Pic>, col: &Colors, shaped: bool) -> Pieces {
     let mut pics = BTreeMap::new();
     if let Some(gx) = pic("genex").filter(|g| g.reaches(112, 59)) {
         for (name, [x, y, w, h]) in GENEX {
@@ -255,14 +275,21 @@ pub fn pieces(pic: &dyn Fn(&str) -> Option<Pic>, col: &Colors) -> Pieces {
         let (list, main, keys) = (pic("pledit"), pic("main"), pic("cbuttons"));
         // The commonest colour of the playlist's bottom bar: the skin's metal. (a black one gets
         // lighter, or the edges can't be seen)
-        let first = |p: &Option<Pic>, x, y, w, h| Some(p.as_ref()?.colors(x, y, w, h).first()?.0);
+        let first = |p: &Option<Pic>, x, y, w, h| {
+            let all = p.as_ref()?.colors(x, y, w, h);
+            all.into_iter().map(|c| c.0).find(|c| !shaped || *c != CUT_OUT)
+        };
         let metal = first(&list, 179, 4, 25, 30).or_else(|| first(&main, 16, 74, 220, 30));
         let mut face = metal.unwrap_or(col["headBg"]);
         if face.iter().all(|v| *v < 45) {
             face = mix(face, WHITE, 0.2)
         }
         let sized = |p: &Option<Pic>, [x, y, w, h]: [i32; 4], to_w, to_h, e| {
-            box_from(&p.as_ref()?.cut(x, y, w, h)?, to_w, to_h, e)
+            let mut own = p.as_ref()?.cut(x, y, w, h)?;
+            if shaped {
+                own = without_cut_out(own)?
+            }
+            box_from(&own, to_w, to_h, e)
         };
         // The player's buttons: the first that is a plain box, not pressed and pressed.
         let mut own = vec![];

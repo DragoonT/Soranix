@@ -1,7 +1,7 @@
 //! How the windows look in a classic skin, at Winamp 2's positions (Electron: the styles in
 //! skin.js, skin-parts.js and skin-windows.js). Sizes are the skin's own pixels.
 use super::{
-    parts::{has_letters, spell, Tone, STRIPS},
+    parts::{has_letters, letters_drawn, spell, Tone, STRIPS},
     picture::{round, Rgb},
     windows, *,
 };
@@ -84,7 +84,8 @@ impl Paint<'_> {
     }
     /// Where the letters of a text are in the skin's text.bmp, if it can write them all.
     fn spelled(&self, text: &str) -> Option<Vec<(i32, i32)>> {
-        has_letters(self.art.get("text").map(|t| &t.pic))
+        let own = self.art.get("text").map(|t| &t.pic);
+        (has_letters(own) && own.is_some_and(letters_drawn))
             .then(|| spell(text))
             .flatten()
     }

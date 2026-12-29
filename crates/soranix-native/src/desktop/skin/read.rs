@@ -569,6 +569,10 @@ pub fn read_any(d: &[u8], classic: &[u8], all: bool) -> Result<(Skin, Modern), S
         Kind::Classic(files) => {
             for (n, b) in &files {
                 if let Some(key) = n.strip_suffix(".bmp").or_else(|| n.strip_suffix(".png")) {
+                    // (of two with one name Winamp's own kind)
+                    if n.ends_with(".png") && pics.contains_key(key) {
+                        continue;
+                    }
                     if let Some(pic) = Pic::read(b) {
                         pics.insert(key.to_owned(), pic);
                     }
