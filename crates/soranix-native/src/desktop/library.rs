@@ -3824,6 +3824,7 @@ impl App {
                 self.item(&m, &label, |a| a.menu());
             }
             if has_song_selection {
+                self.watch_liked(&m, &songs);
                 popup::best_first(&m, &songs);
                 self.song_mnemonics(&m);
             }

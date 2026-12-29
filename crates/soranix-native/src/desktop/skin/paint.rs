@@ -126,6 +126,23 @@ impl Paint<'_> {
         }
     }
 }
+/// A number of a window, in the middle of its box, in the letters the playlist shows its times in.
+/// `false`: the skin has none of its own, or not enough room for them.
+pub fn number(p: &Player, c: &cairo::Context, (w, h): (i32, i32), text: &str) -> bool {
+    let g = p.paint(c);
+    let wide = g.wide(text) * 2;
+    if p.classic || g.spelled(text).is_none() || wide > w {
+        return false;
+    }
+    let _ = c.save();
+    c.rectangle(0., 0., w as f64, h as f64);
+    c.clip();
+    c.translate(((w - wide) / 2) as f64, ((h - 12) / 2) as f64);
+    c.scale(2., 2.);
+    g.letters(text, 0, 0);
+    let _ = c.restore();
+    true
+}
 fn plain_width(c: &cairo::Context, text: &str) -> i32 {
     let known = |ch: char| font::glyph(ch.to_ascii_uppercase()).is_some();
     if text.chars().all(known) {

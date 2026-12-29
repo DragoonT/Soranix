@@ -1323,6 +1323,11 @@ mod tests {
             return;
         }
         if path == "/v1/me/library" {
+            // (as Spotify does)
+            if !headers.iter().any(|(k, _)| k == "content-length") {
+                write_http_response(stream, 411, "text/html", &[], "Length Required").await;
+                return;
+            }
             write_http_response(stream, 200, "application/json", &[], "{}").await;
             return;
         }

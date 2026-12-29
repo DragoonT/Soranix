@@ -303,7 +303,27 @@ impl App {
     pub fn timing_controls(self: &Rc<Self>, f: &gtk::Fixed) {
         let t = &self.timing;
         for l in [&t.badge, &t.delay] {
-            l.set_widget_name("timer")
+            l.set_widget_name("timer");
+            let a = Rc::downgrade(self);
+            l.connect_draw(move |l, c| {
+                let Some(a) = a.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                let (w, h) = (l.allocated_width(), l.allocated_height());
+                let style = l.style_context();
+                gtk::render_background(&style, c, 0., 0., w as f64, h as f64);
+                let text = l.text();
+                if !skin::paint::number(&a.p.borrow(), c, (w, h), &text) {
+                    let ink = style.color(l.state_flags());
+                    c.set_source_rgb(ink.red(), ink.green(), ink.blue());
+                    let wide = skin::glyph_width(&text);
+                    let big = if wide * 2 <= w { 2 } else { 1 };
+                    c.translate(((w - wide * big) / 2) as f64, ((h - 5 * big) / 2) as f64);
+                    c.scale(big as f64, big as f64);
+                    skin::display(c, &text, 0, 0)
+                }
+                glib::Propagation::Stop
+            });
         }
         put(f, &t.badge, 404, 31, 68, 24);
         put(f, &t.delay, 41, 468, 55, 24);

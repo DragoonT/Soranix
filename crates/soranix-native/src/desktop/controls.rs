@@ -849,6 +849,7 @@ impl App {
         sep(&m);
         sub(&m, "Sleep timer", self.sleep_items());
         self.share_items(&m, &songs, true);
+        self.watch_liked(&m, &songs);
         popup::best_first(&m, &songs);
         self.song_mnemonics(&m);
         self.show_menu(m);

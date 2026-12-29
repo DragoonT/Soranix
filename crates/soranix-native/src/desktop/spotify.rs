@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use reqwest::Method;
+use std::{collections::HashMap, sync::Mutex, time::Instant};
 use url::Url;
 
 const API: &str = "https://api.spotify.com/v1";
@@ -44,6 +45,85 @@ pub(super) async fn set_collaboration_with(
     }
     accepted(code)?;
     Ok(fresh)
+}
+
+/// The songs that are, or aren't, in the user's Liked songs, and since when that is known.
+static LIKED: Mutex<Option<HashMap<String, (bool, Instant)>>> = Mutex::new(None);
+/// It can be changed in Spotify's own app too.
+const LIKED_FOR: Duration = Duration::from_secs(600);
+/// Spotify tells it for so many at once.
+const LIKED_AT_ONCE: usize = 40;
+const LIKE: &str = "Add to Liked songs";
+const UNLIKE: &str = "Remove from Liked songs";
+
+/// Somebody else may be connected now.
+pub(super) fn forget_liked() {
+    LIKED.lock().unwrap().take();
+}
+/// What was known before `asked` is replaced; what the user did since then stays.
+fn learn_liked(uris: &[String], liked: impl Fn(usize) -> bool, asked: Instant) {
+    let mut all = LIKED.lock().unwrap();
+    let all = all.get_or_insert_with(HashMap::new);
+    let now = Instant::now();
+    for (i, uri) in uris.iter().enumerate() {
+        if all.get(uri).is_none_or(|(_, since)| *since <= asked) {
+            all.insert(uri.clone(), (liked(i), now));
+        }
+    }
+}
+/// Whether all of these are liked; `None` when that isn't known of every one.
+fn all_liked(uris: &[String]) -> Option<bool> {
+    let all = LIKED.lock().unwrap();
+    let all = all.as_ref()?;
+    let each = uris.iter().map(|u| all.get(u).map(|(liked, _)| *liked));
+    each.collect::<Option<Vec<_>>>().map(|v| v.into_iter().all(|liked| liked))
+}
+/// Spotify's answer for so many songs, from the Web API or the web player.
+fn liked_in(v: &Value, count: usize) -> Option<Vec<bool>> {
+    let list = v.as_array().or_else(|| v["lookup"].as_array())?;
+    let each = list.iter().map(|x| x.as_bool().or_else(|| x.pointer("/data/saved")?.as_bool()));
+    each.collect::<Option<Vec<_>>>().filter(|v| v.len() == count)
+}
+async fn ask_liked(tok: Token, uris: &[String]) -> Result<(Vec<bool>, Fresh), &'static str> {
+    const FAILED: &str = "Spotify did not say whether it is liked";
+    let (v, fresh) = if tok.is_web() {
+        catalog::pathfinder_query(&tok, "areEntitiesInLibrary", json!({"uris": uris})).await?
+    } else {
+        let (url, uris) = (format!("{API}/me/library/contains"), uris.join(","));
+        let (code, v, fresh) =
+            catalog::spotify_api_send(&tok, Method::GET, &url, &[("uris", &uris)], None).await?;
+        if code != 200 {
+            diary(&format!("Spotify answered {code} to: is it liked"));
+            return Err(FAILED);
+        }
+        (v.unwrap_or_default(), fresh)
+    };
+    Ok((liked_in(&v, uris.len()).ok_or(FAILED)?, fresh))
+}
+#[test]
+fn a_song_is_liked_when_spotify_or_the_user_said_so() {
+    assert_eq!(liked_in(&json!([true, false]), 2), Some(vec![true, false]));
+    let web = json!({"lookup": [{"data": {"saved": true}}, {"data": {"saved": false}}]});
+    assert_eq!(liked_in(&web, 2), Some(vec![true, false]));
+    // An answer for other songs than the ones asked about says nothing.
+    assert_eq!(liked_in(&json!([true]), 2), None);
+    assert_eq!(liked_in(&json!({"error": {}}), 1), None);
+
+    let (one, two) = (["spotify:track:one".to_string()], ["spotify:track:two".to_string()]);
+    let both = [one[0].clone(), two[0].clone()];
+    let before = Instant::now();
+    assert_eq!(all_liked(&one), None);
+    learn_liked(&one, |_| true, before);
+    assert_eq!((all_liked(&one), all_liked(&both)), (Some(true), None));
+    learn_liked(&two, |_| false, before);
+    assert_eq!(all_liked(&both), Some(false), "some still can be added");
+    // The user took it off while Spotify's older answer was on its way.
+    std::thread::sleep(Duration::from_millis(20));
+    let asked = Instant::now();
+    std::thread::sleep(Duration::from_millis(20));
+    learn_liked(&one, |_| false, Instant::now());
+    learn_liked(&one, |_| true, asked);
+    assert_eq!(all_liked(&one), Some(false));
 }
 
 /// What can be changed.
@@ -740,7 +820,10 @@ fn accepted(code: u16) -> Result<(), &'static str> {
             Err("Spotify refused. Sign in again so Soranix gets permission to change your library.")
         }
         429 => Err("Spotify asks to wait a little. Please try again later."),
-        _ => Err("Spotify could not save the change"),
+        _ => {
+            diary(&format!("Spotify answered {code} to a change"));
+            Err("Spotify could not save the change")
+        }
     }
 }
 /// A change the way the web player makes it.
@@ -1301,6 +1384,7 @@ impl App {
                         |id: &str| a.svc() == SP && open.as_ref().is_some_and(|t| t.id == id);
                     match &what {
                         Change::Library(uris, on) => {
+                            learn_liked(uris, |_| *on, Instant::now());
                             let liked = open.as_ref().is_some_and(|t| t.kind == "liked");
                             if liked && a.svc() == SP {
                                 if *on {
@@ -1390,12 +1474,36 @@ impl App {
         let uris: Vec<String> = picked.iter().map(address).collect();
         let songs = picked.iter().all(|t| t.kind == "track");
         let artists = picked.iter().all(|t| t.kind == "artist");
-        for on in [true, false] {
+        if songs {
+            if let Some(liked) = LIKED.lock().unwrap().as_mut() {
+                liked.retain(|_, (_, since)| since.elapsed() < LIKED_FOR)
+            }
+            // (everything in the opened Liked songs is liked)
+            let liked = |t: &Track| t.service == SP && t.kind == "liked";
+            if here && self.lib.opened().is_some_and(|t| liked(&t)) {
+                let now = Instant::now();
+                learn_liked(&uris, |_| true, now)
+            }
+        }
+        // One of the two for songs, when it is known or can be asked (`watch_liked`).
+        let one = songs && uris.len() <= LIKED_AT_ONCE || songs && all_liked(&uris).is_some();
+        if one {
+            let (a, uris) = (self.clone(), uris.clone());
+            let label = if all_liked(&uris) == Some(true) { UNLIKE } else { LIKE };
+            let act = move || {
+                // (as the menu says it now)
+                let on = all_liked(&uris) != Some(true);
+                let done = if on { "Added to Liked songs" } else { "Removed from Liked songs" };
+                a.spotify_change(Change::Library(uris.clone(), on), done.into())
+            };
+            items.push((label.into(), Box::new(act)));
+        }
+        for on in [true, false].into_iter().filter(|_| !one) {
             let label = match (songs, on) {
                 (false, true) if artists => "Follow",
                 (false, false) if artists => "Unfollow",
-                (true, true) => "Add to Liked songs",
-                (true, false) => "Remove from Liked songs",
+                (true, true) => LIKE,
+                (true, false) => UNLIKE,
                 (false, true) => "Save to your library",
                 (false, false) => "Remove from your library",
             };
@@ -1457,6 +1565,37 @@ impl App {
                 }),
             ));
         }
+    }
+    /// Asks Spotify whether the songs of this menu are liked, when that isn't known yet, and
+    /// changes its entry when they are. One request, and the answer is kept for a while.
+    pub(super) fn watch_liked(self: &Rc<Self>, m: &gtk::Menu, songs: &[Track]) {
+        if songs.is_empty() || songs.iter().any(|t| t.service != SP || t.kind != "track") {
+            return;
+        }
+        let uris: Vec<String> = songs.iter().map(address).collect();
+        if uris.len() > LIKED_AT_ONCE || all_liked(&uris).is_some() {
+            return;
+        }
+        let entries = m.children().into_iter().filter_map(|w| w.downcast::<gtk::MenuItem>().ok());
+        let Some(entry) = entries.into_iter().find(|i| i.label().is_some_and(|l| l == LIKE)) else {
+            return;
+        };
+        let Some(tok) = self.sp_creds() else { return };
+        let (a, entry, login) = (self.clone(), entry.downgrade(), self.catalog.login.get());
+        let (asked, ask) = (Instant::now(), uris.clone());
+        self.services.task(async move { ask_liked(tok, &ask).await }, move |res| {
+            let Ok((liked, fresh)) = res else { return };
+            if a.catalog.login.get() != login {
+                return;
+            }
+            a.fresh_token(fresh);
+            learn_liked(&uris, |i| liked[i], asked);
+            if let Some(entry) = entry.upgrade().filter(|_| all_liked(&uris) == Some(true)) {
+                // (in the language the menu is in)
+                let plain = entry.label().is_some_and(|l| l == LIKE);
+                entry.set_label(&if plain { UNLIKE.into() } else { popup::tr(a.language(), UNLIKE) })
+            }
+        })
     }
     /// Right-click on a playlist in the side bar.
     pub(super) fn spotify_playlist_menu(self: &Rc<Self>, p: &Track) {

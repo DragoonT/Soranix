@@ -2906,6 +2906,9 @@ pub(super) async fn spotify_api_send_with(
         let mut req = apply_sp_headers(c.request(method.clone(), url).query(query), &active);
         if let Some(b) = body.as_ref() {
             req = req.json(b);
+        } else if matches!(method, reqwest::Method::PUT | reqwest::Method::POST) {
+            // Spotify refuses a change that doesn't say how long it is (411), also an empty one.
+            req = req.header(reqwest::header::CONTENT_LENGTH, 0);
         }
         // (the buttons of the player don't stand in line)
         let turn = match counts && waits {
@@ -2970,6 +2973,7 @@ impl App {
             sig.cancel();
         }
         self.catalog.login.set(self.catalog.login.get() + 1);
+        spotify::forget_liked();
     }
     pub(super) fn cancel_spotify_login(self: &Rc<Self>) {
         self.cancel_sp_login();
