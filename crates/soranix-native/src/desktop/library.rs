@@ -259,6 +259,8 @@ pub struct Library {
     /// The account's id, and the playlists it may change.
     pub(super) sp_user: RefCell<Option<String>>,
     pub(super) sp_own: RefCell<HashSet<String>>,
+    /// The playlists the user made, without the ones others let them change.
+    pub(super) sp_mine: RefCell<HashSet<String>>,
     /// Collaboration settings only for playlists owned by this account.
     pub(super) sp_collaboration: RefCell<HashMap<String, bool>>,
     pub(super) sp_collaboration_pending: RefCell<HashSet<String>>,
@@ -434,6 +436,7 @@ impl Library {
             sp_playlists: Default::default(),
             sp_user: Default::default(),
             sp_own: Default::default(),
+            sp_mine: Default::default(),
             sp_collaboration: Default::default(),
             sp_collaboration_pending: Default::default(),
             sp_collaboration_version: Cell::new(0),
@@ -1067,6 +1070,8 @@ const SP_CHIPS: [(i32, i32, &str, &str); 4] = [
     (0, 1, "Albums", "albums"),
     (1, 1, "Artists", "artists"),
 ];
+/// Under those, as wide as two of them.
+const SP_MINE: (i32, i32, &str, &str) = (0, 2, "Playlists by you", "mine");
 impl App {
     /// Read the titles of files in the playlist that are only known by their file names.
     pub(super) fn learn_files(self: &Rc<Self>) {
@@ -1211,6 +1216,9 @@ impl App {
             let b = button(chip_label, move || a.toggle_sp_chip(chip_key));
             l.sp_chips.attach(&b, col, row, 1, 1);
         }
+        let (col, row, label, key) = SP_MINE;
+        let a = self.clone();
+        l.sp_chips.attach(&button(label, move || a.toggle_sp_chip(key)), col, row, 2, 1);
         let sidebar_wrap = gtk::Box::new(gtk::Orientation::Vertical, 2);
         sidebar_wrap.pack_start(&l.sp_chips, false, false, 0);
         let nav = ui::scroller();
@@ -2002,7 +2010,7 @@ impl App {
         }
         l.playlist_heading.take();
         let active_chip = *l.sp_filter.borrow();
-        for (col, row, label, key) in SP_CHIPS {
+        for (col, row, label, key) in SP_CHIPS.into_iter().chain([SP_MINE]) {
             if let Some(b) = l.sp_chips.child_at(col, row).and_then(|w| w.downcast::<gtk::Button>().ok()) {
                 b.set_label(&tr(label));
                 b.set_widget_name(if active_chip == Some(key) { "active" } else { "chip" });
@@ -2032,17 +2040,23 @@ impl App {
         };
         if let Some(chip) = active_chip {
             match chip {
-                "playlists" => {
-                    let pls = l.sp_playlists.borrow().clone();
+                "playlists" | "mine" => {
+                    let mine = chip == "mine";
+                    let mut pls = l.sp_playlists.borrow().clone();
+                    if mine {
+                        let made = l.sp_mine.borrow();
+                        pls.retain(|p| made.contains(&p.id))
+                    }
                     let pls = self.pinned_first(SP, pls, |p| p.id.clone());
+                    let name = if mine { "Playlists by you" } else { "Playlists" };
                     let head = if pls.is_empty() {
-                        "Playlists".into()
+                        name.into()
                     } else {
-                        counted("Playlists", pls.len())
+                        counted(name, pls.len())
                     };
                     add_header(&head);
                     if pls.is_empty() {
-                        add_header("No playlists yet");
+                        add_header(if mine { "No playlists made by you yet" } else { "No playlists yet" });
                     } else {
                         for p in pls {
                             let app = self.clone();
@@ -4248,7 +4262,7 @@ impl App {
         let x = if self.library_width >= 880 { 255 } else { 212 };
         let room = width
             .saturating_sub(x)
-            .saturating_sub(6)
+            .saturating_sub(6 + self.frame_sides().1)
             .saturating_sub(3i32.saturating_mul(i32::try_from(tabs.len()).unwrap_or(i32::MAX)));
         let widths: Vec<i32> = tabs.iter().map(|t| t.0).collect();
         for (wide, (_, b)) in tab_widths(&widths, room).into_iter().zip(&tabs) {

@@ -8,6 +8,41 @@ pub struct Panel {
     pub grip: gtk::EventBox,
 }
 
+/// The library was laid out 6 pixels from both edges. A skin's frame can be wider: what lies on it
+/// moves in or gets narrower. `at`: where it was before the window was resized, `sides`: how much
+/// more room the frame takes. Gives its new place and width.
+fn inside_frame((at, y): (i32, i32), (x, cw): (i32, i32), base: i32, sides: (i32, i32)) -> (i32, i32) {
+    let (left, right) = sides;
+    if at < 20 {
+        (x + left, cw - left)
+    } else if y >= 435 || at < 212 || (y == 31 && cw == 30) {
+        // (the songs begin at 212 or 255; left of that only the end of the side bar)
+        (x, cw)
+    } else if at > base - 115 || (y == 66 && at >= base - library::HEADER_RIGHT) {
+        (x - right, cw)
+    } else {
+        (x, cw - right)
+    }
+}
+#[test]
+fn the_library_stays_inside_a_wide_frame() {
+    let put = |at, y, cw| inside_frame((at, y), (at, cw), 900, (8, 8));
+    // the side bar, and the button at its end
+    assert_eq!(put(6, 110, 239), (14, 231));
+    assert_eq!(put(203, 32, 36), (203, 36));
+    // the way back stays where it is
+    assert_eq!(put(255, 31, 30), (255, 30));
+    // the title of the page keeps its distance from the buttons after it
+    assert_eq!(put(255, 64, 385), (255, 377));
+    // the search box makes room for its button; the songs end before the frame
+    assert_eq!(put(291, 31, 521), (291, 513));
+    assert_eq!(put(818, 31, 73), (810, 73));
+    assert_eq!(put(255, 101, 639), (255, 631));
+    // the header's buttons move together, the footer has the frame's room already
+    assert_eq!([put(646, 66, 70), put(722, 66, 30), put(792, 66, 101)], [(638, 70), (714, 30), (784, 101)]);
+    assert_eq!(put(255, 441, 54), (255, 54));
+}
+
 fn library_footer_shift(frame: Option<i32>) -> i32 {
     // The original layout ends six pixels above the window edge.
     frame.map_or(0, |bottom| (bottom + 2 - 6).max(0))
@@ -168,6 +203,15 @@ impl App {
             },
         );
     }
+    /// How much more than the library's 6 pixels the frame of this skin takes, left and right.
+    pub(super) fn frame_sides(&self) -> (i32, i32) {
+        let p = self.p.borrow();
+        let more = |key: &str| match p.classic {
+            true => 0,
+            false => p.art.get(key).map_or(0, |s| (s.w + 2 - 6).max(0)),
+        };
+        (more("gL"), more("gR"))
+    }
     pub fn resize_panel(&self, i: usize, width: i32, height: i32) {
         self.resize_panel_on(i, width, height, self.area_of(i));
     }
@@ -197,8 +241,10 @@ impl App {
             let p = self.p.borrow();
             (p.classic, (!p.classic).then(|| p.art.look.bottom.unwrap_or(14)))
         };
+        let sides = self.frame_sides();
         for (child, x, y, cw, ch) in &panel.children {
             let at = *x;
+            let row = *y;
             let (mut x, mut y, mut cw, mut ch) = (*x, *y, *cw, *ch);
             match i {
                 2 => {
@@ -213,7 +259,8 @@ impl App {
                 3 => {
                     let dy = dy - library_footer_shift(footer);
                     if child.widget_name() == "sp-login-scroll" {
-                        cw += dx;
+                        x += sides.0;
+                        cw += dx - sides.0 - sides.1;
                         ch += dy;
                     } else {
                         // The buttons that only the music on this computer has.
@@ -246,6 +293,7 @@ impl App {
                         } else if ch > 300 {
                             ch += dy;
                         }
+                        (x, cw) = inside_frame((at, row), (x, cw), bw, sides);
                     }
                 }
                 5 => y = visual::visual_footer(h, footer).2,

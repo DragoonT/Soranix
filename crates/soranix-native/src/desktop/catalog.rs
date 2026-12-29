@@ -2997,6 +2997,7 @@ impl App {
             self.lib.sp_playlists.borrow_mut().clear();
             self.lib.sp_user.take();
             self.lib.sp_own.take();
+            self.lib.sp_mine.take();
             self.lib.sp_collaboration.take();
             self.lib.sp_collaboration_pending.take();
             self.lib.sp_albums.take();
@@ -4107,6 +4108,7 @@ impl App {
                 let (lists, t) = pl_res.unwrap_or_default();
                 refreshed = t.or(refreshed);
                 let mut own = std::collections::HashSet::new();
+                let mut made = std::collections::HashSet::new();
                 let mut collaboration = std::collections::HashMap::new();
                 for p in &lists {
                     let Some(id) = p["id"].as_str() else { continue };
@@ -4116,15 +4118,16 @@ impl App {
                         own.insert(id.to_owned());
                     }
                     if mine {
+                        made.insert(id.to_owned());
                         if let Some(on) = collaborative {
                             collaboration.insert(id.to_owned(), on);
                         }
                     }
                 }
                 let pls: Vec<Track> = lists.iter().filter_map(decode_sp_playlist).collect();
-                (name, product, (user, pls, own, collaboration), refreshed, me_err, came)
+                (name, product, (user, pls, own, made, collaboration), refreshed, me_err, came)
             },
-            move |(name, product, (user, pls, own, collaboration), tok, me_err, came)| {
+            move |(name, product, (user, pls, own, made, collaboration), tok, me_err, came)| {
                 if app.catalog.login.get() != login {
                     return;
                 }
@@ -4149,6 +4152,7 @@ impl App {
                 }
                 if came {
                     app.lib.sp_own.replace(own);
+                    app.lib.sp_mine.replace(made);
                     app.lib.sp_playlists.replace(pls);
                     if app.lib.sp_collaboration_version.get() == collab_version {
                         app.lib.sp_collaboration.replace(collaboration);
