@@ -300,6 +300,7 @@ impl App {
         self.now.below.set(Some(below));
         self.now.beside.set(!below);
         self.sync_now();
+        self.save();
     }
     fn now_buttons_say(&self) {
         if let Some(b) = self.now.turn.get() {
