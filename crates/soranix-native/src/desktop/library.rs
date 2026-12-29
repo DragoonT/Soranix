@@ -2,7 +2,8 @@ use super::*;
 use gtk::cairo;
 use local::Take;
 use std::collections::{HashMap, HashSet};
-pub(super) const HEADER_RIGHT: i32 = 254;
+/// How far from the right edge the buttons beside the page's title begin.
+pub(super) const HEADER_RIGHT: i32 = 178;
 pub struct SpotifyLogin {
     pub(super) scroll: gtk::ScrolledWindow,
     tab_free: gtk::Button,
@@ -1294,16 +1295,10 @@ impl App {
         put(f, &l.heading, x, 64, w - x - HEADER_RIGHT - 6, 18);
         put(f, &l.count, x, 81, w - x - HEADER_RIGHT - 6, 17);
         let a = self.clone();
-        let label = popup::tr(self.language(), "Queue");
-        let queue = button(&label, move || a.queue_window());
-        queue.set_widget_name("queue-shortcut");
-        queue.set_tooltip_text(Some(&popup::tr(self.language(), "Queue window")));
-        put(f, &queue, w - HEADER_RIGHT, 66, 70, 26);
-        let a = self.clone();
         let download = plain_button("↓", move || a.download_view());
         download.set_widget_name("download");
         download.set_tooltip_text(Some("Download this list, or the songs picked in it"));
-        put(f, &download, w - 178, 66, 30, 26);
+        put(f, &download, w - HEADER_RIGHT, 66, 30, 26);
         let a = Rc::downgrade(self);
         download.connect_show(move |b| {
             if a.upgrade().is_some_and(|a| !download::service_can(a.svc())) {
@@ -2341,13 +2336,6 @@ impl App {
         l.left.set_label(&tr("Folder"));
         l.right.set_tooltip_text(Some(&tr("Open files")));
         l.search_button.set_label(&tr("Search"));
-        if let Some(queue) = l.lib_widgets.borrow().iter()
-            .find(|w| w.widget_name() == "queue-shortcut")
-            .and_then(|w| w.downcast_ref::<gtk::Button>())
-        {
-            queue.set_label(&tr("Queue"));
-            queue.set_tooltip_text(Some(&tr("Queue window")));
-        }
         l.place_footer();
     }
     pub fn service(self: &Rc<Self>, svc: usize) {
@@ -3835,6 +3823,7 @@ impl App {
                 self.item(&m, &label, |a| a.menu());
             }
             if has_song_selection {
+                popup::best_first(&m, &songs);
                 self.song_mnemonics(&m);
             }
             popup::show(m);
@@ -4081,8 +4070,8 @@ impl App {
             let label = match (svc, on) {
                 (1 | JF, true) => format!("Star on {}", NAMES[svc]),
                 (1 | JF, false) => format!("Unstar on {}", NAMES[svc]),
-                (YM, true) => "Add to Liked songs".into(),
-                (YM, false) => "Remove from Liked songs".into(),
+                (YM | 5, true) => "Add to Liked songs".into(),
+                (YM | 5, false) => "Remove from Liked songs".into(),
                 (6, true) => "Thumbs up".into(),
                 (6, false) => "Thumbs down (never play it on this station)".into(),
                 (_, true) => "Add to favorites".into(),

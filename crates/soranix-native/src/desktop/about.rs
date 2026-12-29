@@ -167,6 +167,19 @@ fn text_page(text: &str) -> gtk::Box {
     }
     b
 }
+fn version_line() -> gtk::Label {
+    let head = line(&format!("SORANIX (RUST) {VERSION} BETA"), true);
+    head.set_margin(6);
+    head
+}
+/// A text in a box of its own that scrolls.
+fn boxed(page: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    page.set_margin(8);
+    let view = ui::scroller();
+    view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    view.add(page);
+    view
+}
 fn key_page(language: usize) -> gtk::Grid {
     let g = gtk::Grid::new();
     g.set_column_spacing(16);
@@ -184,8 +197,27 @@ fn key_page(language: usize) -> gtk::Grid {
     g
 }
 impl App {
-    pub(super) fn whats_new(&self) {
-        self.info(&format!("What's new in Soranix (Rust) {VERSION} BETA"), NEWS.trim())
+    /// The news of this version, in the same box as the texts of "About Soranix".
+    pub(super) fn whats_new(self: &Rc<Self>) {
+        const NAME: &str = "WHAT'S NEW IN SORANIX";
+        if let Some(d) = lists::shown(NAME) {
+            return d.present();
+        }
+        let w = lists::Rows::new(self, NAME, 560, 420);
+        let area = w.d.content_area();
+        area.pack_start(&version_line(), false, false, 0);
+        area.pack_start(&boxed(&text_page(NEWS)), true, true, 0);
+        self.last_buttons(&w);
+        w.d.show_all()
+    }
+    /// The way to GitHub and out, under a text.
+    fn last_buttons(&self, w: &lists::Rows) {
+        w.button("SORANIX ON GITHUB", "github.com/mixooo/Soranix", || {
+            catalog::open("https://github.com/mixooo/Soranix");
+        });
+        let d = w.d.clone();
+        w.button("CLOSE", "Close   (Esc)", move || d.close());
+        w.d.content_area().pack_start(&w.buttons, false, false, 0);
     }
     pub(super) fn about(self: &Rc<Self>) {
         const NAME: &str = "ABOUT SORANIX";
@@ -193,8 +225,6 @@ impl App {
             return d.present();
         }
         let w = lists::Rows::new(self, NAME, 560, 420);
-        let head = line(&format!("SORANIX (RUST) {VERSION} BETA"), true);
-        head.set_margin(6);
         let pages = gtk::Stack::new();
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         tabs.set_margin(6);
@@ -210,25 +240,16 @@ impl App {
             ("Version history", text_page(&history).upcast()),
         ];
         for (name, page) in all {
-            page.set_margin(8);
-            let view = ui::scroller();
-            view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-            view.add(&page);
-            pages.add_named(&view, name);
+            pages.add_named(&boxed(&page), name);
             let shown = pages.clone();
             let b = button(&popup::tr(self.language(), name), move || shown.set_visible_child_name(name));
             tabs.pack_start(&b, false, false, 0);
         }
-        w.button("SORANIX ON GITHUB", "github.com/mixooo/Soranix", || {
-            catalog::open("https://github.com/mixooo/Soranix");
-        });
-        let d = w.d.clone();
-        w.button("CLOSE", "Close   (Esc)", move || d.close());
         let area = w.d.content_area();
-        area.pack_start(&head, false, false, 0);
+        area.pack_start(&version_line(), false, false, 0);
         area.pack_start(&tabs, false, false, 0);
         area.pack_start(&pages, true, true, 0);
-        area.pack_start(&w.buttons, false, false, 0);
+        self.last_buttons(&w);
         w.d.show_all()
     }
     /// What a start brings by itself: the hint about the song from last time, once the news of a

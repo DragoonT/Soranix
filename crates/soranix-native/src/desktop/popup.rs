@@ -49,6 +49,56 @@ pub(super) fn unavailable(m: &Menu, label: &str) {
     b.set_sensitive(false);
     m.append(&b);
 }
+/// Which entries of a song's menu come first for these songs, and in which order: play it, like
+/// it, put it in a list of its service or in Soranix's own. For Spotify, YouTube Music and
+/// SoundCloud.
+fn best(labels: &[String], songs: &[Track]) -> Vec<usize> {
+    let svc = songs.first().map_or(0, |t| t.service);
+    if !matches!(svc, SP | YT | 5) || songs.iter().any(|t| t.service != svc) {
+        return vec![];
+    }
+    let own = format!("Add to {} playlist…", NAMES[svc]);
+    let wanted: [&[&str]; 4] = [
+        &["Play"],
+        // (without an account on YouTube Music: Soranix's own favorites)
+        &["Add to Liked songs", "Remove from Liked songs", "Add to favorites", "Remove from favorites"],
+        &[&own, "Add to playlist…"],
+        &["Add to Soranix playlist"],
+    ];
+    let find = |label: &&str| labels.iter().position(|l| l == label);
+    wanted.iter().filter_map(|names| names.iter().find_map(find)).collect()
+}
+pub(super) fn best_first(m: &Menu, songs: &[Track]) {
+    let items = m.children();
+    let label = |w: &gtk::Widget| w.downcast_ref::<MenuItem>().and_then(|i| i.label()).unwrap_or_default().to_string();
+    let first = best(&items.iter().map(label).collect::<Vec<_>>(), songs);
+    for (to, from) in first.iter().enumerate() {
+        if let Some(item) = items[*from].downcast_ref::<MenuItem>() {
+            m.reorder_child(item, to as i32)
+        }
+    }
+    if first.len() > 1 {
+        m.insert(&gtk::SeparatorMenuItem::new(), first.len() as i32)
+    }
+}
+#[test]
+fn a_song_menu_begins_with_what_is_used_most() {
+    let of = |svc: usize, labels: &[&str]| -> Vec<String> {
+        let id = if svc == SP { "1111111111111111111111" } else if svc == YT { "aaaaaaaaaaa" } else { "1" };
+        let song = Track { service: svc, ..catalog::track(if svc == 5 { SP } else { svc }, if svc == 5 { "1111111111111111111111" } else { id }).unwrap() };
+        let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
+        best(&labels, &[song]).into_iter().map(|i| labels[i].clone()).collect()
+    };
+    let common = ["Load more", "Play", "Add to queue", "Add to Soranix playlist"];
+    let with = |more: &[&'static str]| [&common[..], more].concat();
+    assert_eq!(of(SP, &with(&["Add to Liked songs", "Remove from Liked songs", "Add to Spotify playlist…"])),
+        ["Play", "Add to Liked songs", "Add to Spotify playlist…", "Add to Soranix playlist"]);
+    assert_eq!(of(YT, &with(&["Add to Liked songs", "Thumbs down", "Add to YouTube Music playlist…", "Add to favorites"])),
+        ["Play", "Add to Liked songs", "Add to YouTube Music playlist…", "Add to Soranix playlist"]);
+    assert_eq!(of(5, &with(&["Remove from Liked songs", "Add to playlist…"])),
+        ["Play", "Remove from Liked songs", "Add to playlist…", "Add to Soranix playlist"]);
+    assert_eq!(of(YT, &with(&["Add to favorites"])), ["Play", "Add to favorites", "Add to Soranix playlist"]);
+}
 /// A long menu side by side, from the top down.
 pub(super) fn columns(m: &Menu, wide: u32) {
     let items = m.children();

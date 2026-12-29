@@ -1394,8 +1394,8 @@ impl App {
             let label = match (songs, on) {
                 (false, true) if artists => "Follow",
                 (false, false) if artists => "Unfollow",
-                (true, true) => "Save to Liked Songs",
-                (true, false) => "Remove from Liked Songs",
+                (true, true) => "Add to Liked songs",
+                (true, false) => "Remove from Liked songs",
                 (false, true) => "Save to your library",
                 (false, false) => "Remove from your library",
             };

@@ -27,8 +27,8 @@ impl Thumb {
     /// The words in a menu, for a thumb that is (not) given yet.
     fn label(self, given: bool) -> &'static str {
         match (self, given) {
-            (Thumb::Up, false) => "Thumbs up (save to Liked Music)",
-            (Thumb::Up, true) => "Remove thumbs up",
+            (Thumb::Up, false) => "Add to Liked songs",
+            (Thumb::Up, true) => "Remove from Liked songs",
             (_, false) => "Thumbs down",
             (_, true) => "Remove thumbs down",
         }

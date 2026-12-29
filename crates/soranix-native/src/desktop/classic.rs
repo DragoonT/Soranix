@@ -4,10 +4,10 @@ use super::{
     controls::{Button, Grab},
     lyrics::window::title_bar,
     services,
-    skin::{accent, display, glyph_width, sliders, Words},
+    skin::{accent, display, glyph_width, sliders},
     Player, State,
 };
-use gtk::cairo::{Antialias, Context, LinearGradient};
+use gtk::cairo::{Context, LineJoin, LinearGradient};
 type Rgb = (f64, f64, f64);
 const INK: u32 = 0x2c2e44;
 const SIGN: u32 = 0xd8dae8;
@@ -318,49 +318,129 @@ impl Face<'_> {
         self.paint(if active && left { on } else { off });
         self.rect(39., 34., 5., 2.);
     }
-    /// The signs of the buttons, 12 × 10 units.
-    fn icon(&self, x: f64, y: f64, i: i32, scale: f64) {
+    /// The signs of the buttons, 12 × 10 units: solid, cut into the silver. `on`: what the player
+    /// does now, it glows in the colour of the service.
+    fn icon(&self, x: f64, y: f64, i: i32, scale: f64, on: bool) {
         let c = self.0;
-        let _ = c.save();
-        c.translate(x, y);
-        c.scale(scale, scale);
-        self.color(INK);
-        c.set_line_width(1.);
-        if scale == 1. {
-            c.set_antialias(Antialias::None)
-        }
-        let line = |points: &[(f64, f64)], close: bool| {
+        let shape = |points: &[(f64, f64)]| {
+            c.new_sub_path();
             for (x, y) in points {
                 c.line_to(*x, *y)
             }
-            if close {
-                c.close_path()
-            }
-            c.new_sub_path()
+            c.close_path()
         };
-        match i {
-            0 => {
-                line(&[(1.5, 1.), (1.5, 9.)], false);
-                line(&[(6.5, 1.2), (6.5, 8.8), (2.4, 5.)], true);
-                line(&[(11., 1.2), (11., 8.8), (6.9, 5.)], true)
+        let path = || {
+            c.new_path();
+            match i {
+                0 => {
+                    c.rectangle(1.2, 1.6, 1.2, 6.8);
+                    shape(&[(6.6, 1.6), (6.6, 8.4), (3., 5.)]);
+                    shape(&[(10.9, 1.6), (10.9, 8.4), (7.3, 5.)])
+                }
+                1 => shape(&[(3., 1.1), (3., 8.9), (9.9, 5.)]),
+                2 => {
+                    c.rectangle(2.6, 1.4, 2.1, 7.2);
+                    c.rectangle(7.3, 1.4, 2.1, 7.2)
+                }
+                3 => c.rectangle(2.4, 1.4, 7.2, 7.2),
+                4 => {
+                    shape(&[(1.1, 1.6), (1.1, 8.4), (4.7, 5.)]);
+                    shape(&[(5.4, 1.6), (5.4, 8.4), (9., 5.)]);
+                    c.rectangle(9.6, 1.6, 1.2, 6.8)
+                }
+                _ => {
+                    shape(&[(6., 1.1), (10.2, 5.4), (1.8, 5.4)]);
+                    c.rectangle(1.8, 7.4, 8.4, 1.3)
+                }
             }
-            1 => line(&[(3., 1.), (3., 9.), (10., 5.)], true),
-            2 => {
-                c.rectangle(2.5, 1., 2.5, 8.);
-                c.rectangle(7., 1., 2.5, 8.)
+        };
+        let _ = c.save();
+        c.translate(x, y);
+        c.scale(scale, scale);
+        c.set_line_join(LineJoin::Round);
+        self.cut(&path, 0.8, true);
+        if on {
+            let glow = rgb(u32::from_str_radix(&services::COLORS[self.1.color][1..], 16).unwrap_or(0));
+            let mixed = |(r, g, b): Rgb, to: f64, k: f64| (r + (to - r) * k, g + (to - g) * k, b + (to - b) * k);
+            let g = LinearGradient::new(0., 1., 0., 9.);
+            for (at, (r, gr, b)) in [(0., mixed(glow, 1., 0.55)), (0.5, glow), (1., mixed(glow, 0., 0.25))] {
+                g.add_color_stop_rgb(at, r, gr, b)
             }
-            3 => c.rectangle(2., 1.5, 8., 7.),
-            4 => {
-                line(&[(1., 1.2), (1., 8.8), (5.1, 5.)], true);
-                line(&[(5.5, 1.2), (5.5, 8.8), (9.6, 5.)], true);
-                line(&[(10.5, 1.), (10.5, 9.)], false)
-            }
-            _ => {
-                line(&[(6., 1.), (10.5, 5.5), (1.5, 5.5)], true);
-                c.rectangle(1.5, 7.5, 9., 1.5)
-            }
+            let _ = c.set_source(&g);
+            path();
+            let _ = c.fill();
         }
-        let _ = c.stroke();
+        let _ = c.restore();
+    }
+    /// Is this button what the player does now?
+    fn does(&self, i: i32) -> bool {
+        matches!((i, self.1.state()), (1, State::Playing) | (2, State::Paused))
+    }
+    /// A sign cut into a silver button: dark, lighter at the top, with the light on its lower
+    /// edge. `rim`: how much wider its round edge makes it; `solid`: filled, not only a line.
+    fn cut(&self, path: &dyn Fn(), rim: f64, solid: bool) {
+        let c = self.0;
+        let draw = || {
+            path();
+            if solid {
+                let _ = c.fill_preserve();
+            }
+            c.set_line_width(rim);
+            let _ = c.stroke();
+        };
+        let _ = c.save();
+        c.translate(0.5, 0.6);
+        c.set_source_rgba(1., 1., 1., 0.85);
+        draw();
+        let _ = c.restore();
+        path();
+        let (_, top, _, bottom) = c.path_extents().unwrap_or((0., 0., 0., 10.));
+        let g = LinearGradient::new(0., top, 0., bottom);
+        for (at, n) in [(0., 0x54587c), (0.5, 0x2c2e44), (1., 0x14151f)] {
+            let (r, gr, b) = rgb(n);
+            g.add_color_stop_rgb(at, r, gr, b)
+        }
+        let _ = c.set_source(&g);
+        draw();
+    }
+    /// Two arrows that chase each other round (`x`, `y`), with a 1 between them for one song.
+    fn round(&self, x: f64, y: f64, one: bool) {
+        let c = self.0;
+        let half = |turned: bool, head: bool| {
+            let _ = c.save();
+            if turned {
+                c.rotate(std::f64::consts::PI)
+            }
+            if head {
+                for (x, y) in [(1.7, -5.), (4.6, -3.), (1.7, -1.)] {
+                    c.line_to(x, y)
+                }
+                c.close_path()
+            } else {
+                c.move_to(-4.6, 0.6);
+                c.line_to(-4.6, -1.4);
+                c.arc(-3., -1.4, 1.6, std::f64::consts::PI, 1.5 * std::f64::consts::PI);
+                c.line_to(1.8, -3.)
+            }
+            let _ = c.restore();
+        };
+        let _ = c.save();
+        c.translate(x, y);
+        c.set_line_join(LineJoin::Round);
+        for (head, rim) in [(false, 1.3), (true, 0.4)] {
+            let path = || {
+                c.new_path();
+                half(false, head);
+                c.new_sub_path();
+                half(true, head)
+            };
+            self.cut(&path, rim, head)
+        }
+        if one {
+            self.color(INK);
+            self.rect(-0.4, -1.5, 1., 3.);
+            self.rect(-1., -1.2, 0.8, 0.8)
+        }
         let _ = c.restore();
     }
     /// The small visualizer: green, yellow and red, tinted by the service.
@@ -494,24 +574,12 @@ pub fn player(p: &Player, c: &Context, front: bool) {
             i => (17. + i as f64 * 23., 89., 23., 18.),
         };
         f.key(x, y, w, h, p.pressed == Button::Key(i));
-        f.icon(x + w / 2. - 6., y + h / 2. - 5., i, 1.);
+        let down = if p.pressed == Button::Key(i) { 0.5 } else { 0. };
+        f.icon(x + w / 2. - 6. + down, y + h / 2. - 5. + down, i, 1., f.does(i));
     }
     f.toggle(165., 91., 44., 14., 3., "SHUFFLE", p.queue.shuffle, Button::Shuffle);
     f.toggle(211., 91., 27., 14., 3., "", p.queue.repeat, Button::Repeat);
-    f.color(INK);
-    if p.queue.one {
-        Words::new(c, "1", 9., true).show(c, 220., 101.);
-    } else {
-        // An arrow that goes round.
-        c.set_line_width(1.2);
-        c.arc(223.3, 98.2, 2.7, -0.85, 3.95);
-        let _ = c.stroke();
-        for (x, y) in [(219.9, 95.1), (222.5, 95.1), (222.5, 97.8)] {
-            c.line_to(x, y)
-        }
-        c.close_path();
-        let _ = c.fill();
-    }
+    f.round(228.2, 98., p.queue.one);
     let _ = c.save();
     c.translate(1., 1.);
     super::skin::draw_pixel_logo(c, p.color, None, None, (p.lit, p.pressed == Button::Logo));
@@ -544,7 +612,7 @@ pub fn mini(p: &Player, c: &Context, front: bool) {
     for i in 0..5 {
         let x = 147. + i as f64 * 13.;
         f.key(x, 18., 13., 11., p.pressed == Button::Key(i));
-        f.icon(x + 2., 19.75, i, 0.75)
+        f.icon(x + 2., 19.75, i, 0.75, f.does(i))
     }
     f.fill(217., 21., 52., 5., 0);
     f.fill(218., 22., 50., 3., 0x0a0b12);

@@ -804,6 +804,8 @@ impl App {
             self.item(&m, "Add to front of queue", move |a| a.queue_tracks_first(list.clone()));
         }
         let list = songs.clone();
+        self.item(&m, "Add to Soranix playlist", move |a| a.enqueue(list.clone()));
+        let list = songs.clone();
         self.item(&m, "Add to mixed playlist…", move |a| {
             a.add_to_mixed_playlist(list.clone())
         });
@@ -847,6 +849,7 @@ impl App {
         sep(&m);
         sub(&m, "Sleep timer", self.sleep_items());
         self.share_items(&m, &songs, true);
+        popup::best_first(&m, &songs);
         self.song_mnemonics(&m);
         self.show_menu(m);
     }

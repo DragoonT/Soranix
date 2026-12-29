@@ -33,13 +33,13 @@ fn the_library_stays_inside_a_wide_frame() {
     // the way back stays where it is
     assert_eq!(put(255, 31, 30), (255, 30));
     // the title of the page keeps its distance from the buttons after it
-    assert_eq!(put(255, 64, 385), (255, 377));
+    assert_eq!(put(255, 64, 461), (255, 453));
     // the search box makes room for its button; the songs end before the frame
     assert_eq!(put(291, 31, 521), (291, 513));
     assert_eq!(put(818, 31, 73), (810, 73));
     assert_eq!(put(255, 101, 639), (255, 631));
     // the header's buttons move together, the footer has the frame's room already
-    assert_eq!([put(646, 66, 70), put(722, 66, 30), put(792, 66, 101)], [(638, 70), (714, 30), (784, 101)]);
+    assert_eq!([put(722, 66, 30), put(792, 66, 101)], [(714, 30), (784, 101)]);
     assert_eq!(put(255, 441, 54), (255, 54));
 }
 

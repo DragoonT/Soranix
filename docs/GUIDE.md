@@ -264,7 +264,7 @@ Select two or more songs in the Library, Playlist or Up Next. Right-click and ch
 ### Play a song next: the queue
 <!-- go: queue; words: up next add -->
 
-Right-click a song > **Add to queue**. Click **Queue** in the Library header, or choose **Queue window** from the main menu, to see what plays next. Double-click a song there to jump to it.
+Right-click a song > **Add to queue**. Choose **Queue window** from the main menu, or from **List options** in the Playlist window, to see what plays next. Double-click a song there to jump to it.
 
 ### Add to queue with Q
 <!-- go: queue; words: enqueue keyboard shortcut right click; translate -->
@@ -511,7 +511,7 @@ On Linux and macOS, use **Connect Spotify** in the library to sign in in your br
 ### YouTube Music
 <!-- words: google login sign in yt liked -->
 
-It works without an account. Sign in from the library to get your Liked Music, saved albums and playlists. Use the thumbs in Now Playing or the song menu. In the song menu, choose **Add to YouTube Music playlist…** to add it to one of your lists.
+It works without an account. Sign in from the library to get your Liked Music, saved albums and playlists. Use the thumbs in Now Playing, or **Add to Liked songs** in the song menu. In the song menu, choose **Add to YouTube Music playlist…** to add it to one of your lists.
 
 Open **Discover new music** in the Library to find automatic mixes that YouTube Music offers there. Open a mix to see its first set of songs.
 
