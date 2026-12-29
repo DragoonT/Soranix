@@ -537,6 +537,8 @@ fn rows_with_entries(v: &Value, own: bool) -> Vec<Track> {
         .chain(all(v, "musicTwoRowItemRenderer"))
         .filter_map(|r| {
             let mut t = item(r)?;
+            // (only one's own playlist can be deleted)
+            t.mine = t.kind == "playlist" && first(&r["menu"], "deletePlaylistEndpoint").is_object();
             // Distinct playlist entries can point to the same recording.
             if own && t.kind == "track" {
                 let edit = || first(&r["menu"], "playlistEditEndpoint")["actions"][0]["setVideoId"].as_str();
@@ -1855,6 +1857,12 @@ mod tests {
         assert_eq!(names(PLAYLISTS), ["Mine"]);
         assert_eq!(names(ALBUMS), ["An album"]);
         assert_eq!(grid_goes_on(&v).as_deref(), Some("more"));
+        let mut made = card("VLPL2", list, "Made");
+        made["musicTwoRowItemRenderer"]["menu"] = json!({"menuRenderer": {"items": [{"menuNavigationItemRenderer": {
+            "navigationEndpoint": {"confirmDialogEndpoint": {"content": {"confirmDialogRenderer": {"confirmButton":
+                {"buttonRenderer": {"serviceEndpoint": {"deletePlaylistEndpoint": {"playlistId": "PL2"}}}}}}}}}}]}});
+        let both = library_rows(&json!([card("VLPL1", list, "Saved"), made]), PLAYLISTS);
+        assert_eq!(both.iter().map(|t| t.mine).collect::<Vec<_>>(), [false, true]);
         assert!(own(&json!({"browseId": "VLLM"})) && !own(&json!({"browseId": "FEmusic_home"})));
     }
     #[test]

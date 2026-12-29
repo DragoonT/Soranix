@@ -344,6 +344,7 @@ impl App {
         }
         forget();
         self.lib.yt_playlists.take();
+        self.lib.by_you.take();
         self.forget_tube();
         self.services.forget_lists(YT);
         self.service(YT);
@@ -374,11 +375,14 @@ impl App {
         for old in l.playlist_box.children() {
             l.playlist_box.remove(&old);
         }
-        let lists = l.yt_playlists.borrow().clone();
-        let lists = self.pinned_first(YT, lists, |p| p.id.clone());
-        if let Some(h) = l.playlist_heading.borrow().as_ref() {
-            h.set_text(&format!("Playlists ({})", lists.len()));
+        let mut lists = l.yt_playlists.borrow().clone();
+        if l.by_you.get() == Some(YT) {
+            // (a list without a way to delete it still says who made it)
+            let me = name().unwrap_or_default();
+            lists.retain(|p| p.mine || (!me.is_empty() && p.artist == me))
         }
+        let lists = self.pinned_first(YT, lists, |p| p.id.clone());
+        self.name_playlists(lists.len());
         for p in lists {
             let (a, item) = (self.clone(), p.clone());
             let b = ui::plain_button(&self.pin_name(YT, &p.id, &p.title), move || a.open_item(&item));
@@ -405,6 +409,7 @@ impl App {
             l.playlist_box.pack_start(&b, false, false, 0);
         }
         l.playlist_box.show_all();
+        self.show_by_you();
     }
     pub(super) fn yt_albums(self: &Rc<Self>) {
         let id = self.lib.request_id();

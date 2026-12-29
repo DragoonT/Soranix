@@ -31,6 +31,8 @@ pub struct Track {
     pub spot: Option<super::reorder::Spot>,
     /// When this entry was added to the open list, if the service supplied it.
     pub added: Option<i64>,
+    /// A playlist that the signed-in user made, when the service said so.
+    pub mine: bool,
 }
 
 impl Track {
@@ -54,6 +56,7 @@ impl Track {
             file: None,
             spot: None,
             added: None,
+            mine: false,
         }
     }
     /// All artists of a Spotify song that has several, each with its id. A song that was kept by

@@ -252,9 +252,9 @@ Each one opens a few small buttons, in every skin:
 - **MISC**: sorts (**SORT LIST**), shows the selected song's details (**FILE INF**), or opens the list menu (**MISC OPTS**).
 
 ### Only the playlists you made
-<!-- go: library; words: spotify by you mine own created filter -->
+<!-- go: library; words: spotify soundcloud youtube by you mine own created filter -->
 
-In the Library with Spotify, press **Playlists by you** at the left. Press it again to see everything.
+In the Library with Spotify, SoundCloud or YouTube Music, sign in and press **Playlists by you** at the left. Press it again to see everything.
 
 ### Selection length
 <!-- go: playlist; words: duration total selected songs how long; translate -->

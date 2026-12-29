@@ -453,7 +453,8 @@ pub fn player(p: &Player, c: &Context, front: bool) {
     f.visual();
     f.inset(111., 25., 155., 13.);
     f.lit();
-    p.marquee(c, 112, 29, 153);
+    // (the words keep off the edges of their box)
+    p.marquee(c, 115, 29, 147);
     for (x, v, s) in [(111., p.kbps, "KBPS"), (150., p.khz, "KHZ")] {
         f.inset(x, 42., 17., 10.);
         f.label(x + 19., 43., s, 0xc8cad8);
@@ -539,7 +540,7 @@ pub fn mini(p: &Player, c: &Context, front: bool) {
     }
     f.fill(39., 18., 104., 11., 0);
     f.lit();
-    p.marquee(c, 41, 21, 101);
+    p.marquee(c, 42, 21, 98);
     for i in 0..5 {
         let x = 147. + i as f64 * 13.;
         f.key(x, 18., 13., 11., p.pressed == Button::Key(i));

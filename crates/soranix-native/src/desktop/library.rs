@@ -251,6 +251,8 @@ pub struct Library {
     pub(super) sp_filter: RefCell<Option<&'static str>>,
     pub(super) sp_account: RefCell<Option<String>>,
     pub(super) yt_playlists: RefCell<Vec<Track>>,
+    /// The service that shows only the playlists the user made. (Spotify has `sp_filter`)
+    pub(super) by_you: Cell<Option<usize>>,
     pub(super) sc_signing_in: RefCell<Option<sc_login::Waiting>>,
     pub(super) yt_signing_in: RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -430,6 +432,7 @@ impl Library {
             sp_filter: Default::default(),
             sp_account: Default::default(),
             yt_playlists: Default::default(),
+            by_you: Default::default(),
             sc_signing_in: Default::default(),
             yt_signing_in: Default::default(),
             ym_signing_in: Default::default(),
@@ -1218,7 +1221,11 @@ impl App {
         }
         let (col, row, label, key) = SP_MINE;
         let a = self.clone();
-        l.sp_chips.attach(&button(label, move || a.toggle_sp_chip(key)), col, row, 2, 1);
+        let b = button(label, move || match a.svc() {
+            SP => a.toggle_sp_chip(key),
+            _ => a.toggle_by_you(),
+        });
+        l.sp_chips.attach(&b, col, row, 2, 1);
         let sidebar_wrap = gtk::Box::new(gtk::Orientation::Vertical, 2);
         sidebar_wrap.pack_start(&l.sp_chips, false, false, 0);
         let nav = ui::scroller();
@@ -1903,7 +1910,9 @@ impl App {
         let rows: Vec<Value> = {
             let lists = self.lib.lists.borrow();
             let mine = lists.1.iter().filter(|_| lists.0 == svc);
+            let made = self.lib.by_you.get() == Some(svc);
             mine.filter(|r| !(svc == 6 && r["quickMix"] == true))
+                .filter(|r| !made || r["own"].as_bool() != Some(false))
                 .cloned()
                 .collect()
         };
@@ -1913,13 +1922,7 @@ impl App {
         } else {
             self.pinned_first(svc, rows, |r| text(r, "id"))
         };
-        if let Some(h) = self.lib.playlist_heading.borrow().as_ref() {
-            let heading = if svc == 6 { "Stations" } else { "Playlists" };
-            h.set_text(&match rows.len() {
-                0 => heading.to_owned(),
-                n => format!("{heading} ({n})"),
-            })
-        }
+        self.name_playlists(rows.len());
         let open = self.open_playlist().map(|p| p.0);
         for row in rows {
             let (id, title) = (text(&row, "id"), text(&row, "name"));
@@ -1962,6 +1965,84 @@ impl App {
             self.lib.playlist_box.pack_start(&b, false, false, 0);
         }
         self.lib.playlist_box.show_all();
+        self.show_by_you();
+    }
+    /// The words above the playlists of the side bar.
+    pub(super) fn name_playlists(&self, count: usize) {
+        let l = &self.lib;
+        let svc = self.svc();
+        if let Some(h) = l.playlist_heading.borrow().as_ref() {
+            let made = l.by_you.get() == Some(svc);
+            let name = if svc == 6 {
+                "Stations"
+            } else if made {
+                "Playlists by you"
+            } else {
+                "Playlists"
+            };
+            let name = popup::tr(self.language(), name);
+            h.set_text(&match count {
+                0 => name,
+                n => format!("{name} ({n})"),
+            });
+            if made && count == 0 {
+                let none = gtk::Label::new(Some(&popup::tr(self.language(), "No playlists made by you yet")));
+                none.set_xalign(0.);
+                none.set_margin_start(15);
+                none.set_line_wrap(true);
+                l.playlist_box.pack_start(&none, false, false, 0);
+                l.playlist_box.show_all()
+            }
+        }
+    }
+    fn toggle_by_you(self: &Rc<Self>) {
+        let svc = self.svc();
+        let on = self.lib.by_you.get() == Some(svc);
+        self.lib.by_you.set((!on).then_some(svc));
+        if svc == YT {
+            self.show_yt_playlists()
+        } else {
+            self.render_playlists()
+        }
+    }
+    /// SoundCloud and YouTube Music have one button above the side bar, once there are playlists.
+    /// While it is on, the side bar shows nothing else, as with Spotify.
+    pub(super) fn show_by_you(&self) {
+        let l = &self.lib;
+        let svc = self.svc();
+        if svc == SP {
+            return;
+        }
+        let any = match svc {
+            5 => self.services.sc_signed_in() && l.lists.borrow().0 == 5 && !l.lists.borrow().1.is_empty(),
+            YT => yt_login::name().is_some() && !l.yt_playlists.borrow().is_empty(),
+            _ => false,
+        };
+        let on = any && l.by_you.get() == Some(svc);
+        if any {
+            // (or the one button would be as high as all of Spotify's)
+            l.sp_chips.set_row_homogeneous(false);
+            for (col, row, ..) in SP_CHIPS {
+                if let Some(b) = l.sp_chips.child_at(col, row) {
+                    b.hide()
+                }
+            }
+            let (col, row, label, _) = SP_MINE;
+            if let Some(b) = l.sp_chips.child_at(col, row).and_then(|w| w.downcast::<gtk::Button>().ok()) {
+                b.set_label(&popup::tr(self.language(), label));
+                b.set_widget_name(if on { "active" } else { "chip" });
+                b.show_all()
+            }
+            l.sp_chips.show()
+        } else {
+            l.sp_chips.hide()
+        }
+        let heading = l.playlist_heading.borrow().clone();
+        for w in l.side.children() {
+            let list = w == *l.playlist_box.upcast_ref::<gtk::Widget>()
+                || heading.as_ref().is_some_and(|h| w == *h.upcast_ref::<gtk::Widget>());
+            w.set_visible(list || !on)
+        }
     }
     fn load_nd_account(self: &Rc<Self>) {
         let svc = self.svc();
@@ -2312,6 +2393,7 @@ impl App {
         let language = self.language();
         let tr = |text: &str| popup::tr(language, text);
         if svc == SP {
+            l.sp_chips.set_row_homogeneous(true);
             l.sp_chips.set_no_show_all(false);
             l.sp_chips.show_all();
             l.sp_chips.set_no_show_all(true);
@@ -2651,7 +2733,6 @@ impl App {
             style_side_btn(&b);
         }
         self.pack_mixed_playlists();
-        l.side.show_all();
     }
     /// Right-click on a liked list in the side bar.
     fn liked_button(self: &Rc<Self>, b: &gtk::Button, svc: usize) {
@@ -2738,7 +2819,8 @@ impl App {
         }
         l.side.pack_start(&save_btn, false, false, 0);
         l.mix_widgets.replace(l.side.children().split_off(before));
-        l.side.show_all()
+        l.side.show_all();
+        self.show_by_you()
     }
     /// Ctrl+N: a new playlist where the music comes from, or a mixed one of Soranix's own.
     pub(super) fn new_playlist(self: &Rc<Self>) {
@@ -3419,11 +3501,14 @@ impl App {
                         }
                         if op == "logout" {
                             a.forget_name(svc);
+                            a.lib.lists.take();
+                            a.lib.by_you.take();
                             a.lib.nd_account.take();
                             a.clear_playlists();
                             if let Some(h) = a.lib.playlist_heading.borrow().as_ref() {
                                 h.set_text(if svc == 6 { "Stations" } else { "Playlists" });
                             }
+                            a.show_by_you();
                             if matches!(svc, 1 | JF | YM) {
                                 a.service(svc);
                             }
