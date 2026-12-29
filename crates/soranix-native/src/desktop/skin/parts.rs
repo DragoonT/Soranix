@@ -311,17 +311,29 @@ pub fn titles(
     } else {
         (pledit, 127)
     };
-    let bar = |y: i32| -> (Rgb, f64) {
+    // (a bar that is shaded from top to bottom isn't busy: only what changes along it)
+    let bar = |y: i32| -> (Rgb, f64, f64) {
         let Some(d) = from.and_then(|p| p.cut(x, y + 3, 25, 8)) else {
-            return ([128; 3], 0.);
+            return ([128; 3], 0., 0.);
         };
         let all: Vec<Rgb> = (0..8).flat_map(|r| row(&d, r)).collect();
         let n = all.len() as f64;
         let avg = all.iter().map(|c| lum(*c)).sum::<f64>() / n;
         let var = all.iter().map(|c| (lum(*c) - avg).powi(2)).sum::<f64>() / n;
-        (middle(&all), var.sqrt())
+        let along = (0..8)
+            .map(|r| {
+                let row = row(&d, r);
+                let mid = lum(middle(&row));
+                row.iter().map(|c| (lum(*c) - mid).powi(2)).sum::<f64>()
+            })
+            .sum::<f64>();
+        // (or hard lines across it, which would strike the words through)
+        let mids: Vec<f64> = (0..8).map(|r| lum(middle(&row(&d, r)))).collect();
+        let lines = mids.windows(2).any(|m| (m[0] - m[1]).abs() > 40.);
+        let var = var.sqrt();
+        (middle(&all), var, if lines { var } else { (along / n).sqrt() })
     };
-    let ((b1, n1), (b0, n0)) = (bar(0), bar(21));
+    let ((b1, n1, a1), (b0, n0, a0)) = (bar(0), bar(21));
     let pairs = [
         (playlist(0), playlist(21)),
         (equalizer(134), equalizer(149)),
@@ -335,14 +347,14 @@ pub fn titles(
             ink: on,
             edge: (n1 > 14. || contrast(on, b1) < 4.).then(|| edge(on, b1)),
             glow: (bright(on) > bright(b1)).then(|| mix(on, WHITE, 0.25)),
-            plate: plate(b1, n1),
+            plate: plate(b1, a1),
             back: Some(b1),
         },
         Tone {
             ink: off,
-            edge: (contrast(off, b0) < 2.6).then(|| edge(off, b0)),
+            edge: (n0 > 26. || contrast(off, b0) < 2.6).then(|| edge(off, b0)),
             glow: None,
-            plate: plate(b0, n0),
+            plate: plate(b0, a0),
             back: Some(b0),
         },
     ]

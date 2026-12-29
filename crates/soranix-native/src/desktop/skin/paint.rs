@@ -726,6 +726,22 @@ fn lettering(p: &Player, g: &Paint, title: &str, w: i32, front: bool) {
         return;
     }
     let tone = &look.titles[!front as usize];
+    // (the frame's corners are 25 wide)
+    let styled = look.style.as_ref().filter(|_| !p.classic);
+    if let Some((pic, above)) = styled.and_then(|s| s.write(title, w - 50, front)) {
+        let (x, y) = ((w - pic.w) / 2, look.style.as_ref().map_or(0, |s| s.top) - above);
+        if let Some(plate) = tone.plate {
+            g.rgb(plate, 1.);
+            g.rect(x - 3, 2, pic.w + 6, 10)
+        }
+        let sheet = Sheet::new(pic);
+        if let Some(surface) = sheet.surface() {
+            let _ = c.set_source_surface(surface, x as f64, y as f64);
+            c.source().set_filter(cairo::Filter::Nearest);
+            let _ = c.paint();
+        }
+        return;
+    }
     let Tone { edge, glow, plate, .. } = *tone;
     if let Some(plate) = plate.filter(|_| look.from_list) {
         g.rgb(plate, 1.);

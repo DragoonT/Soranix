@@ -38,7 +38,6 @@
 #native #heading {color:@winText@;}
 #native #song {color:@winText@;}
 #native #artist {color:@winDim@;}
-#native #artist.over {color:@winText@; text-decoration-line:underline;}
 #native #status {color:@winText@;}
 #native #sidebar #status {color:@itemDim@;}
 #native entry, #native #sp-login-scroll entry {

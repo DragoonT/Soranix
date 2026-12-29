@@ -2097,6 +2097,34 @@ pub(super) fn button_width(caption: &str) -> i32 {
         width + 26
     }
 }
+/// The button of Now Playing that puts the lyrics below the cover, or beside it: what one gets.
+fn layout_icon(b: &gtk::Button, c: &cairo::Context, shift: i32, ink: (f64, f64, f64)) -> bool {
+    let below = match b.widget_name().as_str() {
+        "now-turn" => true,
+        "now-turn-back" => false,
+        _ => return false,
+    };
+    let (w, h) = (b.allocated_width(), b.allocated_height());
+    let (iw, ih) = if below { (10, 15) } else { (16, 9) };
+    let (x, y) = ((w - iw) / 2 + shift, (h - ih) / 2 + shift);
+    c.set_source_rgb(ink.0, ink.1, ink.2);
+    let bar = |x: i32, y: i32, w: i32, h: i32| {
+        c.rectangle(x as f64, y as f64, w as f64, h as f64);
+        let _ = c.fill();
+    };
+    // (the cover is a full square, the lyrics are lines)
+    let (tx, ty) = if below {
+        bar(x, y, 10, 8);
+        (x, y + 10)
+    } else {
+        bar(x, y, 8, 9);
+        (x + 10, y)
+    };
+    for line in 0..if below { 2 } else { 3 } {
+        bar(tx, ty + line * if below { 3 } else { 4 }, if below { 10 } else { 6 }, if below { 2 } else { 1 })
+    }
+    true
+}
 // Share the Now Playing face while keeping GTK's button, accelerator and accessibility behavior.
 pub fn classic_button(b: &gtk::Button) {
     b.style_context().add_class("silver");
@@ -2159,8 +2187,11 @@ pub fn classic_button(b: &gtk::Button) {
                 0xc6d2e1
             },
         );
-        let caption = caption(b);
         let shift = if down { 1 } else { 0 };
+        if layout_icon(b, c, shift, (0.16, 0.21, 0.28)) {
+            return glib::Propagation::Stop;
+        }
+        let caption = caption(b);
         let icon = caption.chars().count() == 1;
         let pixels = caption.chars().all(|ch| font::glyph(ch).is_some());
         // Every pixel of a letter is as wide as it is high.
@@ -2230,6 +2261,9 @@ pub(super) fn skinned_button(p: &Player, b: &gtk::Button, c: &cairo::Context) ->
     let ink = if b.is_sensitive() { ink } else { skin::paint::faint(p) };
     let [r, g, bl] = ink.map(|v| v as f64 / 255.);
     c.set_source_rgb(r, g, bl);
+    if layout_icon(b, c, down as i32, (r, g, bl)) {
+        return true;
+    }
     let caption = caption(b);
     let big = if h >= 18 { 2 } else { 1 };
     let width = skin::glyph_width(&caption) * big;

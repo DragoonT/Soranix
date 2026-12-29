@@ -240,8 +240,10 @@ impl App {
             let p = self.p.borrow();
             (p.classic, (!p.classic).then(|| p.art.look.bottom.unwrap_or(14)))
         };
+        // A frame made from the playlist has a line under its title bar: what stood there moves down.
+        let lead = if !classic && self.p.borrow().art.look.from_list { 7 } else { 0 };
         // The buttons of Now Playing end 19 pixels above the edge: a skin's frame can be higher.
-        let under = footer.map_or(0, |f| (f + 4 - 19).max(0));
+        let under = lead + footer.map_or(0, |f| (f + 4 - 19).max(0));
         if i == 6 {
             (w, h) = self.now.fit((width, height), (screen.width(), screen.height()), under);
         }
@@ -299,6 +301,10 @@ impl App {
                             ch += dy;
                         }
                         (x, cw) = inside_frame((at, row), (x, cw), bw, sides);
+                        // (the first row, close to the second one already)
+                        if (31..34).contains(&row) && ch < 40 {
+                            y += lead / 2
+                        }
                     }
                 }
                 5 => y = visual::visual_footer(h, footer).2,
@@ -319,7 +325,13 @@ impl App {
                     } else {
                         (INSET, top + 56, h - 42 - under)
                     };
+                    // The button that puts the lyrics below the cover, or beside it.
+                    let turn = if media && lyrics { 30 } else { 0 };
                     let show = match y {
+                        29 => {
+                            (x, y) = (w - INSET - cw, 30);
+                            turn > 0
+                        }
                         30 => {
                             let index = (x - 6) / 85;
                             let svc = self.svc();
@@ -334,7 +346,7 @@ impl App {
                                 (n, if on { ui::button_width(name) + 4 } else { 0 })
                             });
                             let all: i32 = row.iter().map(|b| b.1).sum();
-                            let room = inner - if w >= 460 { 72 } else { 0 };
+                            let room = inner - if w >= 460 { 72 } else { 0 } - turn;
                             let fit = |width: i32| width * room.min(all) / all;
                             let before = row.iter().filter(|b| b.0 < index).map(|b| b.1).sum();
                             x = INSET + fit(before);
@@ -342,7 +354,7 @@ impl App {
                             cw > 0
                         }
                         31 => {
-                            x = w - INSET - cw;
+                            x = w - INSET - cw - turn;
                             lyrics && w >= 460
                         }
                         60 => {
@@ -392,6 +404,7 @@ impl App {
                         }
                         _ => true,
                     };
+                    y += lead;
                     child.set_visible(show);
                 }
                 _ => {}

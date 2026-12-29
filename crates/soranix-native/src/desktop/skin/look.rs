@@ -5,6 +5,7 @@ use super::{
     parts::{self, Has, Rect, Tone},
     picture::Pic,
     read::Skin,
+    style::{self, Style},
     windows::{self, Letters},
 };
 use std::collections::BTreeMap;
@@ -27,6 +28,8 @@ pub struct Look {
     pub bottom: Option<i32>,
     /// The frame is made from the playlist's.
     pub from_list: bool,
+    /// How the playlist's own title is written, for the titles of the windows framed like it.
+    pub style: Option<Style>,
     pub generated_frame: bool,
     pub letters: Option<Letters>,
     /// The titles of the other windows: in the window you use, and in the others.
@@ -103,6 +106,7 @@ impl Look {
             colors: col,
             pieces,
             from_list: from_list && bottom.is_some(),
+            style: style::of(s.pic("pledit").filter(|_| from_list && bottom.is_some())),
             generated_frame: false,
             bottom,
         }

@@ -2334,5 +2334,8 @@
   "Sort the playlist": "Sortera spellistan",
   "Song info": "Låtinfo",
   "Paste a link to a song, an album, a playlist or a radio station.": "Klistra in en länk till en låt, ett album, en spellista eller en radiostation.",
-  "Playlists by you": "Dina egna spellistor"
+  "Playlists by you": "Dina egna spellistor",
+  "Cover on top, lyrics below": "Omslag överst, låttext under",
+  "Cover and lyrics side by side": "Omslag och låttext sida vid sida",
+  "Now Playing with the cover on top and the lyrics below (off: side by side)": "Nu spelas: omslaget överst och låttexten under (av: sida vid sida)"
 }

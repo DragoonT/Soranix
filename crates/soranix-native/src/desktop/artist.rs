@@ -1,6 +1,7 @@
 //! The artist window: a picture, a short biography, facts and official links. They come from
 //! MusicBrainz (an open music database) and Wikipedia; only the artist's name is sent there, or
 //! the address of the artist's page on Spotify.
+use std::ops::Range;
 use super::*;
 use std::collections::HashMap;
 
@@ -362,8 +363,45 @@ fn clear(b: &gtk::Box) {
         b.remove(&w)
     }
 }
+/// The artists in a song's line: their ids, when the service gave them, their names, and where
+/// each is in the text.
+fn names(text: &str, known: &[(String, String)]) -> Vec<(String, String, Range<usize>)> {
+    let (mut out, mut from) = (vec![], 0);
+    for (id, name) in known {
+        let Some(at) = text[from..].find(name.as_str()) else { continue };
+        let place = from + at..from + at + name.len();
+        from = place.end;
+        out.push((id.clone(), name.clone(), place))
+    }
+    if !known.is_empty() && out.len() == known.len() {
+        return out;
+    }
+    // Without them a comma stands between two artists, and an "&" before the last of a longer
+    // line. Not in a band's own name.
+    const BANDS: [&str; 6] = ["Earth, Wind", "Crosby, Stills", "Blood, Sweat", "Emerson, Lake", "Peter, Paul", "Tyler, The"];
+    let mut ends = vec![];
+    if !BANDS.iter().any(|b| text.contains(b)) {
+        ends.extend(text.match_indices([',', '•', ';']).map(|(i, s)| (i, s.len())));
+        if let Some(&(last, _)) = ends.last() {
+            ends.extend(text[last..].match_indices(" & ").map(|(i, s)| (last + i, s.len())))
+        }
+    }
+    ends.push((text.len(), 0));
+    out.clear();
+    let mut from = 0;
+    for (end, len) in ends {
+        let part = &text[from..end];
+        let name = part.trim();
+        if !name.is_empty() {
+            let start = from + part.len() - part.trim_start().len();
+            out.push((String::new(), name.to_owned(), start..start + name.len()))
+        }
+        from = end + len
+    }
+    out
+}
 impl App {
-    /// The artist's name in the Now Playing window: a click on it opens the artist window.
+    /// The artists' names in the Now Playing window: each is a link of its own to the artist window.
     pub(super) fn artist_name(self: &Rc<Self>) -> gtk::EventBox {
         let area = gtk::EventBox::new();
         area.set_visible_window(false);
@@ -374,55 +412,88 @@ impl App {
         );
         let a = self.clone();
         area.connect_button_press_event(move |_, e| {
-            if e.button() != 1 || !a.on_name(e.position().0) {
+            let found = (e.button() == 1).then(|| a.name_at(e.position())).flatten();
+            let Some((one, _)) = found else {
                 return glib::Propagation::Proceed;
-            }
-            if let Some(t) = a.has_artist() {
-                a.about_artist(&t)
-            }
+            };
+            a.about_artist(&one);
             glib::Propagation::Stop
         });
-        // The name lights up under the pointer.
-        let a = Rc::downgrade(self);
+        // The name under the pointer lights up.
+        let lit: Rc<RefCell<Option<Range<usize>>>> = Default::default();
+        let (a, old) = (Rc::downgrade(self), lit.clone());
         area.connect_motion_notify_event(move |area, e| {
             if let Some(a) = a.upgrade() {
-                a.light_name(area, a.on_name(e.position().0) && a.has_artist().is_some())
+                a.light_name(area, &old, a.name_at(e.position()).map(|n| n.1))
             }
             glib::Propagation::Proceed
         });
-        let a = Rc::downgrade(self);
+        let (a, old) = (Rc::downgrade(self), lit.clone());
         area.connect_leave_notify_event(move |area, _| {
             if let Some(a) = a.upgrade() {
-                a.light_name(area, false)
+                a.light_name(area, &old, None)
             }
             glib::Propagation::Proceed
+        });
+        self.artist.connect_label_notify(move |l| {
+            lit.take();
+            l.set_attributes(None)
         });
         area
     }
-    /// Is this place on the name? (the area is as wide as the window, the name is not)
-    fn on_name(&self, x: f64) -> bool {
-        let text = self.artist.layout().map_or(0, |t| t.pixel_size().0);
-        text > 0 && x <= text as f64 + 8.
+    /// The artist whose name is at this place, and where the name is in the line. (the area is as
+    /// wide as the window, the names are not)
+    fn name_at(&self, (x, y): (f64, f64)) -> Option<(Track, Range<usize>)> {
+        use gtk::pango::SCALE;
+        let t = self.has_artist()?;
+        let layout = self.artist.layout()?;
+        let at = self.artist.allocation();
+        let from = self.artist.layout_offsets();
+        let (x, y) = (x as i32 - (from.0 - at.x()), y as i32 - (from.1 - at.y()));
+        let (wide, high) = layout.pixel_size();
+        if x < 0 || x > wide + 2 {
+            return None;
+        }
+        let (_, byte, _) = layout.xy_to_index(x * SCALE, y.clamp(0, high - 1) * SCALE);
+        let text = self.artist.text();
+        let (id, name, place) = names(&text, &t.singers())
+            .into_iter()
+            .find(|n| n.2.contains(&(byte as usize)))?;
+        let one = catalog::sp_artist(&id, &name).unwrap_or(Track { artist: name, artists: vec![], ..t });
+        Some((one, place))
     }
     /// The song that plays, unless it is a station or a podcast: they have no artist.
     fn has_artist(&self) -> Option<Track> {
         let now = self.p.borrow().queue.current().cloned();
         now.filter(|t| !t.episode() && !matches!(t.service, 3 | 4))
     }
-    fn light_name(&self, area: &gtk::EventBox, on: bool) {
-        let look = self.artist.style_context();
-        if look.has_class("over") == on {
+    fn light_name(&self, area: &gtk::EventBox, old: &RefCell<Option<Range<usize>>>, new: Option<Range<usize>>) {
+        use gtk::pango;
+        if *old.borrow() == new {
             return;
         }
-        if on {
-            look.add_class("over")
-        } else {
-            look.remove_class("over")
-        }
+        let attrs = new.as_ref().map(|place| {
+            let [r, g, b] = {
+                let p = self.p.borrow();
+                let ink = if p.classic { [255; 3] } else { p.art.look.colors["winText"] };
+                ink.map(|v| u16::from(v) * 257)
+            };
+            let all = pango::AttrList::new();
+            let line = pango::AttrInt::new_underline(pango::Underline::Single);
+            let ink = pango::AttrColor::new_foreground(r, g, b);
+            for mut a in [pango::Attribute::from(line), ink.into()] {
+                a.set_start_index(place.start as u32);
+                a.set_end_index(place.end as u32);
+                all.insert(a)
+            }
+            all
+        });
+        self.artist.set_attributes(attrs.as_ref());
         if let Some(w) = area.window() {
-            let hand = on.then(|| gtk::gdk::Cursor::from_name(&w.display(), "pointer")).flatten();
-            w.set_cursor(hand.as_ref())
+            let hand = new.is_some().then(|| gtk::gdk::Cursor::from_name(&w.display(), "pointer"));
+            w.set_cursor(hand.flatten().as_ref())
         }
+        old.replace(new);
     }
     /// Follow or unfollow this artist on Spotify.
     fn follow_button(self: &Rc<Self>, t: &Track) -> gtk::Button {
@@ -599,6 +670,22 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn each_artist_of_a_song_is_a_link() {
+        let of = |text: &str, known: &[(&str, &str)]| -> Vec<String> {
+            let known: Vec<_> = known.iter().map(|k| (k.0.to_owned(), k.1.to_owned())).collect();
+            let all = names(text, &known);
+            assert!(all.iter().all(|n| text[n.2.clone()] == n.1), "{all:?}");
+            all.into_iter().map(|n| n.0 + &n.1).collect()
+        };
+        let four = "Raekwon, Ghostface Killah, Method Man, Cappadonna";
+        assert_eq!(of(four, &[]), ["Raekwon", "Ghostface Killah", "Method Man", "Cappadonna"]);
+        assert_eq!(of("Tyler, The Creator, Frank Ocean", &[("1", "Tyler, The Creator"), ("2", "Frank Ocean")]), ["1Tyler, The Creator", "2Frank Ocean"]);
+        assert_eq!(of("Björk, 宇多田ヒカル & Sia", &[]), ["Björk", "宇多田ヒカル", "Sia"]);
+        assert_eq!(of("Simon & Garfunkel", &[]), ["Simon & Garfunkel"]);
+        assert_eq!(of("Earth, Wind & Fire", &[]), ["Earth, Wind & Fire"]);
+        assert!(of("", &[]).is_empty());
+    }
     #[test]
     fn what_musicbrainz_tells() {
         let v = json!({

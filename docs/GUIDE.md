@@ -347,7 +347,7 @@ In **My lists** press **IMPORT** and open a CSV file from TuneMyMusic, Exportify
 ### See the lyrics
 <!-- go: now; words: words text karaoke sing now playing -->
 
-Main menu > **Now Playing window**, then **LYRICS**. They follow the song when timed ones exist. Click a line to jump there. Scroll freely: a few seconds later they follow the song again. The cover and the lyrics are squares: pull the corner wide to have them side by side, or down to stack them.
+Main menu > **Now Playing window**, then **LYRICS**. They follow the song when timed ones exist. Click a line to jump there. Scroll freely: a few seconds later they follow the song again. The cover and the lyrics are squares. The small button at the top right puts the cover on top and the lyrics below, or both side by side (also in Settings > Look and windows). When a song has several artists, click a name to open that one.
 
 ### Wrong or missing lyrics
 <!-- go: now; words: search change pick other -->

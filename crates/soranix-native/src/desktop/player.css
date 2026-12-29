@@ -56,7 +56,6 @@ window#native.csd decoration,
 #native #sidebar #status, #native #heading {font-weight:bold;}
 #native #heading, #native #song {color:#f6f6ff;}
 #native #artist {color:#aaaac9;}
-#native #artist.over {color:#ffffff; text-decoration-line:underline;}
 #native #art {background:black;}
 #native #song, #native #lyrics {font-size:19px;font-weight:bold;}
 #native #lyrics {color:ACCENT;background:#0c0c14;}

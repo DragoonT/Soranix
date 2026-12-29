@@ -849,6 +849,9 @@ impl App {
         self.tick(&look, "Show the time left instead of the time played", remaining, move |a| {
             a.set_time_mode(!remaining)
         });
+        self.tick(&look, "Now Playing with the cover on top and the lyrics below (off: side by side)", !self.now.beside.get(), |a| {
+            a.turn_now()
+        });
         self.tick(&look, "Always on top", cfg.on_top, |a| a.toggle_top());
         self.tick(&look, "Song covers in the library lists", cfg.covers, |a| {
             let mut c = a.cfg.borrow_mut();

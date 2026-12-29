@@ -10,6 +10,7 @@ mod parts;
 pub(super) mod picture;
 mod read;
 mod shot;
+mod style;
 #[cfg(test)]
 mod tests;
 mod tint;
@@ -20,7 +21,8 @@ pub(super) mod paint;
 use look::Look;
 pub use paint::{Hold, Seen};
 pub use parts::STRIPS;
-use picture::{mix, Pic, Rgb};
+pub use picture::{contrast, mix, Rgb};
+use picture::Pic;
 const NAME: &str = "Soranix";
 fn classic_file() -> &'static [u8] {
     SKINS[0].1
@@ -122,7 +124,7 @@ pub enum Modern {
     Wal(Box<wal::Wal>),
     Wmz(Box<wmz::Wmz>),
 }
-pub use colors::VisColors;
+pub use colors::{toned, VisColors};
 /// The colour of a row of the oscilloscope, counted down from the top of 16.
 const SCOPE_ROW: [usize; 16] = [3, 3, 2, 2, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4];
 

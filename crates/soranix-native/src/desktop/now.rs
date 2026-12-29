@@ -28,6 +28,10 @@ pub(super) struct Now {
     /// are next to each other instead of below each other.
     pub side: Cell<i32>,
     pub beside: Cell<bool>,
+    /// What the user chose instead: below each other, or not. (`None`: the window's shape decides)
+    pub below: Cell<Option<bool>>,
+    /// The button that changes it.
+    pub turn: OnceCell<gtk::Button>,
     /// The next change of the window keeps them: only what is shown changed.
     pub keep: Cell<bool>,
 }
@@ -83,9 +87,10 @@ impl Now {
             return plan.size(plan.fitting(old, screen));
         }
         if media.is_some() && self.lyrics.get() {
-            self.beside.set(plan(true).away(size, screen) <= plan(false).away(size, screen))
+            let near = || plan(true).away(size, screen) <= plan(false).away(size, screen);
+            self.beside.set(self.below.get().map_or_else(near, |below| !below))
         } else if old == 0 {
-            self.beside.set(true)
+            self.beside.set(self.below.get() != Some(true))
         }
         let plan = plan(self.beside.get());
         let mut side = plan.side(size, screen);
@@ -127,6 +132,12 @@ fn the_cover_and_the_lyrics_are_squares() {
     let (w, h) = n.fit((340, 900), screen, 0);
     assert!(!n.beside.get() && h <= 864 && h - 162 == 2 * (w - 30), "{w} x {h}");
     assert_eq!(n.picture_size(300), (300, 300));
+    // the one that was chosen stays, whatever the window's shape
+    n.below.set(Some(false));
+    assert!(n.fit((340, 900), screen, 0).0 > 500 && n.beside.get());
+    n.below.set(Some(true));
+    let (w, h) = n.fit((1200, 500), screen, 0);
+    assert!(!n.beside.get() && h > w && h <= 864, "{w} x {h}");
     // a video isn't square
     n.lyrics.set(false);
     n.video.set(true);
@@ -164,6 +175,7 @@ impl App {
         n.geometry.set(self.cfg.borrow().comments_geometry);
         n.art.set(!self.cfg.borrow().hide_art);
         n.lyrics.set(!self.cfg.borrow().hide_lyrics);
+        n.below.set(self.cfg.borrow().lyrics_below);
         if !n.media() && !n.lyrics.get() {
             n.art.set(true);
             n.lyrics.set(true)
@@ -263,6 +275,11 @@ impl App {
             buttons.push(b);
         }
         let _ = n.buttons.set(buttons);
+        let a = self.clone();
+        let turn = button("", move || a.turn_now());
+        turn.set_widget_name("now-turn");
+        put(f, &turn, 440, 29, 26, 25);
+        let _ = n.turn.set(turn);
         let weak = Rc::downgrade(self);
         let on_show = weak.clone();
         self.windows[6].connect_show(move |_| {
@@ -275,6 +292,22 @@ impl App {
                 a.right_version()
             }
         });
+    }
+    /// The lyrics below the cover instead of beside it, and back. The cover keeps its size when
+    /// the screen is high enough.
+    pub(super) fn turn_now(self: &Rc<Self>) {
+        let below = self.now.beside.get();
+        self.now.below.set(Some(below));
+        self.now.beside.set(!below);
+        self.sync_now();
+    }
+    fn now_buttons_say(&self) {
+        if let Some(b) = self.now.turn.get() {
+            let to = if self.now.beside.get() { "Cover on top, lyrics below" } else { "Cover and lyrics side by side" };
+            b.set_tooltip_text(Some(&popup::tr(self.language(), to)));
+            b.set_widget_name(if self.now.beside.get() { "now-turn" } else { "now-turn-back" });
+            b.queue_draw()
+        }
     }
     pub(super) fn sync_now(self: &Rc<Self>) {
         let n = &self.now;
@@ -314,6 +347,7 @@ impl App {
             // (it may have grown over the edge of the screen)
             self.fit_panel(6, self.windows[6].position())
         }
+        self.now_buttons_say();
         self.cover.queue_draw();
     }
     fn shows_video(&self) -> bool {

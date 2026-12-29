@@ -2335,5 +2335,8 @@
   "Sort the playlist": "Сортировать плейлист",
   "Song info": "Информация о песне",
   "Paste a link to a song, an album, a playlist or a radio station.": "Вставьте ссылку на песню, альбом, плейлист или радиостанцию.",
-  "Playlists by you": "Ваши плейлисты"
+  "Playlists by you": "Ваши плейлисты",
+  "Cover on top, lyrics below": "Обложка сверху, текст песни снизу",
+  "Cover and lyrics side by side": "Обложка и текст песни рядом",
+  "Now Playing with the cover on top and the lyrics below (off: side by side)": "Сейчас играет: обложка сверху, текст песни снизу (выкл.: рядом)"
 }

@@ -1007,6 +1007,32 @@ fn a_bmp_with_rows_a_pixel_too_long_is_read() {
     assert!(Pic::read(&b).is_none());
 }
 #[test]
+fn a_title_is_read_and_written_in_the_skins_style() {
+    use super::style::{of, Style};
+    let bar = |y: i32| [20, 60 + y as u8 * 4, 120];
+    let sample = Style {
+        top: 3,
+        rows: [vec![[240; 3]; 8], vec![[150; 3]; 8]],
+        edge: [Some([0; 3]), None],
+        bold: true,
+        slanted: true,
+    };
+    let list = |style: Option<&Style>| {
+        let mut p = drawn(280, 186, |_, y| bar(y % 21));
+        for (y0, front) in [(0, true), (21, false)].into_iter().filter(|_| style.is_some()) {
+            let (t, above) = style.unwrap().write("PLAYLIST", 100, front).unwrap();
+            p.put(&t, 0, 0, t.w, t.h, 26 + (100 - t.w) / 2, y0 + 3 - above)
+        }
+        p
+    };
+    let found = of(Some(&list(Some(&sample)))).unwrap();
+    assert!((found.top - 3).abs() <= 1 && (7..=9).contains(&found.rows[0].len()), "{found:?}");
+    assert!(found.bold && found.edge[0].is_some(), "{found:?}");
+    assert!(super::picture::lum(found.rows[0][3]) > 200., "{found:?}");
+    assert!(found.write("SORANIX NOW PLAYING", 60, true).is_none(), "no room");
+    assert_eq!(of(Some(&list(None))), None, "an empty bar has no style");
+}
+#[test]
 fn a_flat_text_picture_has_no_letters() {
     let flat = drawn(155, 18, |_, _| [255, 0, 128]);
     assert!(!super::parts::letters_drawn(&flat));

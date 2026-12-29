@@ -212,6 +212,8 @@ struct Settings {
     mini_vis: u8,
     hide_art: bool,
     hide_lyrics: bool,
+    /// Now Playing has the lyrics below the cover, or beside it. Not chosen: as the window is shaped.
+    lyrics_below: Option<bool>,
     lyrics_theme: String,
     text_font: String,
     /// Lyrics are looked up in more places, and lined up with the version that plays.
@@ -366,6 +368,7 @@ impl Default for Settings {
             mini_vis: 0,
             hide_art: false,
             hide_lyrics: false,
+            lyrics_below: None,
             lyrics_theme: "Default".into(),
             text_font: "Classic".into(),
             smart_lyrics: false,
@@ -1808,6 +1811,7 @@ impl App {
         cfg.mini_vis = p.mini_vis;
         cfg.hide_art = !self.now.media();
         cfg.hide_lyrics = !self.now.lyrics.get();
+        cfg.lyrics_below = self.now.below.get();
         cfg.comments_geometry = self.now.geometry.get();
         cfg.visual = self.visual.get();
         cfg.hide_logo = !p.logo;

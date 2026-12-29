@@ -2334,5 +2334,8 @@
   "Sort the playlist": "Ordenar a playlist",
   "Song info": "Informações da música",
   "Paste a link to a song, an album, a playlist or a radio station.": "Cole um link de uma música, um álbum, uma playlist ou uma estação de rádio.",
-  "Playlists by you": "Playlists criadas por você"
+  "Playlists by you": "Playlists criadas por você",
+  "Cover on top, lyrics below": "Capa em cima, letra embaixo",
+  "Cover and lyrics side by side": "Capa e letra lado a lado",
+  "Now Playing with the cover on top and the lyrics below (off: side by side)": "Tocando agora com a capa em cima e a letra embaixo (desligado: lado a lado)"
 }
