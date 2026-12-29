@@ -887,6 +887,7 @@ impl App {
         );
 
         // ---- lyrics
+        self.item(&lyrics, "Customize lyrics...", |a| a.customize_lyrics());
         sub(&lyrics, "Lyrics theme", self.lyrics_themes());
         sub(&lyrics, "Comments theme", self.comments_themes());
         self.tick(&lyrics, "Visualizer window", self.windows[5].is_visible(), |a| a.toggle(5));

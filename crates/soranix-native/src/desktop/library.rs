@@ -281,6 +281,9 @@ pub struct Library {
     pub(super) count: gtk::Label,
     pub(super) query: gtk::Entry,
     source: gtk::Button,
+    /// Beside the service's name: Discord on or off, and a new playlist.
+    pub(super) discord: std::cell::OnceCell<gtk::Button>,
+    pub(super) plus: std::cell::OnceCell<gtk::Button>,
     left: gtk::Button,
     right: gtk::Button,
     pub(super) side: gtk::Box,
@@ -466,6 +469,8 @@ impl Library {
             count: label(),
             query: gtk::Entry::new(),
             source: gtk::Button::new(),
+            discord: Default::default(),
+            plus: Default::default(),
             left: gtk::Button::new(),
             right: gtk::Button::new(),
             side: gtk::Box::new(gtk::Orientation::Vertical, 0),
@@ -1201,6 +1206,7 @@ impl App {
         l.source.connect_clicked(move |_| a.services_menu());
         let a = self.clone();
         put(f, &button("⟳", move || a.refresh()), side - 34, 35, 36, 26);
+        self.list_buttons(f, side - 34);
         put(f, &l.left, 10, 66, side - 50, 26);
         put(f, &l.right, side - 34, 66, 36, 26);
         let a = self.clone();
@@ -2309,6 +2315,8 @@ impl App {
         }
         b.set_label(&name);
         if let Some(lb) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+            // (it makes room for the buttons beside it)
+            lb.set_ellipsize(gtk::pango::EllipsizeMode::End);
             lb.set_xalign(0.)
         }
     }
@@ -2358,6 +2366,7 @@ impl App {
         }
         l.right.set_label("+");
         l.right.set_visible(svc == 0);
+        self.show_list_buttons();
         // (without them the side bar starts higher)
         if !self.rolls.borrow().contains_key(&3) {
             let v = &self.views[3];
@@ -2813,7 +2822,10 @@ impl App {
     }
     /// Ctrl+N: a new playlist where the music comes from, or a mixed one of Soranix's own.
     pub(super) fn new_playlist(self: &Rc<Self>) {
-        if !matches!(self.svc(), 1 | 2 | 5 | JF) {
+        if self.make_list() {
+            return;
+        }
+        if !matches!(self.svc(), 1 | 2 | JF) {
             self.new_mixed_playlist(vec![]);
             return;
         }

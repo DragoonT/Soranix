@@ -151,6 +151,7 @@ async fn answer(State(s): State<Shared>, r: Request<axum::body::Body>) -> axum::
             {"kind": "comment", "urn": "soundcloud:comments:2", "body": "ok", "timestamp": 2500, "created_at": "2026/01/15 15:40:50 +0000", "user": {"username": "Bo"}}]})),
         ("POST", "/tracks/soundcloud:tracks:1/comments") => json(json!({"urn": "soundcloud:comments:3", "user": {"username": "Jo"}})),
         ("POST", "/playlists") => json(list(13, 7, "")),
+        ("PUT", "/playlists/soundcloud:playlists:13") => json(list(13, 7, "")),
         ("PUT", "/playlists/soundcloud:playlists:11") => json(list(11, 7, "")),
         ("POST" | "DELETE", p) if p.starts_with("/likes/") => "\"200 - OK\"".into_response(),
         ("DELETE", "/playlists/soundcloud:playlists:11") => "".into_response(),
@@ -365,6 +366,19 @@ async fn changing_a_playlist_never_loses_songs() {
     b.call("likePlaylist", json!(["21", true])).await.unwrap();
     let made = b.call("newPlaylist", json!(["Mine", ["1"]])).await.unwrap();
     assert_eq!(made["name"], "List 13");
+    assert!(made["picture_refused"].is_null());
+    let more = json!({"description": "About it", "sharing": "public", "picture": "UElDVFVSRQ=="});
+    let made = b.call("newPlaylist", json!(["Mine", [], more])).await.unwrap();
+    assert_eq!(made["picture_refused"], false);
+    let picture = put(&b).unwrap();
+    assert!(picture.contains("name=\"playlist[artwork_data]\"") && picture.contains("\r\n\r\nPICTURE\r\n--"), "{picture}");
+    b.call("newPlaylist", json!(["Mine", [], {"description": "About it", "sharing": "public"}])).await.unwrap();
+    let sent = b.asked().pop().unwrap();
+    assert!(sent.contains("About it") && sent.contains(r#""sharing":"public""#), "{sent}");
+    b.call("like", json!([["1"]])).await.unwrap();
+    b.call("unlike", json!([["1"]])).await.unwrap();
+    b.call("likePlaylist", json!(["21", true])).await.unwrap();
+    b.call("newPlaylist", json!(["Mine", ["1"]])).await.unwrap();
     b.call("deletePlaylist", json!([id])).await.unwrap();
     let asked = b.asked();
     let begins: Vec<_> = asked.iter().map(|a| a.split('?').next().unwrap()).collect();

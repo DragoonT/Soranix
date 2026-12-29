@@ -40,42 +40,16 @@ impl App {
         }
         let d = Dialog::new();
         OPEN.with(|o| o.borrow().set(Some(&d)));
-        d.set_widget_name("native");
-        d.set_title("Soranix music services");
-        d.set_decorated(false);
         d.set_resizable(false);
         d.set_transient_for(Some(&self.windows[0]));
         // The player goes on working beside it.
         d.set_modal(false);
         d.set_position(gtk::WindowPosition::Center);
         let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        box_.set_border_width(10);
-        let title = if edit {
-            "YOUR MUSIC SERVICES"
-        } else {
-            "CHOOSE YOUR MUSIC"
-        };
-        let header = gtk::DrawingArea::new();
-        header.set_size_request(404, if self.p.borrow().classic { 20 } else { 28 });
-        let a = self.clone();
-        header.connect_draw(move |_, c| {
-            super::ui::frame(&a.p.borrow(), c, title, (404, 36), [true, false]);
-            glib::Propagation::Stop
-        });
-        header.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
-        let weak = d.downgrade();
-        header.connect_button_press_event(move |_, e| {
-            if let Some(d) = weak.upgrade() {
-                if e.position().0 > 384. {
-                    d.response(ResponseType::Cancel)
-                } else {
-                    let (x, y) = e.root();
-                    d.begin_move_drag(1, x as i32, y as i32, e.time())
-                }
-            }
-            glib::Propagation::Stop
-        });
-        d.content_area().pack_start(&header, false, false, 0);
+        box_.set_border_width(6);
+        // The frame of the other windows: as wide as the window, whatever the text font.
+        d.set_title(if edit { "YOUR MUSIC SERVICES" } else { "CHOOSE YOUR MUSIC" });
+        bars::wear(&d);
         d.content_area().pack_start(&box_, false, false, 0);
         let desc = gtk::Label::new(Some(if edit {
             "Which services do you use? Only these will show in Soranix."
@@ -84,6 +58,8 @@ impl App {
         }));
         desc.set_widget_name("status");
         desc.set_xalign(0.);
+        desc.set_line_wrap(true);
+        desc.set_max_width_chars(1);
         box_.add(&desc);
         let grid = gtk::Grid::new();
         grid.set_row_spacing(6);
@@ -106,14 +82,14 @@ impl App {
                 let b = gtk::CheckButton::new();
                 b.add(&row);
                 b.set_active(allowed.contains(&i));
-                b.set_size_request(184, 38);
+                b.set_size_request(216, 38);
                 grid.attach(&b, (pos % 2) as i32, (pos / 2) as i32, 1, 1);
                 toggles.push((i, b))
             } else {
                 let b = gtk::Button::new();
                 b.set_widget_name("service-choice");
                 b.add(&row);
-                b.set_size_request(184, 38);
+                b.set_size_request(216, 38);
                 let weak = d.downgrade();
                 b.connect_clicked(move |_| {
                     if let Some(d) = weak.upgrade() {

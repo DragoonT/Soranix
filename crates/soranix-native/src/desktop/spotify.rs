@@ -134,7 +134,7 @@ pub(super) enum Change {
     Add(String, Vec<String>),
     Remove(String, Vec<String>),
     /// A new playlist and its first songs.
-    Create(String, Vec<String>),
+    Create(make_list::NewList, Vec<String>),
     Rename(String, String),
 }
 
@@ -928,11 +928,17 @@ async fn change(tok: Token, user: &str, what: Change) -> Result<(String, Fresh),
                 keep(t, &mut tok);
             }
         }
-        Change::Create(name, uris) => {
+        Change::Create(list, uris) => {
+            let name = list.name;
+            // (one line: Spotify takes no others)
+            let about = list.about.split_whitespace().collect::<Vec<_>>().join(" ");
             if web {
+                let mut values = json!({"name": name, "formatAttributes": [], "pictureSize": []});
+                if !about.is_empty() {
+                    values["description"] = json!(about)
+                }
                 let body = json!({"ops": [{"kind": 6, "updateListAttributes": {"newAttributes": {
-                    "values": {"name": name, "formatAttributes": [], "pictureSize": []},
-                    "noValue": []}}}]});
+                    "values": values, "noValue": []}}}]});
                 let url = "https://spclient.wg.spotify.com/playlist/v2/playlist";
                 let (code, v, t) =
                     catalog::spotify_api_send(&tok, Method::POST, url, &[], Some(body)).await?;
@@ -945,8 +951,8 @@ async fn change(tok: Token, user: &str, what: Change) -> Result<(String, Fresh),
                 listed(&tok, user, &uri, true).await?;
                 made = uri.rsplit(':').next().unwrap_or("").into();
             } else {
-                let body = json!({"name": name, "public": false,
-                    "description": "Made with Soranix"});
+                let about = if about.is_empty() { "Made with Soranix".into() } else { about };
+                let body = json!({"name": name, "public": list.public, "description": about});
                 let (v, t) = send(
                     tok.clone(),
                     Method::POST,
@@ -1351,6 +1357,51 @@ impl App {
         );
     }
     /// Make a change to the Spotify library and show it.
+    /// A new playlist with a text and a picture. `then` hears whether the picture was taken.
+    pub(super) fn make_on_spotify(
+        self: &Rc<Self>,
+        list: make_list::NewList,
+        then: impl FnOnce(Result<bool, String>) + 'static,
+    ) {
+        let Some(tok) = self.sp_creds() else {
+            return then(Err("Connect to Spotify first".into()));
+        };
+        let user = self.lib.sp_user.borrow().clone().unwrap_or_default();
+        let (a, login) = (self.clone(), self.catalog.login.get());
+        self.services.task(
+            async move {
+                let picture = list.picture.clone();
+                let (id, mut fresh) = change(tok.clone(), &user, Change::Create(list, vec![])).await?;
+                let Some(picture) = picture else { return Ok((true, fresh)) };
+                let tok = fresh.clone().unwrap_or(tok);
+                // (only Spotify's official way for apps takes one)
+                let mut taken = false;
+                if !tok.is_web() {
+                    use base64::Engine;
+                    let picture = base64::engine::general_purpose::STANDARD.encode(picture);
+                    let url = format!("{API}/playlists/{id}/images");
+                    let sent = catalog::spotify_api_send(&tok, Method::PUT, &url, &[], Some(json!(picture))).await;
+                    if let Ok((code, _, t)) = sent {
+                        taken = accepted(code).is_ok();
+                        fresh = t.or(fresh)
+                    }
+                }
+                Ok((taken, fresh))
+            },
+            move |done: Result<(bool, Fresh), &'static str>| {
+                if a.catalog.login.get() != login {
+                    return then(Err("You signed in or out in the meantime".into()));
+                }
+                then(match done {
+                    Ok((taken, fresh)) => {
+                        a.fresh_token(fresh);
+                        Ok(taken)
+                    }
+                    Err(e) => Err(e.into()),
+                })
+            },
+        )
+    }
     pub(super) fn spotify_change(self: &Rc<Self>, what: Change, done: String) {
         self.spotify_change_then(what, done, |_| ())
     }
@@ -1453,7 +1504,7 @@ impl App {
             let name = v[0].as_str().unwrap_or("").trim().to_owned();
             if !name.is_empty() {
                 self.spotify_change(
-                    Change::Create(name.clone(), uris),
+                    Change::Create(make_list::NewList { name: name.clone(), ..Default::default() }, uris),
                     format!("Created {name}"),
                 )
             }

@@ -2904,7 +2904,10 @@ pub(super) async fn spotify_api_send_with(
     let mut retried_limit = false;
     let resp = loop {
         let mut req = apply_sp_headers(c.request(method.clone(), url).query(query), &active);
-        if let Some(b) = body.as_ref() {
+        if let Some(Value::String(picture)) = body.as_ref() {
+            // (a playlist's picture is sent as it is, in letters)
+            req = req.header(reqwest::header::CONTENT_TYPE, "image/jpeg").body(picture.clone());
+        } else if let Some(b) = body.as_ref() {
             req = req.json(b);
         } else if matches!(method, reqwest::Method::PUT | reqwest::Method::POST) {
             // Spotify refuses a change that doesn't say how long it is (411), also an empty one.

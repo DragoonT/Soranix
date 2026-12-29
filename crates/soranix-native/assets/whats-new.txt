@@ -11,6 +11,8 @@ PLAYER
 LIBRARY
 • Favorites and Recent across all your services
 • My music: albums, artists and folders, kept up to date while Soranix runs
+• New playlists on Spotify, YouTube Music and SoundCloud, with a picture and a description: the + next to the service's name
+• A Discord button next to it: show what you are listening to
 • My lists: mix songs of all services, or import a playlist from another program (CSV)
 • About the artist: right-click a song, or click the name in Now Playing
 • Jellyfin, larger lists, playlists to rename, reorder and delete
@@ -24,6 +26,7 @@ LIBRARY
 • More of the Library uses the language you picked.
 
 LYRICS
+• Customize: see every theme before you pick it, and choose one of ten animations for the line being sung
 • Timing kept per song, "Sync" by clicking the line being sung, a list of lyrics to pick from
 
 LOOK

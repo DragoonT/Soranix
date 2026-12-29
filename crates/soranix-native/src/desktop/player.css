@@ -37,6 +37,13 @@ window#native.csd decoration,
 #native checkbutton { padding: 3px 6px; background:HEADBG; border:1px solid #676788; color:LABEL; }
 #native checkbutton:checked, #native menuitem:hover { background: SELECTED; color: ACCENT; }
 #native checkbutton#tick, #native checkbutton#tick:checked { padding:0; background:none; border:none; color:inherit; }
+#native button#list-cover {background:FIELD;border:1px solid #676788;border-radius:0;box-shadow:none;padding:2px;color:LABEL;text-shadow:none;}
+#native button#list-cover:hover {border-color:ACCENT;}
+#native textview, #native textview text {background:FIELD;color:LABEL;}
+#native filechooser paned > separator {background:#676788;}
+#native filechooser #pathbarbox {background:PANEL;border-color:#676788;}
+#native checkbutton check {min-width:12px;min-height:12px;border:1px solid #676788;border-radius:0;background:FIELD;box-shadow:none;-gtk-icon-source:none;}
+#native checkbutton check:checked {background:ACCENT;box-shadow:inset 0 0 0 2px FIELD;}
 #native menuitem { padding:5px 10px; color:LABEL; }
 #native #sidebar button#active { background: SELECTED; }
 #native #sidebar button { min-height:16px; }

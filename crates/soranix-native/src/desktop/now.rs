@@ -44,7 +44,7 @@ pub(super) struct Plan {
 pub(super) const INSET: i32 = 15;
 pub(super) const GAP: i32 = 8;
 /// (the buttons under the lyrics need this much)
-const LEAST: i32 = 270;
+const LEAST: i32 = 280;
 impl Plan {
     /// `media`: how wide the picture is for its height, if one is shown.
     pub fn of(media: Option<f64>, lyrics: bool, beside: bool, footer: i32) -> Self {

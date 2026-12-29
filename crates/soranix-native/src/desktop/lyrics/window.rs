@@ -439,6 +439,8 @@ pub(in super::super) fn label(body: &gtk::Fixed, name: &str, text: &str, [x, y, 
     l.set_widget_name(name);
     l.set_xalign(0.);
     l.set_ellipsize(pango::EllipsizeMode::End);
+    // (else the window grows to the length of the whole text, cut off or not)
+    l.set_max_width_chars(1);
     even(&l);
     put(body, &l, x, y, w, -1);
     l

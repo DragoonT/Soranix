@@ -1,6 +1,8 @@
 use super::*;
 use std::time::Instant;
 
+pub(super) mod motion;
+mod customize;
 mod smart;
 pub(super) mod themes;
 mod upload;
@@ -266,10 +268,14 @@ impl App {
         let name = self.lyrics_theme();
         window::letters_as_drawn(&self.lyrics_text, name == "Player");
         self.lyrics_text.set_widget_name(themes::id(name));
+        self.timing.view.set_theme(name, self.lyrics_skin());
+        self.timing.view.set_motion(motion::named(&self.cfg.borrow().lyrics_motion));
+    }
+    /// The ground and the letters of the skin's display, when there is a skin.
+    fn lyrics_skin(&self) -> Option<([u8; 3], [u8; 3])> {
         let p = self.p.borrow();
         let colors = &p.art.look.colors;
-        let skin = (!p.classic).then(|| (colors["lcdBg"], colors["lcdText"]));
-        self.timing.view.set_theme(name, skin);
+        (!p.classic).then(|| (colors["lcdBg"], colors["lcdText"]))
     }
 
     /// The lyrics in their scrolling place.
@@ -326,8 +332,8 @@ impl App {
             });
         }
         put(f, &t.badge, 404, 31, 68, 24);
-        put(f, &t.delay, 41, 468, 55, 24);
-        for (name, x, delta) in [("◀", 6, -100), ("▶", 160, 100)] {
+        put(f, &t.delay, 38, 468, 54, 24);
+        for (name, x, delta) in [("◀", 6, -100), ("▶", 148, 100)] {
             let a = self.clone();
             let b = button(name, move || {
                 let t = &a.timing;
@@ -336,7 +342,7 @@ impl App {
                 a.timing_changed();
             });
             b.set_tooltip_text(Some("Shift lyrics by 0.1 seconds (kept for this song)"));
-            put(f, &b, x, 468, 30, 24);
+            put(f, &b, x, 468, 28, 24);
         }
         let a = self.clone();
         let sync = button("Sync", move || a.sync_lyrics());
@@ -355,27 +361,23 @@ impl App {
             }
             _ => glib::Propagation::Proceed,
         });
-        put(f, &sync, 101, 468, 54, 24);
+        put(f, &sync, 96, 468, 48, 24);
         let a = self.clone();
         put(
             f,
-            &button("Theme", move || {
-                let menu = a.lyrics_themes();
-                popup::columns(&menu, 2);
-                popup::show(menu);
-            }),
-            196,
+            &button("Customize", move || a.customize_lyrics()),
+            180,
             468,
-            68,
+            88,
             24,
         );
         let a = self.clone();
         put(
             f,
             &button("Search", move || a.search_lyrics()),
-            270,
+            272,
             468,
-            74,
+            72,
             24,
         );
         self.apply_lyrics_theme();

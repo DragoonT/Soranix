@@ -188,9 +188,12 @@ impl Row {
 #[derive(Clone, Copy)]
 struct Span(Instant, i64);
 impl Span {
+    fn even(self) -> f64 {
+        (self.0.elapsed().as_secs_f64() * 1000. / self.1.max(1) as f64).min(1.)
+    }
     /// How far it is, gentle at both ends.
     fn part(self) -> f64 {
-        let x = (self.0.elapsed().as_secs_f64() * 1000. / self.1.max(1) as f64).min(1.);
+        let x = self.even();
         x * x * (3. - 2. * x)
     }
 }
@@ -207,6 +210,9 @@ pub(super) struct View {
     glow: RefCell<Option<Glow>>,
     /// A theme with colours and letters of its own.
     theme: Cell<Option<&'static Theme>>,
+    /// How the line being sung comes in, and how far it is.
+    motion: Cell<motion::Motion>,
+    coming: Cell<Option<Span>>,
     shadows: RefCell<Option<Shadows>>,
     /// The width and height the rows were made for.
     size: Cell<(i32, i32)>,
@@ -317,6 +323,42 @@ impl View {
         self.size.take();
         self.area.queue_draw();
     }
+    pub fn set_motion(&self, motion: motion::Motion) {
+        self.motion.set(motion);
+        self.coming.take();
+        self.area.queue_draw()
+    }
+    /// Draws the line being sung, on its way in. `grown`: how much bigger than its layout it is.
+    fn come_in(&self, cr: &gtk::cairo::Context, row: &Row, wide: f64, grown: f64, draw: &dyn Fn(&gtk::cairo::Context)) {
+        let motion = self.motion.get();
+        let Some(x) = self.coming.get().map(Span::even).filter(|_| motion != motion::Motion::Smooth) else {
+            return draw(cr);
+        };
+        let layout = &row.bold.layout;
+        let unit = f64::from(pango::SCALE);
+        let (w, h) = (f64::from(layout.width()) / unit / 2., f64::from(layout.size().1) / unit / 2.);
+        let letters: Vec<_> = layout.text().char_indices()
+            .map(|(i, _)| layout.index_to_pos(i as i32))
+            .filter(|r| r.width() != 0)
+            .map(|r| [r.x().min(r.x() + r.width()), r.y(), r.width().abs(), r.height()].map(|v| f64::from(v) / unit))
+            .collect();
+        // Light around the letters goes past the ends of a line, and above and below them all.
+        let ends = |y: f64| {
+            let line = letters.iter().filter(move |l| l[1] == y);
+            line.fold((f64::MAX, f64::MIN), |(a, b), l| (a.min(l[0]), b.max(l[0])))
+        };
+        let (first, last) = letters.iter().fold((f64::MAX, f64::MIN), |(a, b), l| (a.min(l[1]), b.max(l[1])));
+        const ROOM: f64 = 24.;
+        let letters: Vec<motion::Letter> = letters.iter().map(|&[x, y, lw, lh]| {
+            let (from, to) = ends(y);
+            let left = if x == from { ROOM } else { 0. };
+            let right = if x == to { ROOM } else { 0. };
+            let top = if y == first { ROOM } else { 0. };
+            let under = if y == last { ROOM } else { 0. };
+            [(x - w) * grown - left, (y - h) * grown - top, lw * grown + left + right, lh * grown + top + under]
+        }).collect();
+        motion.show(cr, x, (wide / 2., row.middle()), (w * 2. * grown, row.height * grown), &letters, draw)
+    }
     pub fn is_seen(&self) -> bool {
         self.area.is_mapped()
     }
@@ -324,7 +366,7 @@ impl View {
         self.area.connect_map(move |_| f());
     }
     pub fn moving(&self) -> bool {
-        self.turn.get().is_some() || self.glide.get().is_some()
+        self.turn.get().is_some() || self.glide.get().is_some() || self.coming.get().is_some()
     }
     pub fn each_frame(&self, f: impl Fn() -> glib::ControlFlow + 'static) -> gtk::TickCallbackId {
         self.area.add_tick_callback(move |_, _| f())
@@ -374,6 +416,7 @@ impl View {
         self.now.take();
         self.before.take();
         self.turn.take();
+        self.coming.take();
         self.glide.take();
     }
     pub fn text(&self, row: usize) -> String {
@@ -503,6 +546,9 @@ impl View {
                 let span = Span(Instant::now(), gap.unwrap_or(TURN).clamp(1, TURN));
                 self.turn.set(Some(span));
                 self.glide.set(Some((span, adj.value())));
+                let long = gap.unwrap_or(motion::LONG).clamp(1, motion::LONG);
+                let coming = Span(Instant::now(), long);
+                self.coming.set((self.motion.get() != motion::Motion::Smooth).then_some(coming));
             }
             self.before.set(old);
             self.area.queue_draw()
@@ -511,6 +557,12 @@ impl View {
             self.area.queue_draw();
             if self.turn.get().is_some_and(|t| t.part() >= 1.) {
                 self.turn.take();
+            }
+        }
+        if let Some(coming) = self.coming.get() {
+            self.area.queue_draw();
+            if coming.even() >= 1. {
+                self.coming.take();
             }
         }
         if self.fill.replace(fill) != fill {
@@ -632,16 +684,25 @@ impl View {
                 (x, y) = ((x - w).floor() + w, (y - h).floor() + h)
             }
             if pixel && i == now {
-                self.draw_big(cr, (i, row), (x, y), (w, h), &ink, turn);
+                self.come_in(cr, row, wide, 1. + PIXEL_GROWTH, &|cr| {
+                    self.draw_big(cr, (i, row), (x, y), (w, h), &ink, turn)
+                });
                 continue;
             }
-            let _ = cr.save();
-            cr.rectangle(0., row.top - 4., wide, row.height + 8.);
-            cr.clip();
-            cr.translate(x, y);
-            cr.scale(1. + GROWTH * size, 1. + GROWTH * size);
-            gtk::render_layout(&style, cr, -w, -h, &face.layout);
-            let _ = cr.restore();
+            let draw = |cr: &gtk::cairo::Context| {
+                let _ = cr.save();
+                cr.rectangle(0., row.top - 4., wide, row.height + 8.);
+                cr.clip();
+                cr.translate(x, y);
+                cr.scale(1. + GROWTH * size, 1. + GROWTH * size);
+                gtk::render_layout(&style, cr, -w, -h, &face.layout);
+                let _ = cr.restore();
+            };
+            if i == now {
+                self.come_in(cr, row, wide, 1. + GROWTH * size, &draw)
+            } else {
+                draw(cr)
+            }
         }
     }
     /// The line being sung in the player's own letters: every pixel of them sharp, in its light.
@@ -722,14 +783,14 @@ impl View {
             }
             let _ = cr.save();
             if i == now {
-                self.draw_sung(
-                    cr,
-                    theme,
-                    (i, row),
-                    wide,
-                    rest(i, before.unwrap_or(now)),
-                    turn,
-                )
+                let was = rest(i, before.unwrap_or(now));
+                let grown = 1. + (theme.sung_size / theme.size - 1.) * turn;
+                self.come_in(cr, row, wide, grown, &|cr| {
+                    // (it moves what it draws on)
+                    let _ = cr.save();
+                    self.draw_sung(cr, theme, (i, row), wide, was, turn);
+                    let _ = cr.restore();
+                })
             } else if Some(i) == before && turn < 1. {
                 self.draw_sung(cr, theme, (i, row), wide, rest(i, now), 1. - turn)
             } else {

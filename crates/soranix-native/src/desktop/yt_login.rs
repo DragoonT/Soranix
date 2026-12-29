@@ -98,15 +98,15 @@ impl Login {
         }
         worth
     }
-    async fn ask(&self, op: &str, body: &Value) -> Result<(Value, Vec<String>)> {
+    /// Says who asks, in the headers.
+    fn signed(&self, ask: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder> {
         let key = self.key().ok_or(SIGNED_OUT)?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let proof = soranix_core::yt_comments::compute_sapisid_hash(key, HOST, now);
         let cookies: Vec<_> = self.cookies.iter().map(|(n, v)| format!("{n}={v}")).collect();
-        let mut ask = catalog::client()?
-            .post(format!("{}/youtubei/v1/{op}?prettyPrint=false", address()))
+        let mut ask = ask
             .header("Origin", HOST)
             .header("X-Origin", HOST)
             .header("Cookie", cookies.join("; "))
@@ -115,7 +115,40 @@ impl Login {
         if let Some(c) = &self.channel {
             ask = ask.header("X-Goog-PageId", c);
         }
-        let mut resp = ask
+        Ok(ask)
+    }
+    /// Sends a playlist's picture, in two steps. Gives YouTube's name for it.
+    async fn upload(&self, jpeg: &[u8]) -> Result<String> {
+        const BAD: &str = "YouTube Music did not take the picture";
+        let at = format!("{}/playlist_image_upload/playlist_custom_thumbnail", address());
+        let ask = catalog::client()?
+            .post(at)
+            .header("X-Goog-Upload-Command", "start")
+            .header("X-Goog-Upload-Protocol", "resumable")
+            .header("X-Goog-Upload-Header-Content-Length", jpeg.len().to_string())
+            .header("Content-Length", 0);
+        let resp = self.signed(ask)?.send().await.map_err(|_| "Unable to contact YouTube Music")?;
+        let to = resp.headers().get("x-goog-upload-url").and_then(|v| v.to_str().ok());
+        let to = to.and_then(|t| url::Url::parse(t).ok()).filter(|_| resp.status().is_success()).ok_or(BAD)?;
+        // (the login only goes to YouTube)
+        if url::Url::parse(&address()).map(|u| u.origin()) != Ok(to.origin()) {
+            return Err(BAD);
+        }
+        let ask = catalog::client()?
+            .post(to)
+            .header("X-Goog-Upload-Command", "upload, finalize")
+            .header("X-Goog-Upload-Offset", "0")
+            .body(jpeg.to_vec());
+        let resp = self.signed(ask)?.send().await.map_err(|_| "Unable to contact YouTube Music")?;
+        if !resp.status().is_success() || resp.content_length().is_some_and(|n| n > 100_000) {
+            return Err(BAD);
+        }
+        let v: Value = serde_json::from_slice(&resp.bytes().await.map_err(|_| BAD)?).map_err(|_| BAD)?;
+        v["encryptedBlobId"].as_str().map(String::from).ok_or(BAD)
+    }
+    async fn ask(&self, op: &str, body: &Value) -> Result<(Value, Vec<String>)> {
+        let ask = catalog::client()?.post(format!("{}/youtubei/v1/{op}?prettyPrint=false", address()));
+        let mut resp = self.signed(ask)?
             .json(body)
             .send()
             .await
@@ -160,6 +193,10 @@ pub fn commenter(client: reqwest::Client) -> (YtCommentsClient, Option<String>) 
         }
         None => (youtube, None),
     }
+}
+pub async fn upload_picture(jpeg: &[u8]) -> Result<String> {
+    let me = ME.lock().unwrap().clone();
+    me.ok_or(SIGNED_OUT)?.upload(jpeg).await
 }
 /// Asks YouTube Music as the user. None if nobody is signed in.
 pub async fn ask(op: &str, body: &Value) -> Option<Result<Value>> {
@@ -494,15 +531,24 @@ pub fn pretend_server() -> (String, Heard) {
     let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = format!("http://{}", door.local_addr().unwrap());
     let heard = Heard::default();
-    let notes = heard.clone();
+    let (notes, address) = (heard.clone(), at.clone());
     std::thread::spawn(move || {
         for mut guest in door.incoming().flatten() {
             let (mut all, mut some) = (vec![], [0; 4096]);
+            let mut upload = None;
             let (op, body) = loop {
                 let n = guest.read(&mut some).unwrap();
                 all.extend(&some[..n]);
                 let text = String::from_utf8_lossy(&all);
                 let body = text.split_once("\r\n\r\n").map(|t| t.1);
+                if body.is_some_and(|b| text.contains("/playlist_image_upload/") && (b.is_empty() || b == "PICTURE")) {
+                    let sent = body == Some("PICTURE");
+                    // (its body may come a little later)
+                    if sent || text.to_ascii_lowercase().contains("command: start") {
+                        upload = Some(sent);
+                        break ("upload".to_owned(), json!(sent));
+                    }
+                }
                 if let Some(v) = body.and_then(|b| serde_json::from_str::<Value>(b).ok()) {
                     let op = text.split("/youtubei/v1/").nth(1).unwrap();
                     break (op.split('?').next().unwrap().to_owned(), v);
@@ -513,13 +559,15 @@ pub fn pretend_server() -> (String, Heard) {
             let answer = match op.as_str() {
                 "next" => json!({"x": [{"likeButtonRenderer": {"target": {"videoId": "other"}, "likeStatus": "LIKE"}},
                     {"likeButtonRenderer": {"target": {"videoId": id}, "likeStatus": "DISLIKE"}}]}),
+                "upload" if upload == Some(true) => json!({"encryptedBlobId": "blob"}),
+                "playlist/create" => json!({"playlistId": "PLnew"}),
                 _ if body["playlistId"] == "notmine" => json!({"status": "STATUS_FAILED"}),
                 _ => json!({"status": "STATUS_SUCCEEDED"}),
             }
             .to_string();
             notes.lock().unwrap().push((op, body));
             let len = answer.len();
-            let _ = write!(guest, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{answer}");
+            let _ = write!(guest, "HTTP/1.1 200 OK\r\nX-Goog-Upload-URL: {address}/playlist_image_upload/x?upload_id=1\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{answer}");
         }
     });
     (at, heard)

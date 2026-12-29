@@ -201,6 +201,7 @@ impl App {
         }
         let on = !self.cfg.borrow().discord;
         self.cfg.borrow_mut().discord = on;
+        self.show_discord();
         self.shown.borrow_mut().warned.clear();
         self.save();
         self.flash(

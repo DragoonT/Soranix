@@ -48,6 +48,8 @@
 #native entry selection, #native label selection {background:@selBg@; color:@selText@;}
 #native checkbutton {background:@winBg@; color:@winText@; border-color:@edgeDark@;}
 #native checkbutton:checked {background:@selBg@; color:@selText@;}
+#native checkbutton check {background:@itemBg@; border-color:@itemFg@;}
+#native checkbutton check:checked {background:@itemFg@; box-shadow:inset 0 0 0 2px @itemBg@;}
 #native #covers, #native #covers flowboxchild, #native #covers #card {background:@itemBg@;}
 #native #covers #card, #native #covers #card:hover {border:0;}
 #native #covers #card:hover {background:@hovBg@;}
@@ -149,3 +151,7 @@
 #native #set-line {background:@itemDim@; opacity:0.4;}
 #native #guide-page {background:@itemBg@; color:@itemFg@;}
 #native #guide-name, #native #guide-text, #native #guide-text link {color:@itemFg@;}
+#native filechooser #pathbarbox {background:@winBg@; border-color:@edgeDark@;}
+#native filechooser paned > separator {background:@edgeDark@;}
+#native button#list-cover {background:@itemBg@; color:@itemFg@; border-color:@edgeLight@;}
+#native textview, #native textview text {background:@itemBg@; color:@itemFg@;}

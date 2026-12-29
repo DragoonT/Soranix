@@ -270,6 +270,10 @@ impl App {
                         cw += dx - sides.0 - sides.1;
                         ch += dy;
                     } else {
+                        // The service's name ends where the buttons beside it begin.
+                        if (x, y) == (10, 35) {
+                            cw -= self.list_buttons_room()
+                        }
                         // The buttons that only the music on this computer has.
                         const ROW: i32 = 40;
                         if self.svc() != 0 && x == 6 {
@@ -386,14 +390,14 @@ impl App {
                         468 => {
                             y = below;
                             ch = 23;
-                            let (offset, width) = if square < 334 {
+                            let (offset, width) = if square < 338 {
                                 match x {
-                                    6 => (0, 26),
-                                    41 => (29, 48),
-                                    101 => (80, 44),
-                                    160 => (127, 26),
-                                    196 => (156, 54),
-                                    _ => (213, 55),
+                                    6 => (0, 22),
+                                    38 => (23, 44),
+                                    96 => (91, 44),
+                                    148 => (68, 22),
+                                    180 => (136, 88),
+                                    _ => (225, 55),
                                 }
                             } else {
                                 (x - 6, cw)

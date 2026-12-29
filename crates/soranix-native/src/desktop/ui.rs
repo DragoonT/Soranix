@@ -2135,10 +2135,52 @@ fn download_icon(b: &gtk::Button, c: &cairo::Context, shift: i32, ink: (f64, f64
     bar(5, 2, 2, 5);
     bar(-5, 5, 10, 2);
 }
+/// Discord's mark: its outline and the two eyes, in a box of 24.
+#[rustfmt::skip]
+const DISCORD: [&[(f64, f64)]; 3] = [
+    &[(20.32, 4.37), (15.43, 2.85), (15.27, 3.15), (15.11, 3.47), (14.95, 3.8), (14.82, 4.1), (9.33, 4.1), (9.2, 3.8), (9.04, 3.47), (8.88, 3.15), (8.71, 2.85), (3.83, 4.37), (1.8, 7.85), (0.57, 11.29), (0.04, 14.69), (0.1, 18.06), (6.17, 21.12), (6.53, 20.61), (6.86, 20.09), (7.18, 19.55), (7.47, 19.), (6.94, 18.79), (6.42, 18.55), (5.92, 18.3), (5.43, 18.02), (5.56, 17.92), (5.68, 17.82), (5.81, 17.72), (5.93, 17.62), (8.93, 18.63), (11.98, 18.97), (15.02, 18.63), (17.99, 17.62), (18.11, 17.72), (18.24, 17.82), (18.36, 17.92), (18.49, 18.02), (18., 18.3), (17.49, 18.55), (16.98, 18.79), (16.45, 19.), (16.74, 19.55), (17.06, 20.09), (17.39, 20.61), (17.75, 21.12), (23.82, 18.06), (23.86, 14.3), (23.25, 10.78), (22.04, 7.48), (20.27, 4.37)],
+    &[(8.02, 15.33), (7.18, 15.14), (6.5, 14.62), (6.03, 13.85), (5.86, 12.91), (6.03, 11.97), (6.49, 11.2), (7.18, 10.68), (8.02, 10.49), (8.87, 10.68), (9.56, 11.2), (10.02, 11.97), (10.18, 12.91), (10.01, 13.85), (9.55, 14.62), (8.86, 15.14), (8.02, 15.33)],
+    &[(16., 15.33), (15.16, 15.14), (14.48, 14.62), (14.01, 13.85), (13.84, 12.91), (14.01, 11.97), (14.47, 11.2), (15.15, 10.68), (16., 10.49), (16.85, 10.68), (17.54, 11.2), (18., 11.97), (18.16, 12.91), (17.99, 13.85), (17.53, 14.62), (16.85, 15.14), (16., 15.33)],
+];
+fn discord_icon(b: &gtk::Button, c: &cairo::Context, shift: i32, ink: (f64, f64, f64)) {
+    const SIZE: f64 = 17.;
+    let _ = c.save();
+    c.translate((b.allocated_width() / 2 + shift) as f64, (b.allocated_height() / 2 + shift) as f64);
+    c.scale(SIZE / 24., SIZE / 24.);
+    c.set_source_rgb(ink.0, ink.1, ink.2);
+    c.set_fill_rule(cairo::FillRule::EvenOdd);
+    c.new_path();
+    for part in DISCORD {
+        c.new_sub_path();
+        for (x, y) in part {
+            c.line_to(x - 12., y - 12.)
+        }
+        c.close_path()
+    }
+    let _ = c.fill();
+    let _ = c.restore();
+}
+fn plus_icon(b: &gtk::Button, c: &cairo::Context, shift: i32, ink: (f64, f64, f64)) {
+    let (x, y) = (b.allocated_width() / 2 + shift, b.allocated_height() / 2 + shift);
+    c.set_source_rgb(ink.0, ink.1, ink.2);
+    c.rectangle((x - 6) as f64, (y - 1) as f64, 12., 2.);
+    c.rectangle((x - 1) as f64, (y - 6) as f64, 2., 12.);
+    let _ = c.fill();
+}
 /// The button of Now Playing that puts the lyrics below the cover, or beside it: what one gets.
 fn layout_icon(b: &gtk::Button, c: &cairo::Context, shift: i32, ink: (f64, f64, f64)) -> bool {
     if b.label().is_some_and(|l| l == "⟳") {
         refresh_icon(b, c, shift, ink);
+        return true;
+    }
+    if b.label().is_some_and(|l| l == "+") {
+        plus_icon(b, c, shift, ink);
+        return true;
+    }
+    if b.label().is_some_and(|l| l == "Discord") {
+        // (the light buttons have no other way to say that it is on)
+        let blue = b.widget_name() == "active" && bars::with(|p| p.classic) == Some(true);
+        discord_icon(b, c, shift, if blue { (0.35, 0.4, 0.95) } else { ink });
         return true;
     }
     if b.widget_name() == "download" {
@@ -2404,13 +2446,13 @@ fn skinned_scrollbar(bar: &gtk::Scrollbar) {
 fn letters_fit_the_buttons() {
     for (caption, room) in [
         ("PREV", 56), ("NEXT", 56), ("RANDOM", 80),
-        ("Play", 54), ("Enqueue", 83), ("More", 60), ("Search", 73), ("Sync", 54), ("Theme", 68),
+        ("Play", 54), ("Enqueue", 83), ("More", 60), ("Search", 73), ("Theme", 68),
         ("⟳", 36), ("◀", 30), ("?", 28),
     ] {
         assert!(button_width(caption) <= room, "{caption}: {}", button_width(caption));
     }
     // (without the lamp, in the narrowest library)
-    for (caption, room) in [("Folder", 141)] {
+    for (caption, room) in [("Folder", 141), ("Sync", 44), ("Customize", 88), ("Search", 55)] {
         assert!(skin::glyph_width(&caption.to_uppercase()) * 2 + 9 <= room, "{caption}");
     }
 }

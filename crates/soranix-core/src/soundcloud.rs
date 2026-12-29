@@ -1379,7 +1379,7 @@ impl SoundCloudClient {
         Ok(out)
     }
 
-    pub async fn new_playlist(&self, title: &str, ids: &[String]) -> CoreResult<Value> {
+    pub async fn new_playlist(&self, title: &str, ids: &[String], more: &Value) -> CoreResult<Value> {
         let name: String = title.trim().chars().take(100).collect();
         if name.is_empty() {
             return Err(CoreError::validation("give the playlist a name"));
@@ -1394,15 +1394,24 @@ impl SoundCloudClient {
                 "POST",
                 "/playlists",
                 Some(json!({
-                    "playlist": { "title": name, "sharing": "private", "tracks": tracks }
+                    "playlist": {
+                        "title": name,
+                        "sharing": if more["sharing"] == "public" { "public" } else { "private" },
+                        "description": more["description"].as_str().unwrap_or(""),
+                        "tracks": tracks
+                    }
                 })),
                 false,
                 false,
             )
             .await?;
-        let c = sc_card(&pl)
+        let mut c = sc_card(&pl)
             .ok_or_else(|| CoreError::upstream("SoundCloud did not make the playlist"))?;
         self.remember_pl(&pl, &c);
+        // (this way in takes no pictures)
+        if more["picture"].is_string() {
+            c["picture_refused"] = json!(true)
+        }
         Ok(c)
     }
 
@@ -1897,7 +1906,10 @@ impl SoundCloudClient {
             "artist" => Ok(serde_json::to_value(self.artist(&str_arg(0)).await?)?),
             "liked" => Ok(serde_json::to_value(self.liked().await?)?),
             "playlists" => Ok(json!(self.playlists().await?)),
-            "newPlaylist" => self.new_playlist(&str_arg(0), &str_vec(1)).await,
+            "newPlaylist" => {
+                let more = args.get(2).cloned().unwrap_or(Value::Null);
+                self.new_playlist(&str_arg(0), &str_vec(1), &more).await
+            }
             "likePlaylist" => {
                 let on = args.get(1).and_then(Value::as_bool).unwrap_or(false);
                 let num = args.get(2).and_then(Value::as_u64);

@@ -397,6 +397,16 @@ impl OfficialSoundCloud {
     }
     /// SoundCloud itself, with the user's login.
     async fn send(&self, method: &str, path: &str, body: Option<&Value>) -> CoreResult<reqwest::Response> {
+        self.send_as(method, path, body, None).await
+    }
+    /// `form`: the parts of a form with a file, and what is between them.
+    async fn send_as(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        form: Option<(&str, &[u8])>,
+    ) -> CoreResult<reqwest::Response> {
         let full = match path.starts_with('/') {
             true => format!("{}{path}", self.api),
             false => path.to_owned(),
@@ -421,6 +431,10 @@ impl OfficialSoundCloud {
                 .timeout(Duration::from_secs(30));
             if let Some(b) = body {
                 ask = ask.json(b)
+            }
+            if let Some((between, parts)) = form {
+                let kind = format!("multipart/form-data; boundary={between}");
+                ask = ask.header("Content-Type", kind).body(parts.to_vec())
             }
             let resp = ask.send().await.map_err(|_| CoreError::upstream(FAR))?;
             return match resp.status().as_u16() {
@@ -783,14 +797,48 @@ impl OfficialSoundCloud {
         }
         urn("playlists", &self.number(id, "playlist").await?)
     }
-    async fn new_playlist(&self, title: &str, ids: &[String]) -> CoreResult<Value> {
+    /// Gives a playlist its picture.
+    async fn set_picture(&self, urn: &str, jpeg: &[u8]) -> CoreResult<()> {
+        const BETWEEN: &str = "soranix-playlist-picture-5d1c0c0b7a";
+        let mut parts = format!(
+            "--{BETWEEN}\r\nContent-Disposition: form-data; name=\"playlist[artwork_data]\"; \
+             filename=\"cover.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+        )
+        .into_bytes();
+        parts.extend_from_slice(jpeg);
+        parts.extend_from_slice(format!("\r\n--{BETWEEN}--\r\n").as_bytes());
+        self.send_as("PUT", &format!("/playlists/{urn}"), None, Some((BETWEEN, &parts))).await?;
+        Ok(())
+    }
+    /// `more`: a `description`, the `sharing` and a `picture` (JPEG, in base64) if there are any.
+    async fn new_playlist(&self, title: &str, ids: &[String], more: &Value) -> CoreResult<Value> {
         let tracks: Vec<_> = ids.iter().filter_map(|i| urn("tracks", i).ok()).collect();
         let tracks: Vec<_> = tracks.iter().map(|u| json!({ "urn": u })).collect();
-        let body = json!({"playlist": {"title": list_name(title)?, "sharing": "private", "tracks": tracks}});
+        let sharing = if more["sharing"] == "public" { "public" } else { "private" };
+        let mut body = json!({"playlist": {"title": list_name(title)?, "sharing": sharing, "tracks": tracks}});
+        if let Some(about) = more["description"].as_str().filter(|d| !d.is_empty()) {
+            body["playlist"]["description"] = json!(about.chars().take(4000).collect::<String>())
+        }
         let v = self.mine("POST", "/playlists", Some(body)).await?;
         self.forget();
-        let made = self.remember(&json!([v])).pop();
-        made.ok_or_else(|| CoreError::upstream("SoundCloud did not make the playlist"))
+        let made = self.remember(&json!([&v])).pop();
+        let mut made = made.ok_or_else(|| CoreError::upstream("SoundCloud did not make the playlist"))?;
+        if let Some(picture) = more["picture"].as_str() {
+            use base64::Engine;
+            let jpeg = base64::engine::general_purpose::STANDARD.decode(picture);
+            let id = match v["urn"].as_str().and_then(|u| u.rsplit(':').next()) {
+                Some(id) => id.to_owned(),
+                None => val_str(v.get("id")),
+            };
+            let taken = match (jpeg, urn("playlists", &id)) {
+                (Ok(jpeg), Ok(urn)) => self.set_picture(&urn, &jpeg).await.is_ok(),
+                _ => false,
+            };
+            // (the playlist is there all the same)
+            made["picture_refused"] = json!(!taken);
+            self.forget()
+        }
+        Ok(made)
     }
     /// One of the user's own playlists, with the numbers of all its songs.
     async fn own(&self, id: &str) -> CoreResult<(String, Vec<u64>)> {
@@ -972,7 +1020,10 @@ impl OfficialSoundCloud {
                 let on = args.get(1).and_then(Value::as_bool).unwrap_or(false);
                 json!(self.like_playlist(&text(0), on).await?)
             }
-            "newPlaylist" => self.new_playlist(&text(0), &list(1)).await?,
+            "newPlaylist" => {
+                let more = args.get(2).cloned().unwrap_or(Value::Null);
+                self.new_playlist(&text(0), &list(1), &more).await?
+            }
             "addToPlaylist" => json!(self.add_to_playlist(&text(0), &list(1)).await?),
             "removeFromPlaylist" => json!(self.remove_from_playlist(&text(0), &list(1)).await?),
             "moveInPlaylist" => {

@@ -175,6 +175,11 @@ Settings > Advanced and reset > **Reset windows to default** puts them all back.
 
 Press `Ctrl+K`, type, and press `Enter`. The tabs under the box choose songs, albums, artists or playlists.
 
+### Make a new playlist on Spotify, YouTube Music or SoundCloud
+<!-- go: library; words: create add picture cover image description text bio public private -->
+
+Press the + button next to the service's name in the library, or `Ctrl+N`. Give it a name, and if you like a picture, a description, and **Everyone can see it**. Then press **Create**. You need to be signed in. With Spotify Free the picture isn't sent.
+
 ### Search inside a playlist
 <!-- translate; words: filter find liked songs previous match clear search -->
 
@@ -364,10 +369,10 @@ Use the two shift buttons under the lyrics. Or press **Sync** and click the line
 
 Press **Search** under the lyrics, then **Upload lyrics**. Paste them or open an `.lrc` file. They go to LRCLIB, where everyone can see them.
 
-### Change the lyrics colours
-<!-- go: set:lyrics; tip; words: theme color background look -->
+### Change how the lyrics look and move
+<!-- go: set:lyrics; tip; words: theme color background look animation effect customize preview -->
 
-Press **Theme** under the lyrics. There are more than 30.
+Press **Customize** under the lyrics. Pick one of more than 30 themes and one of the animations, watch them in the preview, then press **Apply**.
 
 ### Song info
 <!-- words: details release album year format link -->
@@ -554,7 +559,7 @@ Pick Yandex Music with the logo, then press **Sign in to Yandex Music** in the l
 ### Show your music on Discord
 <!-- go: set:service; words: status rich presence activity -->
 
-Settings > Music services > **Discord activity...** explains the setup, done once. Then main menu > **Discord: show what I am listening to** turns it on and off.
+Settings > Music services > **Discord activity...** explains the setup, done once. Then the Discord button next to the service's name in the library turns it on and off, or main menu > **Discord: show what I am listening to**. The button is lit while it is on.
 
 ### Scrobble to Last.fm
 <!-- go: set:service; words: lastfm history count -->

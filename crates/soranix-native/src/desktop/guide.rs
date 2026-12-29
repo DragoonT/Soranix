@@ -539,7 +539,7 @@ fn the_guide_uses_the_real_names() {
         include_str!("about.rs"), include_str!("soloist.rs"), include_str!("kept.rs"), include_str!("logo.rs"),
         include_str!("mod.rs"), include_str!("ui.rs"), include_str!("now_button.rs"), include_str!("equalizer.rs"),
         include_str!("ym_login.rs"), include_str!("ym_wave.rs"), include_str!("yt_thumbs.rs"), include_str!("crash.rs"),
-        include_str!("spotify.rs"),
+        include_str!("spotify.rs"), include_str!("make_list.rs"), include_str!("lyrics/customize.rs"),
     ];
     let code = sources.concat().to_lowercase().replace('…', "...");
     // Not a name of anything, or of something on a web page.

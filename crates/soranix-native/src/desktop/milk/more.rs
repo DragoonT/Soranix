@@ -1124,13 +1124,13 @@ impl App {
             &body,
             "lyr-note",
             &tr("Free presets from Butterchurn's preset collection. Click one to try it in MilkDrop; Add keeps it."),
-            [left, 30, room],
+            [left, 36, room],
         );
         intro.set_ellipsize(gtk::pango::EllipsizeMode::None);
         intro.set_line_wrap(true);
         intro.set_max_width_chars(1);
 
-        let search = window::entry(&body, &tr("Search"), "", [left, 66, room]);
+        let search = window::entry(&body, &tr("Search"), "", [left, 73, room]);
         search.set_placeholder_text(Some(&tr("a name or an artist (Flexi, Geiss, Rovastar...)")));
 
         let list = gtk::TreeView::new();
@@ -1162,8 +1162,8 @@ impl App {
         scroll.set_widget_name("lyr-list");
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.add(&list);
-        put(&body, &scroll, left, 118, room, 252);
-        window::sunken(&body, [left, 118, room, 252]);
+        put(&body, &scroll, left, 126, room, 246);
+        window::sunken(&body, [left, 126, room, 246]);
 
         let says = window::label(&body, "lyr-note", &tr("Getting the list..."), [left, 378, room]);
 

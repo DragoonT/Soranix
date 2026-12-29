@@ -64,7 +64,7 @@ fn learn(id: &str, thumb: Thumb, asked: Instant) -> Thumb {
 pub fn forget() {
     KNOWN.lock().unwrap().take();
 }
-async fn send(op: &str, body: Value) -> Result<Value> {
+pub(super) async fn send(op: &str, body: Value) -> Result<Value> {
     let answer = yt_login::ask(op, &ytm::as_web(body)).await;
     answer.unwrap_or(Err(SIGN_IN_FIRST))
 }
@@ -295,11 +295,18 @@ async fn thumbs_and_playlists_are_sent_only_when_signed_in() {
     assert_eq!(known("song1"), Some(Thumb::None));
     add("VLPL1", &ids).await.unwrap();
     assert!(add("VLnotmine", &ids).await.is_err());
+    make_list::youtube_gets_a_whole_playlist().await;
     yt_login::pretend(&at, false);
     let heard = heard.lock().unwrap();
     let ops: Vec<_> = heard.iter().map(|(op, _)| op.as_str()).collect();
     let edit = "browse/edit_playlist";
-    assert_eq!(ops, ["next", "like/like", "like/dislike", "like/removelike", edit, edit]);
+    assert_eq!(ops, ["next", "like/like", "like/dislike", "like/removelike", edit, edit,
+        "playlist/create", "playlist/create", "upload", "upload", edit]);
+    assert_eq!((&heard[6].1["title"], &heard[6].1["description"], &heard[6].1["privacyStatus"]),
+        (&json!("Mine 3"), &json!("Hi"), &json!("PUBLIC")));
+    let (_, v) = &heard[10];
+    assert_eq!(v["playlistId"], "PLnew");
+    assert_eq!(v["actions"][0]["addedCustomThumbnail"]["playlistScottyEncryptedBlobId"], "blob");
     assert!(heard[1..4].iter().all(|(_, v)| v["target"]["videoId"] == "song1"));
     let (_, v) = &heard[4];
     assert_eq!((&v["playlistId"], &v["actions"][0]["addedVideoId"]), (&json!("PL1"), &json!("song1")));

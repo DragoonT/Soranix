@@ -37,6 +37,7 @@ mod songs;
 mod tap;
 mod links;
 mod lists;
+mod make_list;
 mod logo;
 mod local;
 mod lyrics;
@@ -215,6 +216,8 @@ struct Settings {
     /// Now Playing has the lyrics below the cover, or beside it. Not chosen: as the window is shaped.
     lyrics_below: Option<bool>,
     lyrics_theme: String,
+    /// How a line comes in when it is sung.
+    lyrics_motion: String,
     text_font: String,
     /// Lyrics are looked up in more places, and lined up with the version that plays.
     smart_lyrics: bool,
@@ -372,6 +375,7 @@ impl Default for Settings {
             hide_lyrics: false,
             lyrics_below: None,
             lyrics_theme: "Default".into(),
+            lyrics_motion: "Smooth".into(),
             text_font: "Classic".into(),
             smart_lyrics: false,
             overlay_lyrics: false,

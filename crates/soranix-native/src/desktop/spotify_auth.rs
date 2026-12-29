@@ -1322,6 +1322,11 @@ mod tests {
             write_http_response(stream, 200, "application/json", &[], &body).await;
             return;
         }
+        if path == "/v1/playlists/mine/images" {
+            let jpeg = headers.iter().any(|(k, v)| k == "content-type" && v == "image/jpeg");
+            write_http_response(stream, if jpeg { 202 } else { 400 }, "application/json", &[], "").await;
+            return;
+        }
         if path == "/v1/me/library" {
             // (as Spotify does)
             if !headers.iter().any(|(k, _)| k == "content-length") {
@@ -1834,6 +1839,23 @@ mod tests {
         .unwrap();
         assert_eq!(code, 200);
         assert_eq!(server.count_path("/v1/me/library"), 2);
+
+        // A playlist's picture goes as a picture, not as JSON.
+        let picture = format!("{}/playlists/mine/images", endpoints.api_base);
+        let (code, _, _) = catalog::spotify_api_send_with(
+            &tok,
+            reqwest::Method::PUT,
+            &picture,
+            &[],
+            Some(json!("AQID")),
+            &kept,
+            &gate,
+            &endpoints,
+            &noop,
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 202);
 
         // Long wait (`Retry-After: 3600`): fails fast on uncached endpoint, returns cached on
         // cached endpoint, sends 0 extra requests.
