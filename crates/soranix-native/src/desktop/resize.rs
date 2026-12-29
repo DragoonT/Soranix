@@ -236,11 +236,16 @@ impl App {
             w = w.min(1375).min((screen.height() * 275 / 116).max(mw));
             h = (w * 116 + 137) / 275;
         }
-        let (dx, dy) = (w - bw, h - bh);
         let (classic, footer) = {
             let p = self.p.borrow();
             (p.classic, (!p.classic).then(|| p.art.look.bottom.unwrap_or(14)))
         };
+        // The buttons of Now Playing end 19 pixels above the edge: a skin's frame can be higher.
+        let under = footer.map_or(0, |f| (f + 4 - 19).max(0));
+        if i == 6 {
+            (w, h) = self.now.fit((width, height), (screen.width(), screen.height()), under);
+        }
+        let (dx, dy) = (w - bw, h - bh);
         let sides = self.frame_sides();
         for (child, x, y, cw, ch) in &panel.children {
             let at = *x;
@@ -300,18 +305,20 @@ impl App {
                 6 => {
                     // GEN draws 11 pixels on the left and 8 on the right.
                     // Keep both toolbars and the content inside the wider rail.
-                    const INSET: i32 = 15;
+                    use super::now::{GAP, INSET};
                     let inner = w - 2 * INSET;
                     let media = self.now.media();
                     let lyrics = self.now.lyrics.get();
-                    let art_height = if !media {
-                        0
-                    } else if lyrics {
-                        (h - 108) / 2
-                    } else {
-                        h - 132
-                    };
+                    let beside = media && lyrics && self.now.beside.get();
+                    let square = if beside { h - 132 - under } else { inner };
+                    let (wide, art_height) = self.now.picture_size(square);
                     let top = 60 + art_height;
+                    // Where the lyrics are, and what is below them.
+                    let (left, words, below) = if beside {
+                        (INSET + wide + GAP, 60, 60 + square + 8)
+                    } else {
+                        (INSET, top + 56, h - 42 - under)
+                    };
                     let show = match y {
                         30 => {
                             let index = (x - 6) / 85;
@@ -340,14 +347,14 @@ impl App {
                         }
                         60 => {
                             x = INSET;
-                            cw = inner;
+                            cw = wide;
                             ch = art_height;
                             media
                         }
                         269 | 295 => {
                             y = top + 4 + (y - 269);
                             x = INSET + 2;
-                            cw = inner - 4;
+                            cw = wide - 4;
                             if ch == 24 && y == top + 4 && self.thumbs.shown.get() {
                                 cw -= 62
                             }
@@ -356,20 +363,18 @@ impl App {
                         // The thumbs, at the end of the song's name.
                         270 => {
                             y = top + 5;
-                            x = w - INSET - if x < 430 { 56 } else { 26 };
+                            x = INSET + wide - if x < 430 { 56 } else { 26 };
                             self.thumbs.shown.get()
                         }
                         320 => {
-                            y = top + 56;
-                            ch = h - 46 - y;
-                            x = INSET;
-                            cw = inner;
+                            (x, y) = (left, words);
+                            (cw, ch) = (square, square);
                             lyrics
                         }
                         468 => {
-                            y = h - 42;
+                            y = below;
                             ch = 23;
-                            let (offset, width) = if inner < 334 {
+                            let (offset, width) = if square < 334 {
                                 match x {
                                     6 => (0, 26),
                                     41 => (29, 48),
@@ -381,7 +386,7 @@ impl App {
                             } else {
                                 (x - 6, cw)
                             };
-                            x = INSET + offset;
+                            x = left + offset;
                             cw = width;
                             lyrics
                         }

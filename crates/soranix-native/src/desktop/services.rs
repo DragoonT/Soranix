@@ -335,6 +335,11 @@ impl Services {
     }
     /// The full-size cover.
     pub async fn cover(&self, t: &Track) -> Option<Arc<Vec<u8>>> {
+        if let Some(large) = (t.service == super::catalog::YT).then(|| super::ytm::large_cover(&t.cover)).flatten() {
+            if let Some(b) = self.picture(t.service, &large).await {
+                return Some(b);
+            }
+        }
         self.picture(t.service, &t.cover).await
     }
     /// The picture of somebody who wrote a comment. It is not kept.

@@ -24,6 +24,114 @@ pub(super) struct Now {
     frame: RefCell<Option<Pixbuf>>,
     player: RefCell<Option<gst::Element>>,
     video_runs: Cell<bool>,
+    /// How big the squares of the cover and the lyrics are (0: not known yet), and whether they
+    /// are next to each other instead of below each other.
+    pub side: Cell<i32>,
+    pub beside: Cell<bool>,
+    /// The next change of the window keeps them: only what is shown changed.
+    pub keep: Cell<bool>,
+}
+/// The window is as big as its squares: size = `per` × side + `rest`.
+#[derive(Clone, Copy)]
+pub(super) struct Plan {
+    per: (f64, f64),
+    rest: (i32, i32),
+}
+pub(super) const INSET: i32 = 15;
+pub(super) const GAP: i32 = 8;
+/// (the buttons under the lyrics need this much)
+const LEAST: i32 = 270;
+impl Plan {
+    /// `media`: how wide the picture is for its height, if one is shown.
+    pub fn of(media: Option<f64>, lyrics: bool, beside: bool, footer: i32) -> Self {
+        let (per, rest) = match media {
+            Some(wide) if lyrics && beside => ((wide + 1., 1.), (2 * INSET + GAP, 132)),
+            Some(wide) if lyrics => ((1., 1. / wide + 1.), (2 * INSET, 162)),
+            Some(wide) => ((1., 1. / wide), (2 * INSET, 132)),
+            None => ((1., 1.), (2 * INSET, 162)),
+        };
+        Self { per, rest: (rest.0, rest.1 + footer) }
+    }
+    pub fn size(&self, side: i32) -> (i32, i32) {
+        let long = |per: f64, rest: i32| (per * side as f64).round() as i32 + rest;
+        (long(self.per.0, self.rest.0), long(self.per.1, self.rest.1))
+    }
+    /// The squares that come closest to a window of this size and fit on the screen.
+    pub fn side(&self, (w, h): (i32, i32), screen: (i32, i32)) -> i32 {
+        let (x, y) = self.per;
+        let (dw, dh) = ((w - self.rest.0) as f64, (h - self.rest.1) as f64);
+        self.fitting(((dw * x + dh * y) / (x * x + y * y)).round() as i32, screen)
+    }
+    pub fn fitting(&self, side: i32, screen: (i32, i32)) -> i32 {
+        let room = ((screen.0 - self.rest.0) as f64 / self.per.0)
+            .min((screen.1 - self.rest.1) as f64 / self.per.1);
+        side.min(room as i32).max(LEAST)
+    }
+    fn away(&self, size: (i32, i32), screen: (i32, i32)) -> i32 {
+        let (w, h) = self.size(self.side(size, screen));
+        (w - size.0).abs() + (h - size.1).abs()
+    }
+}
+impl Now {
+    /// The size of the window that comes closest to the one that is asked for.
+    pub fn fit(&self, size: (i32, i32), screen: (i32, i32), footer: i32) -> (i32, i32) {
+        let media = if self.video.get() { Some(16. / 9.) } else { self.art.get().then_some(1.) };
+        let plan = |beside| Plan::of(media, self.lyrics.get(), beside, footer);
+        let old = self.side.get();
+        if self.keep.replace(false) && old > 0 {
+            let plan = plan(self.beside.get());
+            return plan.size(plan.fitting(old, screen));
+        }
+        if media.is_some() && self.lyrics.get() {
+            self.beside.set(plan(true).away(size, screen) <= plan(false).away(size, screen))
+        } else if old == 0 {
+            self.beside.set(true)
+        }
+        let plan = plan(self.beside.get());
+        let mut side = plan.side(size, screen);
+        // (kept from a version without squares)
+        if old == 0 && plan.away(size, screen) > 40 {
+            side = plan.fitting(side.max(340), screen)
+        }
+        self.side.set(side);
+        plan.size(side)
+    }
+    /// The picture's size, for squares of this size.
+    pub fn picture_size(&self, side: i32) -> (i32, i32) {
+        let along = |a: i32, b: i32| (side as f64 * a as f64 / b as f64).round() as i32;
+        match (self.video.get(), self.art.get()) {
+            (true, _) if self.lyrics.get() && self.beside.get() => (along(16, 9), side),
+            (true, _) => (side, along(9, 16)),
+            (_, true) => (side, side),
+            _ => (side, 0),
+        }
+    }
+}
+#[test]
+fn the_cover_and_the_lyrics_are_squares() {
+    let (n, screen) = (Now::default(), (1536, 864));
+    n.art.set(true);
+    n.lyrics.set(true);
+    // the old window had room for neither
+    assert_eq!(n.fit((451, 532), screen, 0), (2 * 340 + 38, 340 + 132));
+    assert!(n.beside.get());
+    // a size it has stays
+    assert_eq!(n.fit((718, 472), screen, 0), (718, 472));
+    // without the lyrics the cover keeps its size, and with them again too
+    for (lyrics, size) in [(false, (370, 472)), (true, (718, 472))] {
+        n.lyrics.set(lyrics);
+        n.keep.set(true);
+        assert_eq!(n.fit((9, 9), screen, 0), size)
+    }
+    // a tall window has them below each other, never higher than the screen
+    let (w, h) = n.fit((340, 900), screen, 0);
+    assert!(!n.beside.get() && h <= 864 && h - 162 == 2 * (w - 30), "{w} x {h}");
+    assert_eq!(n.picture_size(300), (300, 300));
+    // a video isn't square
+    n.lyrics.set(false);
+    n.video.set(true);
+    assert_eq!(n.fit((670, 492), screen, 0), (670, 492));
+    assert_eq!(n.picture_size(640), (640, 360));
 }
 /// Soon, when the last parts of what was closed are gone too.
 pub(super) fn memory_back() {
@@ -62,25 +170,36 @@ impl App {
         }
         let weak = Rc::downgrade(self);
         self.cover.connect_draw(move |area, c| {
-            c.set_source_rgb(0., 0., 0.);
-            let _ = c.paint();
             if let Some(a) = weak.upgrade() {
                 // (the cover until the video is there, or for a song without one)
                 let frame = a.now.frame.borrow();
                 let picture = a.now.picture.borrow();
                 let frame = frame.as_ref().filter(|_| a.now.video.get());
-                if let Some(img) = frame.or(picture.as_ref()) {
+                let whole = frame.is_some();
+                let Some(img) = frame.or(picture.as_ref()) else {
+                    c.set_source_rgb(0., 0., 0.);
+                    let _ = c.paint();
+                    return glib::Propagation::Stop;
+                };
+                {
                     let (w, h) = (
                         area.allocated_width() as f64,
                         area.allocated_height() as f64,
                     );
-                    let scale = (w / img.width() as f64).min(h / img.height() as f64);
+                    // (a cover fills its place: what isn't square loses its edges, not a video)
+                    let (x, y) = (w / img.width() as f64, h / img.height() as f64);
+                    let scale = if whole { x.min(y) } else { x.max(y) };
+                    c.rectangle(0., 0., w, h);
+                    c.clip();
                     c.translate(
                         (w - scale * img.width() as f64) / 2.,
                         (h - scale * img.height() as f64) / 2.,
                     );
                     c.scale(scale, scale);
                     c.set_source_pixbuf(img, 0., 0.);
+                    if !whole {
+                        c.source().set_filter(gtk::cairo::Filter::Best)
+                    }
                     let _ = c.paint();
                 }
             }
@@ -187,7 +306,14 @@ impl App {
             return;
         }
         let v = &self.views[6];
-        self.resize_panel(6, v.width_request(), v.height_request());
+        let size = || (v.width_request(), v.height_request());
+        let before = size();
+        self.now.keep.set(true);
+        self.resize_panel(6, before.0, before.1);
+        if size() != before && self.windows[6].is_visible() {
+            // (it may have grown over the edge of the screen)
+            self.fit_panel(6, self.windows[6].position())
+        }
         self.cover.queue_draw();
     }
     fn shows_video(&self) -> bool {

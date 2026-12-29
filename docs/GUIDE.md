@@ -347,7 +347,7 @@ In **My lists** press **IMPORT** and open a CSV file from TuneMyMusic, Exportify
 ### See the lyrics
 <!-- go: now; words: words text karaoke sing now playing -->
 
-Main menu > **Now Playing window**, then **LYRICS**. They follow the song when timed ones exist. Click a line to jump there. Scroll freely: a few seconds later they follow the song again.
+Main menu > **Now Playing window**, then **LYRICS**. They follow the song when timed ones exist. Click a line to jump there. Scroll freely: a few seconds later they follow the song again. The cover and the lyrics are squares: pull the corner wide to have them side by side, or down to stack them.
 
 ### Wrong or missing lyrics
 <!-- go: now; words: search change pick other -->

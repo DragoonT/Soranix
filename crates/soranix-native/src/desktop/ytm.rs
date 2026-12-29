@@ -92,6 +92,25 @@ fn picture(v: &Value) -> String {
         .unwrap_or("")
         .to_owned()
 }
+/// The same cover, big enough for Now Playing: lists get a small one. (`=w226-h226-l90-rj`)
+pub fn large_cover(address: &str) -> Option<String> {
+    let (picture, size) = address.rsplit_once('=')?;
+    let host = Url::parse(address).ok()?.host_str()?.to_owned();
+    let ours = host.ends_with(".googleusercontent.com") || host.ends_with(".ggpht.com");
+    let side: u32 = size.strip_prefix('w')?.split_once("-h")?.0.parse().ok()?;
+    (ours && side < 800).then(|| format!("{picture}=w800-h800-l90-rj"))
+}
+#[test]
+fn now_playing_gets_a_large_cover() {
+    let large = |a: &str| large_cover(a);
+    assert_eq!(
+        large("https://lh3.googleusercontent.com/abc=w226-h226-l90-rj").as_deref(),
+        Some("https://lh3.googleusercontent.com/abc=w800-h800-l90-rj")
+    );
+    for same in ["https://lh3.googleusercontent.com/abc=w1200-h1200", "https://i.ytimg.com/vi/x/mqdefault.jpg?a=w1-h1", ""] {
+        assert_eq!(large(same), None)
+    }
+}
 fn is_stat(value: &str) -> bool {
     let value = value.trim().to_ascii_lowercase();
     value.starts_with(|c: char| c.is_ascii_digit())
