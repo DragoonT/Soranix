@@ -43,6 +43,23 @@ pub(super) fn at(x: i32, y: i32) -> bool {
     (244..=274).contains(&x) && (83..=109).contains(&y)
 }
 
+impl Player {
+    /// The logo is always on Soranix's own skin, and on others when the user wants it there.
+    pub(super) fn has_logo(&self) -> bool {
+        self.classic || self.logo
+    }
+    /// Whether this place of the player is on the logo, as the player looks now.
+    pub(super) fn logo_at(&self, x: i32, y: i32) -> bool {
+        self.has_logo() && !self.shaded && at(x, y)
+    }
+}
+/// Settings of older versions had it on without anybody asking for it.
+#[test]
+fn skins_come_without_the_logo_until_it_is_turned_on() {
+    let read = |s: &str| serde_json::from_str::<Settings>(s).unwrap().skin_logo;
+    assert_eq!(["{}", r#"{"hide_logo":false}"#, r#"{"skin_logo":true}"#].map(read), [false, false, true]);
+}
+
 impl App {
     /// The mouse is over the logo, or leaves it.
     pub(super) fn logo_over(&self, over: bool) {
@@ -59,7 +76,7 @@ impl App {
         self.views[0].window().is_some_and(|win| {
             let (_, left, top) = win.origin();
             let (x, y) = self.on_player((x - f64::from(left), y - f64::from(top)));
-            at(x, y)
+            self.p.borrow().logo_at(x, y)
         })
     }
     /// Who is signed in, for the logo's tip.

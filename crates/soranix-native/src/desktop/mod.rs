@@ -219,7 +219,9 @@ struct Settings {
     /// Lyrics are looked up in more places, and lined up with the version that plays.
     smart_lyrics: bool,
     covers: bool,
-    hide_logo: bool,
+    /// Soranix's logo, the switch between the services, on skins too: off unless asked for.
+    /// (`hide_logo` before, which was on by itself)
+    skin_logo: bool,
     plain_frames: bool,
     language: usize,
     /// The group that was open in the Settings window.
@@ -338,7 +340,7 @@ impl Default for Settings {
             spotify_links: false,
             sp_picks: Default::default(),
             covers: true,
-            hide_logo: false,
+            skin_logo: false,
             plain_frames: false,
             language: popup::system_language(),
             settings_group: 0,
@@ -565,7 +567,7 @@ impl Player {
             own: None,
             external: None,
             librespot_clock: None,
-            logo: true,
+            logo: false,
             lit: false,
             classic: true,
             art: skin::wear("Classic", true).unwrap(),
@@ -1814,7 +1816,7 @@ impl App {
         cfg.lyrics_below = self.now.below.get();
         cfg.comments_geometry = self.now.geometry.get();
         cfg.visual = self.visual.get();
-        cfg.hide_logo = !p.logo;
+        cfg.skin_logo = p.logo;
         cfg.cue = None; // (older versions: a file and its position)
         cfg.place = p.queue.place().map(|row| {
             let pos = if !cfg.resume || p.queue.index().is_none() {
@@ -2065,7 +2067,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         own,
         external: None,
         librespot_clock: None,
-        logo: !cfg.hide_logo,
+        logo: cfg.skin_logo,
         lit: false,
         classic: cfg.skin == "Soranix",
         art,

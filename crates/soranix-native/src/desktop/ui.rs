@@ -1259,7 +1259,7 @@ impl App {
                 if e.button() == 3 {
                     if i == 0 && on_visual(x / 2, y / 2) {
                         a.mini_menu()
-                    } else if i == 0 && !a.p.borrow().shaded && logo::at(x / 2, y / 2) {
+                    } else if i == 0 && a.p.borrow().logo_at(x / 2, y / 2) {
                         a.logo_ticks()
                     } else if i == 5 {
                         a.visual_menu()
@@ -1451,7 +1451,7 @@ impl App {
                         tip.set_text(Some(&popup::tr(a.language(), text)));
                         return true;
                     }
-                    if a.is_modern() || a.p.borrow().shaded || !logo::at(x, y) {
+                    if a.is_modern() || !a.p.borrow().logo_at(x, y) {
                         return false;
                     }
                     let z = v.width_request() as f64 / 275.;
@@ -1481,7 +1481,8 @@ impl App {
                 }
                 if i == 0 {
                     let (x, y) = a.on_player(e.position());
-                    a.logo_over(logo::at(x, y) && !a.p.borrow().shaded)
+                    let over = a.p.borrow().logo_at(x, y);
+                    a.logo_over(over)
                 }
                 if !e.state().contains(gtk::gdk::ModifierType::BUTTON1_MASK) {
                     return glib::Propagation::Proceed;

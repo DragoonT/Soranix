@@ -328,7 +328,10 @@ impl App {
         if window == 0 && p.mini_bar() {
             mini_button_at(x, y)
         } else {
-            button_at(window, p.classic, x, y)
+            match button_at(window, p.classic, x, y) {
+                Button::Logo if !p.has_logo() => Button::None,
+                button => button,
+            }
         }
     }
     /// The pointer moves with the button held. False: none is.
