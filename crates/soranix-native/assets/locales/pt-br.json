@@ -1,4 +1,9 @@
 {
+  "New playlists on Spotify, YouTube Music and SoundCloud, with your own picture and description. A Discord button shows your friends what you play.": "Novas playlists no Spotify, YouTube Music e SoundCloud, com sua própria imagem e descrição. Um botão do Discord mostra aos seus amigos o que você ouve.",
+  "Customize lyrics: see each theme before you pick it, and choose one of ten animations. The cover and the lyrics are squares, side by side or one above the other.": "Personalize as letras: veja cada tema antes de escolher e use uma de dez animações. A capa e as letras são quadradas, lado a lado ou uma sobre a outra.",
+  "Skins: window titles in the skin's own style, more old skins open, and the skin's own logo switches the music service.": "Skins: títulos das janelas no estilo da própria Skin, mais Skins antigas abrem, e o logotipo da Skin troca o serviço de música.",
+  "Library and playlist: arrows show how a list is sorted, you can see only the playlists you made, and the small buttons under the playlist work. Every artist of a song is a link.": "Biblioteca e playlist: setas mostram como a lista está ordenada, dá para ver só as playlists que você criou, e os botõezinhos sob a playlist funcionam. Cada artista de uma música é um link.",
+  "Linux: logins are kept safely in your keyring, media keys work, and you can sign in to SoundCloud and Yandex Music.": "Linux: os logins ficam protegidos no seu chaveiro, as teclas de mídia funcionam, e você pode entrar no SoundCloud e no Yandex Music.",
   "Selection length": "Duração da seleção",
   "Total length is {time}.": "A duração total é de {time}.",
   "The songs with a known length add up to {time}.": "As músicas com duração conhecida somam {time}.",

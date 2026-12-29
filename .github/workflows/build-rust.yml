@@ -55,7 +55,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: msys2/setup-msys2@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           msystem: UCRT64
           update: true

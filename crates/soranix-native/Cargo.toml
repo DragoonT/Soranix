@@ -20,6 +20,9 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 flate2 = "1"
 rand = "0.8"
 sha2 = "0.10"
+aes = "0.8"
+ctr = "0.9"
+hmac = "0.12"
 minisign-verify = "0.3"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
@@ -38,9 +41,6 @@ librespot-playback = { version = "0.8", default-features = false, features = ["r
 
 [target.'cfg(windows)'.dependencies]
 # Signing Spotify's player in (soloist_login.rs)
-aes = "0.8"
-ctr = "0.9"
-hmac = "0.12"
 pbkdf2 = "0.12"
 sha1 = "0.10"
 rand09 = { package = "rand", version = "0.9" }

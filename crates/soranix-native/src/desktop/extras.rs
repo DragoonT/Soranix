@@ -332,7 +332,7 @@ impl App {
         let known = known.unwrap_or_default();
         let known: Vec<&str> = known.iter().map(String::as_str).collect();
         if let Some(args) = self.prompt_with_values(
-            &if vault::PERSISTENT {
+            &if vault::is_persistent() {
                 format!("Connect to {}", NAMES[svc])
             } else {
                 format!("Connect to {} · This session", NAMES[svc])

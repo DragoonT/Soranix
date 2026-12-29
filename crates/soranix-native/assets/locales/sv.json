@@ -1,4 +1,9 @@
 {
+  "New playlists on Spotify, YouTube Music and SoundCloud, with your own picture and description. A Discord button shows your friends what you play.": "Nya spellistor på Spotify, YouTube Music och SoundCloud, med egen bild och beskrivning. En Discord-knapp visar dina vänner vad du spelar.",
+  "Customize lyrics: see each theme before you pick it, and choose one of ten animations. The cover and the lyrics are squares, side by side or one above the other.": "Anpassa låttexterna: se varje tema innan du väljer det, och välj en av tio animationer. Omslaget och texten är kvadrater, sida vid sida eller över varandra.",
+  "Skins: window titles in the skin's own style, more old skins open, and the skin's own logo switches the music service.": "Utseenden: fönstertitlar i utseendets egen stil, fler gamla utseenden går att öppna, och utseendets egen logotyp byter musiktjänst.",
+  "Library and playlist: arrows show how a list is sorted, you can see only the playlists you made, and the small buttons under the playlist work. Every artist of a song is a link.": "Bibliotek och spellista: pilar visar hur en lista är sorterad, du kan se bara spellistorna du har gjort, och de små knapparna under spellistan fungerar. Varje artist på en låt är en länk.",
+  "Linux: logins are kept safely in your keyring, media keys work, and you can sign in to SoundCloud and Yandex Music.": "Linux: inloggningar sparas säkert i din nyckelring, mediatangenter fungerar, och du kan logga in på SoundCloud och Yandex Music.",
   "Selection length": "Markeringens speltid",
   "Total length is {time}.": "Den totala speltiden är {time}.",
   "The songs with a known length add up to {time}.": "Låtar med känd speltid tar sammanlagt {time}.",

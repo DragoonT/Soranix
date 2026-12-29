@@ -1,4 +1,9 @@
 {
+  "New playlists on Spotify, YouTube Music and SoundCloud, with your own picture and description. A Discord button shows your friends what you play.": "Новые плейлисты в Spotify, YouTube Music и SoundCloud со своей картинкой и описанием. Кнопка Discord показывает друзьям, что вы слушаете.",
+  "Customize lyrics: see each theme before you pick it, and choose one of ten animations. The cover and the lyrics are squares, side by side or one above the other.": "Настройка текстов песен: каждую тему видно до выбора, есть десять анимаций. Обложка и текст теперь квадратные, рядом или друг над другом.",
+  "Skins: window titles in the skin's own style, more old skins open, and the skin's own logo switches the music service.": "Скины: заголовки окон в стиле самого скина, открывается больше старых скинов, а логотип скина переключает музыкальный сервис.",
+  "Library and playlist: arrows show how a list is sorted, you can see only the playlists you made, and the small buttons under the playlist work. Every artist of a song is a link.": "Библиотека и плейлист: стрелки показывают порядок списка, можно видеть только свои плейлисты, а маленькие кнопки под плейлистом работают. Каждый исполнитель песни теперь ссылка.",
+  "Linux: logins are kept safely in your keyring, media keys work, and you can sign in to SoundCloud and Yandex Music.": "Linux: данные входа надёжно хранятся в связке ключей, работают мультимедийные клавиши, можно войти в SoundCloud и Яндекс Музыку.",
   "Selection length": "Длительность выбранных песен",
   "Total length is {time}.": "Общая длительность — {time}.",
   "The songs with a known length add up to {time}.": "Песни с известной длительностью займут {time}.",

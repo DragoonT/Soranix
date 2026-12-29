@@ -71,6 +71,8 @@ mod ui;
 mod update;
 mod vault;
 mod visual;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod win;
 mod ym_login;
@@ -737,6 +739,9 @@ struct App {
     group: group::WindowGroup,
     now: now::Now,
     modern: modern::Modern,
+    /// Requested `(x, y)` of window 0 when using the default layout, so if the WM shifts it away
+    /// from a panel/bar (e.g. under XWayland), the sibling windows shift together without overlapping.
+    default_origin: Cell<Option<(i32, i32)>>,
     hidden_pos: RefCell<std::collections::HashMap<usize, (i32, i32)>>,
     /// When the small visualizer was clicked.
     /// When a click changed the small visualizer, and what it was before.
@@ -1915,7 +1920,7 @@ impl App {
     }
 }
 /// Names the copy of Soranix with these settings.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn copy_id() -> String {
     use sha2::Digest;
     let id = sha2::Sha256::digest(root().to_string_lossy().to_lowercase().as_bytes());
@@ -1982,6 +1987,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(pid) = pid.parse() {
                 win::wait_for(pid)
             }
+            #[cfg(target_os = "linux")]
+            if let Ok(pid) = pid.parse() {
+                linux::wait_for(pid)
+            }
             let _ = pid;
             false
         }
@@ -2008,6 +2017,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(inbox) => inbox,
         None => return Ok(()), // the copy that runs already does the rest
     };
+    #[cfg(target_os = "linux")]
+    let linux_inbox = if checks {
+        None
+    } else {
+        match linux::first_copy(&copy_id(), &args) {
+            linux::CopyRole::Primary(inbox) => inbox,
+            linux::CopyRole::HandedOff => return Ok(()), // the copy that runs already does the rest
+        }
+    };
     let crash_session = (!checks).then(|| crash::watch(&root())).flatten().map(Rc::new);
     // GTK takes a while to begin and asks for no text yet: Windows gets the fonts meanwhile.
     // (fontconfig, on the other systems, wants one thing at a time)
@@ -2019,6 +2037,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         font::install(&root());
         gtk::init()?
+    }
+    // Keep WM_CLASS's class name identical to `StartupWMClass=soranix-native` on X11/XWayland
+    // (otherwise GTK capitalizes it to `Soranix-native`, breaking panel/dock icon matching).
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" {
+            fn gdk_set_program_class(program_class: *const std::ffi::c_char);
+        }
+        unsafe { gdk_set_program_class(c"soranix-native".as_ptr()) };
     }
     gst::init()?;
     #[cfg(unix)]
@@ -2157,6 +2184,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         group: Default::default(),
         now: Default::default(),
         modern: Default::default(),
+        default_origin: Cell::new(None),
         hidden_pos: Default::default(),
         mini_click: Cell::new(None),
         comments_feed: Default::default(),
@@ -2256,6 +2284,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.refresh_queue();
     #[cfg(windows)]
     app.desktop.inbox.replace(Some(inbox));
+    #[cfg(target_os = "linux")]
+    app.desktop.linux_inbox.replace(linux_inbox);
     app.catalog.load_matches();
     #[cfg(windows)]
     app.wake_soloist();
@@ -2413,9 +2443,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let exe = std::env::var_os("APPIMAGE")
             .map(PathBuf::from)
             .map_or_else(std::env::current_exe, Ok)?;
-        std::process::Command::new(exe)
-            .arg(format!("--after={}", std::process::id()))
-            .spawn()?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg(format!("--after={}", std::process::id()));
+        package::clean_env(&mut cmd);
+        cmd.spawn()?;
     }
     Ok(())
 }

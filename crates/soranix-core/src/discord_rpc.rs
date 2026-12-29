@@ -158,8 +158,17 @@ impl DiscordRpcClient {
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from("/tmp"))
             });
-            let path = dir.join(format!("discord-ipc-{index}"));
-            tokio::net::UnixStream::connect(path).await.ok()
+            let name = format!("discord-ipc-{index}");
+            for path in [
+                dir.join(&name),
+                dir.join("app/com.discordapp.Discord").join(&name),
+                dir.join("snap.discord").join(&name),
+            ] {
+                if let Ok(stream) = tokio::net::UnixStream::connect(path).await {
+                    return Some(stream);
+                }
+            }
+            None
         }
         #[cfg(windows)]
         {

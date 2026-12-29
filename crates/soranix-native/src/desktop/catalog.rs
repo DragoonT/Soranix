@@ -2568,6 +2568,20 @@ pub fn open(url: &str) -> bool {
 }
 #[cfg(not(windows))]
 fn open_with_gio(url: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // Prefer xdg-open with a clean environment so host browsers/file managers do not inherit
+        // the AppImage's bundled GIO/GSettings/GdkPixbuf paths.
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        package::clean_env(&mut cmd);
+        if cmd.spawn().is_ok() {
+            return true;
+        }
+    }
     if gtk::gio::AppInfo::launch_default_for_uri(url, None::<&gtk::gio::AppLaunchContext>).is_ok() {
         return true;
     }
@@ -2618,7 +2632,17 @@ fn start_spotify_app() -> bool {
                     .is_ok()
             })
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = std::process::Command::new("spotify");
+        cmd.arg("--minimized")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        package::clean_env(&mut cmd);
+        cmd.spawn().is_ok()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     false
 }
 /// Sends a song to the Spotify app. The app used before is tried first: that is one request
@@ -2631,7 +2655,11 @@ async fn start_in_spotify_app(
     const DEVICES: &str = "https://api.spotify.com/v1/me/player/devices";
     const PLAY: &str = "https://api.spotify.com/v1/me/player/play";
     let mut renewed = None;
-    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let computer = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
     let mut target = known;
     let mut asked = false;
     // Spotify goes on listing an app that was closed, and even takes songs for it: only an

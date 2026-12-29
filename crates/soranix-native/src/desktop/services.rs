@@ -107,7 +107,7 @@ impl Services {
             .build()?;
         // Encrypted logins are kept next to the settings. Where nothing can encrypt them they
         // only last as long as the program.
-        let temp = if vault::PERSISTENT {
+        let temp = if vault::is_persistent() {
             None
         } else {
             Some(tempfile::tempdir()?)

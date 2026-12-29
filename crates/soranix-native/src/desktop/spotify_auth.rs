@@ -1481,7 +1481,7 @@ mod tests {
             account_id: outcome.account_id.clone(),
         };
         vault::save(&session_path, &saved);
-        if vault::PERSISTENT {
+        if vault::is_persistent() {
             let raw = std::fs::read_to_string(&session_path).unwrap();
             assert!(!raw.contains(refresh), "refresh token leaked on disk");
         }
@@ -2808,7 +2808,9 @@ mod tests {
                     findings.push(format!("{}: PAT-shaped token in binary", path.display()));
                 }
             }
-            if !run.contains("::") {
+            // (the compiler's own long names end in letters by chance: "__ZN...", "__R...")
+            let compiled = run.starts_with('_') && ['Z', 'R'].iter().any(|c| run.trim_start_matches('_').starts_with(*c));
+            if !run.contains("::") && !compiled {
                 if has_spotify_token_shape(run, "BQ", 80) {
                     findings.push(format!("{}: Spotify access token in binary", path.display()));
                 }

@@ -554,7 +554,7 @@ Only in the USA. Your stations are at the left of the library. Right-click a son
 ### Yandex Music
 <!-- go: services; words: yandex wave my wave oauth token music.yandex.ru -->
 
-Pick Yandex Music with the logo, then press **Sign in to Yandex Music** in the library (or **Paste token...** to sign in from your own browser; on Linux, use **Paste token...**). Once connected, **My Wave**, **My Wave settings...**, **Liked songs**, **Favorite artists**, **Favorite albums**, and **Playlists** are on the left of the library, along with search and lyrics.
+Pick Yandex Music with the logo, then press **Sign in to Yandex Music** in the library (or **Paste token...** to sign in from your own browser). Once connected, **My Wave**, **My Wave settings...**, **Liked songs**, **Favorite artists**, **Favorite albums**, and **Playlists** are on the left of the library, along with search and lyrics.
 
 ### Show your music on Discord
 <!-- go: set:service; words: status rich presence activity -->

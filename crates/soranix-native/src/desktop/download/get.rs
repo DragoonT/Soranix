@@ -193,8 +193,8 @@ async fn run(
     let mut c = tokio::process::Command::new(exe);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
+    super::super::package::clean_tokio_env(&mut c);
     c.args(args)
-        .env_remove("LD_LIBRARY_PATH")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

@@ -6,7 +6,7 @@
 
 Eleven music services, one skinned player. Real Winamp and Windows Media Player skins, synced lyrics, 42 visualizers, MilkDrop,<br>and playlists that mix songs from everywhere.
 
-[![Rust beta](https://img.shields.io/badge/Rust_beta-1.0.351-1DB954?style=for-the-badge&labelColor=12131f)](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351)
+[![Rust beta](https://img.shields.io/badge/Rust_beta-1.0.352-1DB954?style=for-the-badge&labelColor=12131f)](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.352)
 [![Stars](https://img.shields.io/github/stars/mixooo/Soranix?style=for-the-badge&color=FFCC00&labelColor=12131f)](../../stargazers)
 [![Discord](https://img.shields.io/badge/discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=12131f)](https://discord.gg/NGJ5wzVEd5)
 [![MIT license](https://img.shields.io/badge/license-MIT-B07CFF?style=for-the-badge&labelColor=12131f)](LICENSE)
@@ -26,11 +26,11 @@ Eleven music services, one skinned player. Real Winamp and Windows Media Player 
 | | **Soranix (Rust)** | **Soranix (Electron)** |
 |---|---|---|
 | State | **BETA.** Gets the new features | **Stable.** For everyone who doesn't want a beta, and for Mac |
-| Download | [Rust beta 1.0.351](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351), marked *Pre-release* | [Latest release](../../releases/latest) |
+| Download | [Rust beta 1.0.352](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.352), marked *Pre-release* | [Latest release](../../releases/latest) |
 | Files are called | `Soranix-Rust-<version>...` | `Soranix-<version>...` |
 | Systems | Windows, Linux | Windows, Mac, Linux |
 | Windows installer | about 49 MB | about 125 MB |
-| Services | All eleven (SoundCloud sign-in: Windows only) | All eleven |
+| Services | All eleven (SoundCloud sign-in: Windows and Linux) | All eleven |
 | Skins | `.wsz`, `.wal` and `.wmz` | `.wsz`, `.wal` and `.wmz` |
 | Code | [`main`](../../tree/main), this page | [`electron-builds`](https://github.com/mixooo/Soranix/tree/electron-builds) |
 
@@ -38,7 +38,7 @@ They are two separate apps. You can install both next to each other: each has it
 
 ## Download
 
-| System | File on the [release page](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.351) |
+| System | File on the [release page](https://github.com/mixooo/Soranix/releases/tag/rust-v1.0.352) |
 |---|---|
 | **Windows** 10 or 11 (x64) | `Soranix-Rust-<version>-windows-x64.msi` |
 | **Linux** (x64), as new as Ubuntu 24.04 | `Soranix-Rust-<version>-linux-x86_64.AppImage` |
@@ -162,7 +162,7 @@ chmod +x Soranix-Rust-<version>-linux-x86_64.AppImage
 ./Soranix-Rust-<version>-linux-x86_64.AppImage
 ```
 
-Linux is hardly tested so far. **Still to come:** signing in to SoundCloud there (playing works), and everything in one window for tiling desktops.
+Linux is hardly tested so far. **Still to come:** everything in one window for tiling desktops.
 
 ### Portable mode
 
@@ -199,7 +199,7 @@ On Linux and macOS, use **Connect Spotify** to authorize from the library. [Spot
 
 **Navidrome, Plex and Jellyfin:** pick yours with the logo and sign in to your own server from the library. Navidrome also covers other Subsonic / OpenSubsonic servers.
 
-**Yandex Music (test):** press **Sign in to Yandex Music** in the library, or **Paste token...** to sign in from your own browser (on Linux, use **Paste token...**).
+**Yandex Music (test):** press **Sign in to Yandex Music** in the library, or **Paste token...** to sign in from your own browser.
 
 **Pandora (test, USA only):** sign in from the library. Your stations are listed as playlists. Right-click a song for **Thumbs up**, **Thumbs down** and **I'm tired of this song**.
 

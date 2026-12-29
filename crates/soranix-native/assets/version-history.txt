@@ -1,3 +1,10 @@
+1.0.352 · 2026-12-29
+New playlists on Spotify, YouTube Music and SoundCloud, with your own picture and description. A Discord button shows your friends what you play.
+Customize lyrics: see each theme before you pick it, and choose one of ten animations. The cover and the lyrics are squares, side by side or one above the other.
+Skins: window titles in the skin's own style, more old skins open, and the skin's own logo switches the music service.
+Library and playlist: arrows show how a list is sorted, you can see only the playlists you made, and the small buttons under the playlist work. Every artist of a song is a link.
+Linux: logins are kept safely in your keyring, media keys work, and you can sign in to SoundCloud and Yandex Music.
+
 1.0.351 · 2026-12-25
 Yandex Music is here: My Wave, liked songs, artists, albums, playlists, search and lyrics.
 YouTube Music: thumbs up and down, songs into your own playlists, live links, and music that goes on after your list.

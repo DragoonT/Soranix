@@ -22,9 +22,6 @@ mod straight {
     pub type Place = (i32, i32, i32, i32);
     pub enum Straight {}
     impl Straight {
-        pub fn new(_: &gtk::gdk::Window) -> Result<Self, String> {
-            Err("only on Windows".into())
-        }
         pub fn begin(&self) {
             match *self {}
         }
@@ -134,20 +131,28 @@ impl Screen {
     }
     /// From now on the graphics card draws right into this window, if it can.
     pub fn over(&self, window: &gtk::gdk::Window) {
-        if self.straight.get().is_some() {
-            return;
+        #[cfg(not(windows))]
+        {
+            let _ = window;
+            let _ = self.straight.set(None);
         }
-        self.straight.get_or_init(|| {
-            // GTK sends its windows to the screen whole, from memory, for every change (they are
-            // "layered"), and then nothing of the graphics card is seen in them. It leaves that
-            // for a window with a context of its own: that is all this one is for.
-            let own = window.create_gl_context().and_then(|c| c.realize().map(|_| c));
-            std::mem::forget(own.inspect_err(|e| eprintln!("MilkDrop: {e}")));
-            self.own();
-            Straight::new(window).inspect_err(|e| eprintln!("MilkDrop takes the longer way: {e}")).ok()
-        });
-        // (what GTK had painted went with the old way)
-        window.invalidate_rect(None, true)
+        #[cfg(windows)]
+        {
+            if self.straight.get().is_some() {
+                return;
+            }
+            self.straight.get_or_init(|| {
+                // GTK sends its windows to the screen whole, from memory, for every change (they are
+                // "layered"), and then nothing of the graphics card is seen in them. It leaves that
+                // for a window with a context of its own: that is all this one is for.
+                let own = window.create_gl_context().and_then(|c| c.realize().map(|_| c));
+                std::mem::forget(own.inspect_err(|e| eprintln!("MilkDrop: {e}")));
+                self.own();
+                Straight::new(window).inspect_err(|e| eprintln!("MilkDrop takes the longer way: {e}")).ok()
+            });
+            // (what GTK had painted went with the old way)
+            window.invalidate_rect(None, true)
+        }
     }
     pub fn is_straight(&self) -> bool {
         matches!(self.straight.get(), Some(Some(_)))
